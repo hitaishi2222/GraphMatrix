@@ -74,10 +74,13 @@ class ProjectPanel(QWidget):
         #: Keep Python references to context-menu submenus; PySide otherwise
         #: deletes them when the local wrapper is garbage-collected.
         self._menu_refs: list[QMenu] = []
+        #: None means "expand everything"; a set keeps the user's layout.
+        self._expanded_paths: set[str] | None = None
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(2, 2, 2, 2)
         self.tree = _ProjectTree()
+        self.tree.setAccessibleName("Project Explorer")
         self.tree.setHeaderHidden(True)
         self.tree.setUniformRowHeights(True)
         self.tree.setDragEnabled(True)
@@ -85,6 +88,10 @@ class ProjectPanel(QWidget):
         self.tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.tree.customContextMenuRequested.connect(self._on_context_menu)
         self.tree.itemDoubleClicked.connect(self._on_double_click)
+        # Enter also opens the selected object (the platform's activation key).
+        self.tree.itemActivated.connect(self._on_double_click)
+        self.tree.itemExpanded.connect(self._remember_expansion)
+        self.tree.itemCollapsed.connect(self._remember_expansion)
         self.tree.itemSelectionChanged.connect(self._on_selection_changed)
         self.tree.installEventFilter(self)
         self.tree.viewport().installEventFilter(self)
@@ -93,16 +100,49 @@ class ProjectPanel(QWidget):
     # -- public API ----------------------------------------------------------
     def set_project(self, project: Project | None) -> None:
         self._project = project
+        # A new project starts fully expanded; expansion is not carried over.
+        self._expanded_paths = None
         self.refresh()
+
+    # -- expansion state -----------------------------------------------------
+    def expanded_paths(self) -> set[str]:
+        """Keys of the nodes that are expanded (persisted with the window)."""
+        out: set[str] = set()
+        root = self.tree.invisibleRootItem()
+        for index in range(root.childCount()):
+            project_item = root.child(index)
+            if project_item.isExpanded():
+                out.add("__root__")
+            for book_index in range(project_item.childCount()):
+                book_item = project_item.child(book_index)
+                book = book_item.data(0, _ROLE_OBJ)
+                if not isinstance(book, Workbook):
+                    continue
+                if book_item.isExpanded():
+                    out.add(book.name)
+                for sheet_index in range(book_item.childCount()):
+                    sheet_item = book_item.child(sheet_index)
+                    sheet = sheet_item.data(0, _ROLE_OBJ)
+                    if isinstance(sheet, Worksheet) and sheet_item.isExpanded():
+                        out.add(f"{book.name}/{sheet.name}")
+        return out
+
+    def set_expanded_paths(self, paths) -> None:
+        self._expanded_paths = set(paths)
+        self.refresh()
+
+    def _remember_expansion(self, *_args) -> None:
+        if not self._restoring:
+            self._expanded_paths = self.expanded_paths()
 
     def current_object(self):
         item = self.tree.currentItem()
         return item.data(0, _ROLE_OBJ) if item is not None else None
 
     def refresh(self) -> None:
-        # Keep the selection across a rebuild: the tree is rebuilt after
-        # every edit, and losing the selection would empty the Properties
-        # panel and switch the canvas away from the object being edited.
+        # Keep the selection and the expanded folders across a rebuild: the
+        # tree is rebuilt after every edit, and losing either makes a large
+        # project feel like it keeps collapsing under the user.
         selected = self.current_object()
         self._restoring = True
         self.tree.clear()
@@ -151,12 +191,19 @@ class ProjectPanel(QWidget):
             graph_item.setIcon(0, lucide_icon("line-chart", "graph"))
             project_item.addChild(graph_item)
 
-        project_item.setExpanded(True)
+        expanded = self._expanded_paths
+        project_item.setExpanded(expanded is None or "__root__" in expanded)
         for i in range(project_item.childCount()):
             child = project_item.child(i)
-            child.setExpanded(True)
+            child_obj = child.data(0, _ROLE_OBJ)
+            child_key = getattr(child_obj, "name", "")
+            child.setExpanded(expanded is None or child_key in expanded)
             for j in range(child.childCount()):
-                child.child(j).setExpanded(True)
+                grandchild = child.child(j)
+                grandchild_obj = grandchild.data(0, _ROLE_OBJ)
+                if isinstance(grandchild_obj, Worksheet):
+                    key = f"{child_key}/{grandchild_obj.name}"
+                    grandchild.setExpanded(expanded is None or key in expanded)
 
         if selected is not None:
             item = self._find_item(selected)

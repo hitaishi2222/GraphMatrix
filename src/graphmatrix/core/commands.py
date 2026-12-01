@@ -7,6 +7,7 @@ recorder (for macro generation).
 
 from __future__ import annotations
 
+import copy
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterable, Sequence
 from typing import Any
@@ -63,6 +64,7 @@ class CommandStack:
         self._listeners: list[Callable[[], None]] = []
         self._push_listeners: list[Callable[[Command], None]] = []
         self._limit = limit
+        self._last_change = ""
 
     # -- notification --------------------------------------------------------
     def subscribe(self, callback: Callable[[], None]) -> Callable[[], None]:
@@ -91,6 +93,7 @@ class CommandStack:
         if len(self._undo) > self._limit:
             self._undo.pop(0)
         self._redo.clear()
+        self._last_change = "push"
         for callback in list(self._push_listeners):
             callback(command)
         self._notify()
@@ -102,6 +105,7 @@ class CommandStack:
         command = self._undo.pop()
         command.undo()
         self._redo.append(command)
+        self._last_change = "undo"
         self._notify()
         return command
 
@@ -111,18 +115,30 @@ class CommandStack:
         command = self._redo.pop()
         command.execute()
         self._undo.append(command)
+        self._last_change = "redo"
         self._notify()
         return command
 
     def clear(self) -> None:
         self._undo.clear()
         self._redo.clear()
+        self._last_change = "clear"
         self._notify()
 
     # -- state ---------------------------------------------------------------
     @property
+    def last_change(self) -> str:
+        """One of push/undo/redo/clear (the last operation on the stack)."""
+        return self._last_change
+
+    @property
     def can_undo(self) -> bool:
         return bool(self._undo)
+
+    @property
+    def last_command(self) -> Command | None:
+        """The command most recently pushed (used for lightweight refreshes)."""
+        return self._undo[-1] if self._undo else None
 
     @property
     def can_redo(self) -> bool:
@@ -311,6 +327,18 @@ class SetCellValueCommand(Command):
         self._old: Any = None
         self._old_len = 0
 
+    @property
+    def sheet(self) -> Worksheet:
+        return self._sheet
+
+    @property
+    def row(self) -> int:
+        return self._row
+
+    @property
+    def column_index(self) -> int:
+        return self._column_index
+
     def execute(self) -> None:
         column = self._sheet.columns[self._column_index]
         self._old_len = len(column)
@@ -395,6 +423,30 @@ class RenameCommand(Command):
 
     def undo(self) -> None:
         self._target.name = self._old
+
+
+class RenameColumnCommand(Command):
+    """Rename a worksheet column and repoint every graph that used it."""
+
+    label = "Rename Column"
+
+    def __init__(self, project: Project, sheet: Worksheet, column: Column, new: str):
+        self._project = project
+        self._sheet = sheet
+        self._column = column
+        self._old = column.name
+        self._new = new
+
+    def execute(self) -> None:
+        self._column.name = self._new
+        self._project.remap_column(self._sheet, self._old, self._new)
+
+    def undo(self) -> None:
+        self._project.remap_column(self._sheet, self._new, self._old)
+        self._column.name = self._old
+
+    def describe(self) -> str | None:
+        return f"Renamed column '{self._old}' to '{self._new}'"
 
 
 class RenameWorkbookCommand(Command):
@@ -529,6 +581,38 @@ class AddLayerCommand(Command):
         self._graph.remove_layer(self._layer)
 
 
+class MoveLayerCommand(Command):
+    label = "Move Layer"
+
+    def __init__(self, graph: Graph, from_index: int, to_index: int) -> None:
+        self._graph = graph
+        self._from = from_index
+        self._to = to_index
+
+    def execute(self) -> None:
+        layer = self._graph.layers.pop(self._from)
+        self._graph.layers.insert(self._to, layer)
+
+    def undo(self) -> None:
+        layer = self._graph.layers.pop(self._to)
+        self._graph.layers.insert(self._from, layer)
+
+
+class RemoveLayerCommand(Command):
+    label = "Remove Layer"
+
+    def __init__(self, graph: Graph, layer: Layer) -> None:
+        self._graph, self._layer = graph, layer
+        self._index: int | None = None
+
+    def execute(self) -> None:
+        self._index = self._graph.remove_layer(self._layer)
+
+    def undo(self) -> None:
+        index = self._index if self._index is not None else len(self._graph.layers)
+        self._graph.layers.insert(index, self._layer)
+
+
 class SetGraphTypeCommand(Command):
     """Switch a graph's layout template (simple/stack/stack-line/2Y/x-twin/grid).
 
@@ -549,12 +633,35 @@ class SetGraphTypeCommand(Command):
         self._old_rows: int | None = None
         self._old_cols: int | None = None
         self._old_modes: list[str] = []
+        self._added: list[Layer] = []
 
     def execute(self) -> None:
         self._old = self._graph.graph_type
         self._old_rows = self._graph.layout_rows
         self._old_cols = self._graph.layout_cols
+        self._added = []
         self._graph.graph_type = self._new
+        # A template that only ever has one panel looks identical to Simple.
+        # Give a 1x1 Grid a 2x2 default and Stack/X-Twin/Stacked-line a second panel,
+        # exactly as creating a graph of that type does.
+        if self._new == GraphType.GRID.value:
+            if self._graph.layout_rows == 1 and self._graph.layout_cols == 1:
+                self._graph.layout_rows = 2
+                self._graph.layout_cols = 2
+        elif (
+            self._new
+            in (
+                GraphType.STACK.value,
+                GraphType.X_TWIN.value,
+                GraphType.STACK_LINE.value,
+            )
+            and len(self._graph.layers) == 1
+            and self._graph.layers[0].plots
+        ):
+            extra = Layer("Layer 2")
+            extra.plots = [copy.deepcopy(spec) for spec in self._graph.layers[0].plots]
+            self._graph.layers.append(extra)
+            self._added.append(extra)
         self._graph.sync_layout()
         if self._new == GraphType.STACK_LINE.value:
             self._old_modes = [
@@ -564,6 +671,9 @@ class SetGraphTypeCommand(Command):
                 layer.y_mode = "normalized"
 
     def undo(self) -> None:
+        for layer in self._added:
+            self._graph.remove_layer(layer)
+        self._added = []
         self._graph.graph_type = self._old if self._old is not None else "simple"
         if self._old_rows is not None:
             self._graph.layout_rows = self._old_rows

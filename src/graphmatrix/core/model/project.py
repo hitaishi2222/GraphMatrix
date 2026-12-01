@@ -8,8 +8,11 @@ format-versioned so it can evolve without breaking older files.
 
 from __future__ import annotations
 
+import contextlib
 import io
 import json
+import os
+import shutil
 import zipfile
 from datetime import datetime
 from pathlib import Path
@@ -164,6 +167,34 @@ class Project:
         book = self.workbook(book_name)
         return book.sheet(sheet_name) if book else None
 
+    def source_for(self, sheet) -> str:
+        """The qualified ``Book/Sheet`` label of a worksheet (or its name)."""
+        for book in self.workbooks:
+            for candidate in book.sheets:
+                if candidate is sheet:
+                    return f"{book.name}/{candidate.name}"
+        return getattr(sheet, "name", "")
+
+    def remap_column(self, sheet, old: str, new: str) -> None:
+        """Rewrite plot references to a renamed column of one worksheet.
+
+        A ``PlotSpec`` stores column names, not objects, so renaming a column
+        must update every field that pointed at it or the graph goes blank.
+        """
+        if old == new:
+            return
+        source = self.source_for(sheet)
+        for graph in self.graphs:
+            for layer in graph.layers:
+                for spec in layer.plots:
+                    if spec.source != source:
+                        continue
+                    for field in ("x", "y", "yerr", "xerr", "z"):
+                        if getattr(spec, field, None) == old:
+                            setattr(spec, field, new)
+                    if spec.legend == old:
+                        spec.legend = new
+
     def unique_name(self, prefix: str) -> str:
         existing = {b.name for b in self.workbooks} | {g.name for g in self.graphs}
         if prefix not in existing:
@@ -206,6 +237,18 @@ class Project:
         fmt = payload.get("format")
         if fmt not in (None, FORMAT):
             raise ValueError(f"not a GraphMatrix project (format={fmt!r})")
+        version = payload.get("version")
+        if version is not None:
+            try:
+                version_number = int(version)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"invalid project version {version!r}") from exc
+            if version_number > FORMAT_VERSION:
+                raise ValueError(
+                    "this project was written by a newer GraphMatrix "
+                    f"(format version {version_number}, this build reads "
+                    f"{FORMAT_VERSION}); update GraphMatrix to open it"
+                )
         project = cls(payload.get("name", "Untitled"))
         project.workbooks = [
             Workbook.from_dict(b) for b in payload.get("workbooks", [])
@@ -214,16 +257,40 @@ class Project:
         project.versions = payload.get("versions", []) or []
         return project
 
+    @staticmethod
+    def backup_path(path: str | Path) -> Path:
+        """The previous good copy kept beside a project file."""
+        path = Path(path)
+        return path.with_name(f"{path.name}.bak")
+
     def save(self, path: str | Path) -> Path:
+        """Write the project atomically, keeping the previous copy as `.bak`.
+
+        A crash or a full disk must never leave a half-written project in place
+        of a good one, so the new archive is written to a temporary file in the
+        same directory, flushed, and only then swapped in with ``os.replace``.
+        """
         path = Path(path)
         path.parent.mkdir(parents=True, exist_ok=True)
         arrays: dict[str, bytes] = {}
         manifest = _externalize(self.to_dict(), arrays)
         manifest["version"] = FORMAT_VERSION
-        with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as zf:
-            zf.writestr(_MANIFEST, json.dumps(manifest, indent=2))
-            for key, blob in arrays.items():
-                zf.writestr(key, blob)
+        tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+        try:
+            with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as zf:
+                zf.writestr(_MANIFEST, json.dumps(manifest, indent=2))
+                for key, blob in arrays.items():
+                    zf.writestr(key, blob)
+            with tmp.open("rb+") as handle:
+                os.fsync(handle.fileno())
+            if path.exists():
+                # A backup we cannot write must not block the real save.
+                with contextlib.suppress(OSError):
+                    shutil.copy2(path, self.backup_path(path))
+            os.replace(tmp, path)
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            raise
         return path
 
     @classmethod

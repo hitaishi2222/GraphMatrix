@@ -49,18 +49,53 @@ def _guess_header(rows: list[list[str]]) -> bool:
     return first_has_text and rest_numeric
 
 
+def _decode_text(path: Path, encoding: str | None = None) -> str:
+    """Read a text file without silently replacing bytes.
+
+    Latin-1 and cp1252 files are common in instrument exports; decode them when
+    UTF-8 fails instead of turning their headers into replacement characters.
+    Binary files are rejected with a reason (the text reader used to hand back a
+    sheet full of control characters).
+    """
+    raw = path.read_bytes()
+    if not raw.strip():
+        raise ValueError(f"{path.name} is empty")
+    if b"\x00" in raw[:8192]:
+        raise ValueError(f"{path.name} looks like a binary file, not delimited text")
+    if encoding:
+        try:
+            return raw.decode(encoding)
+        except UnicodeDecodeError as exc:
+            raise ValueError(
+                f"{path.name} is not valid {encoding} text; choose another encoding"
+            ) from exc
+    for candidate in ("utf-8-sig", "cp1252"):
+        try:
+            return raw.decode(candidate)
+        except UnicodeDecodeError:
+            continue
+    raise ValueError(f"{path.name} is not readable text")
+
+
 def read_sheet(
     path: str | Path,
     *,
     delimiter: str | None = None,
     has_header: bool | None = None,
     sheet_name: str | None = None,
+    encoding: str | None = None,
+    skip_rows: int = 0,
+    max_rows: int | None = None,
 ) -> Worksheet:
     path = Path(path)
-    text = path.read_text(encoding="utf-8", errors="replace")
+    text = _decode_text(path, encoding)
     lines = [ln for ln in text.splitlines() if ln.strip() != ""]
+    if skip_rows:
+        lines = lines[max(0, int(skip_rows)) :]
     if not lines:
         return Worksheet(sheet_name or path.stem)
+    if max_rows is not None and max_rows > 0:
+        lines = lines[: max(1, int(max_rows))]
 
     if delimiter is None:
         delimiter = _detect_delimiter(lines)

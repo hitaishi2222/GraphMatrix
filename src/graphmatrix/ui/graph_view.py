@@ -10,7 +10,7 @@ import json
 
 import numpy as np
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QColor, QFontDatabase
+from PySide6.QtGui import QColor, QFontDatabase, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QColorDialog,
     QComboBox,
@@ -23,8 +23,11 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QListWidget,
     QListWidgetItem,
+    QMenu,
+    QMessageBox,
     QPushButton,
     QSpinBox,
+    QStackedLayout,
     QTabWidget,
     QToolButton,
     QVBoxLayout,
@@ -45,6 +48,8 @@ from graphmatrix.core.commands import (
     AddReferenceLineCommand,
     CommandStack,
     MacroCommand,
+    MoveLayerCommand,
+    RemoveLayerCommand,
     RemovePlotCommand,
     RemoveReferenceLineCommand,
     SetAttributesCommand,
@@ -73,7 +78,7 @@ from graphmatrix.core.plotting import (
     resolve_plot,
 )
 from graphmatrix.log import get_logger
-from graphmatrix.ui import plot_themes, theme
+from graphmatrix.ui import plot_themes, preferences, theme
 from graphmatrix.ui.canvas import create_canvas
 from graphmatrix.ui.icons import ui_icon
 from graphmatrix.ui.plot_dialogs import AddPlotDialog, ReferenceLineDialog
@@ -96,6 +101,8 @@ class GraphView(QWidget):
     hover_changed = Signal(bool)
     #: (source, rows) emitted when a plotted point is clicked
     brush_requested = Signal(str, list)
+    #: the empty-state overlay's "Import Data" button
+    import_requested = Signal()
 
     def __init__(
         self,
@@ -114,6 +121,10 @@ class GraphView(QWidget):
         self.setAcceptDrops(True)
 
         self.canvas = create_canvas(self._preferred_backend())
+        try:
+            self.canvas.widget().setAccessibleName(f"Graph canvas: {graph.name}")
+        except Exception:
+            log.debug("ignored exception", exc_info=True)
         self.canvas.label_click_callback = self._on_label_click
         self.canvas.point_picked = self._on_canvas_point_picked
         # The canvas tells the sidebar when its readout is switched on or off
@@ -125,7 +136,15 @@ class GraphView(QWidget):
         self._series_sources: list[str] = []  # per canvas series, for brushing
         self._series_specs: list[PlotSpec] = []  # the spec behind every series
         self.plot_list = QListWidget()
+        self.plot_list.setAccessibleName(f"Plots in {graph.name}")
+        self.plot_list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.plot_list.customContextMenuRequested.connect(self._plot_context_menu)
         self.plot_list.currentRowChanged.connect(self._on_plot_selected)
+        self._remove_shortcut = QShortcut(
+            QKeySequence(QKeySequence.StandardKey.Delete), self.plot_list
+        )
+        self._remove_shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        self._remove_shortcut.activated.connect(self.remove_plot)
         # The readout is on by default: the value under the pointer is the
         # most wanted piece of information while looking at a plot.
         self.hover_enabled = True
@@ -137,7 +156,13 @@ class GraphView(QWidget):
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.addWidget(self.canvas.widget())
+        self._canvas_layout = layout
+        self._canvas_stack = QStackedLayout()
+        self._canvas_stack.setStackingMode(QStackedLayout.StackingMode.StackAll)
+        self._canvas_stack.addWidget(self.canvas.widget())
+        self._empty_overlay = self._build_empty_overlay()
+        self._canvas_stack.addWidget(self._empty_overlay)
+        layout.addLayout(self._canvas_stack)
 
         self.refresh()
 
@@ -147,16 +172,20 @@ class GraphView(QWidget):
         self._plot_group = QGroupBox("Plots")
         plot_layout = QVBoxLayout(self._plot_group)
         plot_layout.addWidget(self.plot_list)
-        buttons = QHBoxLayout()
-        for text, slot in (
-            ("Add Plot", self.add_plot),
-            ("Remove", self.remove_plot),
-            ("Add Layer", self.add_layer),
+        self._plot_buttons: dict[str, QPushButton] = {}
+        for row in (
+            (("Add Plot", self.add_plot), ("Remove Plot", self.remove_plot)),
+            (("Add Layer", self.add_layer), ("Remove Layer", self.remove_layer)),
         ):
-            button = QPushButton(text)
-            button.clicked.connect(slot)
-            buttons.addWidget(button)
-        plot_layout.addLayout(buttons)
+            buttons = QHBoxLayout()
+            for text, slot in row:
+                button = QPushButton(text)
+                button.clicked.connect(slot)
+                buttons.addWidget(button)
+                self._plot_buttons[text] = button
+            plot_layout.addLayout(buttons)
+        self._plot_buttons["Remove Plot"].setEnabled(False)
+        self._plot_buttons["Remove Layer"].setEnabled(False)
 
         panel = QWidget()
         side = QVBoxLayout(panel)
@@ -167,6 +196,7 @@ class GraphView(QWidget):
         # banner: a full-width blue button reads as "press me", while this is
         # a switch that is simply on.
         self.hover_check = QToolButton()
+        self.hover_check.setAccessibleName("Data readout")
         self.hover_check.setObjectName("readoutToggle")
         self.hover_check.setText("Readout")
         self.hover_check.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
@@ -187,6 +217,63 @@ class GraphView(QWidget):
         side.addWidget(self._build_ref_group())
         side.addStretch(1)
         return panel
+
+    def _build_empty_overlay(self) -> QWidget:
+        overlay = QWidget()
+        overlay.setObjectName("emptyGraphOverlay")
+        overlay.setStyleSheet(
+            "QWidget#emptyGraphOverlay { background: palette(base); }"
+        )
+        layout = QVBoxLayout(overlay)
+        layout.addStretch(1)
+        self._empty_title = QLabel("No series yet")
+        self._empty_title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._empty_title.setStyleSheet("font-size: 14pt; font-weight: 600;")
+        self._empty_hint = QLabel(
+            "Drag a column from the Project Explorer onto the figure, "
+            "or add a plot from a worksheet."
+        )
+        self._empty_hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._empty_hint.setWordWrap(True)
+        self._empty_hint.setStyleSheet("color: palette(mid);")
+        buttons = QHBoxLayout()
+        buttons.addStretch(1)
+        self._empty_add = QPushButton("Add Plot…")
+        self._empty_add.clicked.connect(self.add_plot)
+        self._empty_import = QPushButton("Import Data…")
+        self._empty_import.clicked.connect(self.import_requested.emit)
+        buttons.addWidget(self._empty_add)
+        buttons.addWidget(self._empty_import)
+        buttons.addStretch(1)
+        layout.addWidget(self._empty_title)
+        layout.addWidget(self._empty_hint)
+        layout.addLayout(buttons)
+        layout.addStretch(1)
+        overlay.hide()
+        return overlay
+
+    def _update_empty_state(self) -> None:
+        specs = [spec for layer in self.graph.layers for spec in layer.plots]
+        if not specs:
+            self._empty_title.setText("No series yet")
+            self._empty_hint.setText(
+                "Drag a column from the Project Explorer onto the figure, "
+                "or add a plot from a worksheet."
+            )
+        elif not any(resolve_plot(self.project, spec) for spec in specs):
+            self._empty_title.setText("The data for these plots is missing")
+            self._empty_hint.setText(
+                "The source worksheet or column was renamed or deleted. "
+                "Add a new plot or restore the data with Undo."
+            )
+        else:
+            self._empty_overlay.hide()
+            return
+        self._empty_add.setEnabled(
+            any(s.num_columns for b in self.project.workbooks for s in b.sheets)
+        )
+        self._empty_overlay.show()
+        self._empty_overlay.raise_()
 
     def _build_plot_group(self) -> QGroupBox:
         self.group_plot = QGroupBox("Plot Properties")
@@ -498,14 +585,19 @@ class GraphView(QWidget):
         if not self.project.workbooks:
             return
         dialog = AddPlotDialog(self.project, self)
-        if (
-            dialog.exec()
-            and dialog.x_combo.currentData()
-            and dialog.y_combo.currentData()
-        ):
-            spec = dialog.spec()
-            self.commands.push(AddPlotCommand(self.graph, self.graph.first_layer, spec))
-            self.refresh(select=spec)
+        if not dialog.exec():
+            return
+        specs = [spec for spec in dialog.specs() if spec.x and spec.y]
+        if not specs:
+            return
+        commands = [
+            AddPlotCommand(self.graph, self.graph.first_layer, spec) for spec in specs
+        ]
+        if len(commands) == 1:
+            self.commands.push(commands[0])
+        else:
+            self.commands.push(MacroCommand(commands, f"Add {len(commands)} plots"))
+        self.refresh(select=specs[0])
 
     def remove_plot(self) -> None:
         spec = self._selected_spec()
@@ -521,7 +613,62 @@ class GraphView(QWidget):
         if getattr(self.graph, "graph_type", "") == GraphType.STACK_LINE.value:
             # A new band of a stacked-line figure is normalized like the rest.
             layer.y_mode = Y_MODE_NORMALIZED
-        self.commands.push(AddLayerCommand(self.graph, layer))
+        commands: list = [AddLayerCommand(self.graph, layer)]
+        # A second layer in a one-panel template would be invisible: stack it
+        # so the new panel can actually be seen and edited.
+        if (
+            getattr(self.graph, "graph_type", GraphType.SIMPLE.value)
+            == GraphType.SIMPLE.value
+            and self.graph.num_layers >= 1
+        ):
+            commands.append(SetGraphTypeCommand(self.graph, GraphType.STACK.value))
+        if len(commands) == 1:
+            self.commands.push(commands[0])
+        else:
+            self.commands.push(MacroCommand(commands, "Add Layer"))
+        self.refresh()
+
+    def _plot_context_menu(self, pos) -> None:
+        menu = QMenu(self)
+        menu.addAction("Rename Layer…", self._rename_layer)
+        menu.addAction("Move Layer Up", lambda: self._move_layer(-1))
+        menu.addAction("Move Layer Down", lambda: self._move_layer(1))
+        menu.addSeparator()
+        action = menu.addAction("Remove Layer", self.remove_layer)
+        action.setEnabled(self.graph.num_layers > 1)
+        menu.exec(self.plot_list.viewport().mapToGlobal(pos))
+
+    def _rename_layer(self) -> None:
+        layer = self._active_layer()
+        name, ok = QInputDialog.getText(self, "Rename Layer", "Name:", text=layer.name)
+        if ok and name.strip():
+            self.commands.push(
+                SetAttributesCommand(layer, "Rename Layer", name=name.strip())
+            )
+            self.refresh()
+
+    def _move_layer(self, step: int) -> None:
+        layer = self._active_layer()
+        try:
+            index = self.graph.layers.index(layer)
+        except ValueError:
+            return
+        target = index + step
+        if not 0 <= target < self.graph.num_layers:
+            return
+        self.commands.push(MoveLayerCommand(self.graph, index, target))
+        self.refresh()
+
+    def remove_layer(self) -> None:
+        layer = self._active_layer()
+        if self.graph.num_layers <= 1:
+            QMessageBox.information(
+                self,
+                "One layer needed",
+                "A graph keeps at least one layer. Delete plots from it instead.",
+            )
+            return
+        self.commands.push(RemoveLayerCommand(self.graph, layer))
         self.refresh()
 
     def set_graph_type(self, graph_type: str) -> None:
@@ -804,16 +951,29 @@ class GraphView(QWidget):
         self.canvas.set_theme(theme.current_preset())
         self.refresh()
 
+    def _plot_item_label(self, layer, spec) -> str:
+        label = f"{layer.name} · {spec.legend or spec.y} vs {spec.x}"
+        if resolve_plot(self.project, spec) is None:
+            label += "  ⚠ source missing"
+        return label
+
     def _refresh_list(self, select: PlotSpec | None) -> None:
         if select is None:
             select = self._selected_spec()
         self.plot_list.blockSignals(True)
         self.plot_list.clear()
         target_row = 0
+        danger = theme.colors().get("danger", "#e5534b")
         for layer in self.graph.layers:
             for spec in layer.plots:
-                item = QListWidgetItem(f"{layer.name} · {spec.y} vs {spec.x}")
+                item = QListWidgetItem(self._plot_item_label(layer, spec))
                 item.setData(Qt.ItemDataRole.UserRole, spec)
+                if resolve_plot(self.project, spec) is None:
+                    item.setForeground(QColor(danger))
+                    item.setToolTip(
+                        f"The data for {spec.source}/{spec.y} is no longer "
+                        "available. Rename the source back or re-add the plot."
+                    )
                 self.plot_list.addItem(item)
                 if spec is select:
                     target_row = self.plot_list.count() - 1
@@ -824,6 +984,15 @@ class GraphView(QWidget):
         else:
             self._clear_forms()
         self._refresh_ref_list()
+        self._sync_plot_buttons()
+
+    def _sync_plot_buttons(self) -> None:
+        buttons = getattr(self, "_plot_buttons", {})
+        if not buttons:
+            return
+        buttons["Remove Plot"].setEnabled(self._selected_spec() is not None)
+        buttons["Add Plot"].setEnabled(bool(self.project.workbooks))
+        buttons["Remove Layer"].setEnabled(self.graph.num_layers > 1)
 
     def _refresh_ref_list(self, select: ReferenceLine | None = None) -> None:
         if select is None:
@@ -852,7 +1021,7 @@ class GraphView(QWidget):
             item = self.plot_list.item(row)
             spec = item.data(Qt.ItemDataRole.UserRole)
             layer = self._layer_for_spec(spec)
-            item.setText(f"{layer.name} · {spec.legend or spec.y} vs {spec.x}")
+            item.setText(self._plot_item_label(layer, spec))
 
     def _on_plot_selected(self, row: int) -> None:
         spec = self._selected_spec()
@@ -874,6 +1043,7 @@ class GraphView(QWidget):
         finally:
             self._loading = False
         self._update_color_button()
+        self._sync_plot_buttons()
 
     def _highlight_selected_series(self, spec: PlotSpec | None) -> None:
         """Mark the selected curve in the figure.
@@ -1012,12 +1182,13 @@ class GraphView(QWidget):
         self.graphtype_hint.setText(hints.get(gtype, ""))
 
     def _preferred_backend(self) -> str:
-        """matplotlib by default; the PyVista 3D scene when the graph asks for it."""
+        """The configured renderer; PyVista when the graph asks for 3D."""
         for layer in self.graph.layers:
             for spec in layer.plots:
                 if is_3d_style(spec.style):
                     return "pyvista"
-        return "matplotlib"
+        backend = str(preferences.get("canvas/backend", "matplotlib"))
+        return backend if backend in ("matplotlib", "pyqtgraph") else "matplotlib"
 
     def _ensure_backend(self) -> None:
         """Swap the canvas when a graph moves between 2D and 3D content.
@@ -1042,11 +1213,12 @@ class GraphView(QWidget):
         old_canvas, self.canvas = self.canvas, new_canvas
         self.canvas.label_click_callback = self._on_label_click
         self.canvas.point_picked = self._on_canvas_point_picked
-        index = self.splitter.indexOf(old_widget)
+        index = self._canvas_stack.indexOf(old_widget)
         if index < 0:
-            index = 1
-        self.splitter.replaceWidget(index, self.canvas.widget())
-        self.splitter.setStretchFactor(index, 1)
+            index = 0
+        self._canvas_stack.removeWidget(old_widget)
+        self._canvas_stack.insertWidget(index, self.canvas.widget())
+        self._update_empty_state()
         try:
             old_canvas.close()
         except Exception:
@@ -1299,6 +1471,7 @@ class GraphView(QWidget):
 
         # Re-apply the linked-brush overlay: rendering rebuilt the canvas.
         self._apply_last_brush()
+        self._update_empty_state()
 
     # -- linked brushing -----------------------------------------------------
     def current_limits(self) -> dict[int, tuple[float, float, float, float]]:

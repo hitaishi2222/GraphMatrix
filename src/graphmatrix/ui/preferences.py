@@ -43,8 +43,12 @@ DEFAULTS: dict[str, Any] = {
     "worksheet/new_column_decimals": -1,
     # Canvas
     "canvas/wheel_zoom": True,
+    "canvas/backend": "matplotlib",
+    # Graph
+    "graph/default_type": "simple",
     # General
     "general/warn_on_discard": True,
+    "general/autosave_minutes": 5,
 }
 
 
@@ -123,6 +127,7 @@ class PreferencesDialog(QDialog):
         self.tabs.addTab(self._appearance_tab(), "Appearance")
         self.tabs.addTab(self._worksheet_tab(), "Worksheet")
         self.tabs.addTab(self._canvas_tab(), "Canvas")
+        self.tabs.addTab(self._graph_tab(), "Graph")
         self.tabs.addTab(self._export_tab(), "Export")
         self.tabs.addTab(self._general_tab(), "General")
 
@@ -195,9 +200,44 @@ class PreferencesDialog(QDialog):
             "The pointer stays on the same data point while you zoom."
         )
         form.addRow(self.wheel_zoom)
+        self.backend_combo = QComboBox()
+        self.backend_combo.addItem("matplotlib (default)", "matplotlib")
+        self.backend_combo.addItem("pyqtgraph (faster for large series)", "pyqtgraph")
+        self.backend_combo.setToolTip(
+            "Renderer for newly opened graphs. Both export through the same "
+            "matplotlib exporter, so the saved figure is unchanged."
+        )
+        index = self.backend_combo.findData(get("canvas/backend", "matplotlib"))
+        self.backend_combo.setCurrentIndex(max(0, index))
+        form.addRow("Renderer:", self.backend_combo)
         hint = QLabel(
             "The tool strip above the figure always offers zoom in, zoom out "
             "and fit; the wheel is an extra shortcut."
+        )
+        hint.setWordWrap(True)
+        hint.setEnabled(False)
+        form.addRow(hint)
+        return page
+
+    def _graph_tab(self) -> QWidget:
+        page = QWidget()
+        form = QFormLayout(page)
+        self.default_graph_type = QComboBox()
+        for value, label in (
+            ("simple", "Simple"),
+            ("stack", "Stack (vertical panels)"),
+            ("stack-line", "Stacked line"),
+            ("double-y", "Double Y"),
+            ("x-twin", "X-Twin"),
+            ("grid", "Grid"),
+        ):
+            self.default_graph_type.addItem(label, value)
+        index = self.default_graph_type.findData(get("graph/default_type", "simple"))
+        self.default_graph_type.setCurrentIndex(max(0, index))
+        form.addRow("New graph type:", self.default_graph_type)
+        hint = QLabel(
+            "Data → Add Graph uses this template. You can always switch a "
+            "graph later from the Graph Editor."
         )
         hint.setWordWrap(True)
         hint.setEnabled(False)
@@ -239,6 +279,16 @@ class PreferencesDialog(QDialog):
         self.warn_on_discard = QCheckBox("Ask before discarding unsaved changes")
         self.warn_on_discard.setChecked(bool(get("general/warn_on_discard", True)))
         form.addRow(self.warn_on_discard)
+        self.autosave = QSpinBox()
+        self.autosave.setRange(0, 60)
+        self.autosave.setSuffix(" min")
+        self.autosave.setSpecialValueText("Off")
+        self.autosave.setValue(int(get("general/autosave_minutes", 5)))
+        self.autosave.setToolTip(
+            "Write a recovery copy while there are unsaved changes. "
+            "0 turns autosave off."
+        )
+        form.addRow("Autosave:", self.autosave)
         return page
 
     # -- applying -----------------------------------------------------------
@@ -258,7 +308,12 @@ class PreferencesDialog(QDialog):
         )
         self.decimals_combo.setCurrentIndex(max(0, index))
         self.wheel_zoom.setChecked(bool(get("canvas/wheel_zoom", True)))
+        index = self.backend_combo.findData(get("canvas/backend", "matplotlib"))
+        self.backend_combo.setCurrentIndex(max(0, index))
+        index = self.default_graph_type.findData(get("graph/default_type", "simple"))
+        self.default_graph_type.setCurrentIndex(max(0, index))
         self.warn_on_discard.setChecked(bool(get("general/warn_on_discard", True)))
+        self.autosave.setValue(int(get("general/autosave_minutes", 5)))
         index = self.format_combo.findData(get("export/format", "pdf"))
         self.format_combo.setCurrentIndex(max(0, index))
         self.dpi_spin.setValue(int(get("export/dpi", 300)))
@@ -273,7 +328,10 @@ class PreferencesDialog(QDialog):
         """Write the preferences and let the application pick them up."""
         set_value("worksheet/new_column_decimals", self.decimals_combo.currentData())
         set_value("canvas/wheel_zoom", self.wheel_zoom.isChecked())
+        set_value("canvas/backend", self.backend_combo.currentData())
+        set_value("graph/default_type", self.default_graph_type.currentData())
         set_value("general/warn_on_discard", self.warn_on_discard.isChecked())
+        set_value("general/autosave_minutes", self.autosave.value())
         set_value("export/format", self.format_combo.currentData())
         set_value("export/dpi", self.dpi_spin.value())
         set_value("export/width_mm", self.width_spin.value())

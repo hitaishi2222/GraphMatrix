@@ -45,8 +45,9 @@ class ShortcutsDialog(QDialog):
         layout = QVBoxLayout(self)
 
         intro = QLabel(
-            "Every command GraphMatrix offers, with the key that runs it. "
-            "On macOS the Ctrl keys are the Command key."
+            "Every command GraphMatrix offers. A dash means the command has no "
+            "shortcut yet and is run from its menu. On macOS the Ctrl keys are "
+            "the Command key."
         )
         intro.setWordWrap(True)
         intro.setEnabled(False)
@@ -81,9 +82,7 @@ class ShortcutsDialog(QDialog):
         """Gather (group, command, shortcut) triples from the registry."""
         seen: set[tuple[str, str]] = set()
         for spec in registry.specs():
-            shortcut = shortcut_text(spec.shortcut)
-            if not shortcut:
-                continue
+            shortcut = shortcut_text(spec.shortcut) or "—"
             group = spec.menu or "Other"
             key = (spec.text, shortcut)
             if key in seen:

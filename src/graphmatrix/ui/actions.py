@@ -19,6 +19,19 @@ from dataclasses import dataclass
 from PySide6.QtGui import QAction, QKeySequence
 from PySide6.QtWidgets import QMenu, QMenuBar
 
+#: Alt+<letter> access for the menu bar (Windows/Linux convention).
+_MENU_MNEMONICS = {
+    "File": "&File",
+    "Edit": "&Edit",
+    "Data": "&Data",
+    "Graph": "&Graph",
+    "Analyze": "&Analyze",
+    "Export": "E&xport",
+    "View": "&View",
+    "Tools": "&Tools",
+    "Help": "&Help",
+}
+
 
 @dataclass
 class ActionSpec:
@@ -97,6 +110,10 @@ class ActionRegistry:
     def action(self, action_id: str) -> QAction:
         return self._actions[action_id]
 
+    def items(self):
+        """(id, QAction) pairs, for availability/tooltip bookkeeping."""
+        return self._actions.items()
+
     def specs(self) -> list[ActionSpec]:
         return list(self._specs)
 
@@ -108,12 +125,14 @@ class ActionRegistry:
         if order:
             for name in order:
                 if any(s.menu == name for s in self._specs) and name not in menus:
-                    menus[name] = menubar.addMenu(name)
+                    menus[name] = menubar.addMenu(_MENU_MNEMONICS.get(name, name))
         for spec in self._specs:
             if spec.menu is None:
                 continue
             if spec.menu not in menus:
-                menus[spec.menu] = menubar.addMenu(spec.menu)
+                menus[spec.menu] = menubar.addMenu(
+                    _MENU_MNEMONICS.get(spec.menu, spec.menu)
+                )
             menu = menus[spec.menu]
             if spec.separator_before and not menu.isEmpty():
                 menu.addSeparator()

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
+    QCheckBox,
     QColorDialog,
     QComboBox,
     QDialog,
@@ -50,6 +51,10 @@ class AddPlotDialog(QDialog):
             self.style_combo.addItem(style.value, style)
         self.style_combo.setCurrentText(PlotStyle.LINE_SYMBOL.value)
         self.legend_edit = QLineEdit()
+        self.all_y = QCheckBox("Plot every Y column (one series each)")
+        self.all_y.setToolTip(
+            "Add all Y columns of this sheet against the chosen X in one step."
+        )
 
         form = QFormLayout()
         form.addRow("Data source:", self.sheet_combo)
@@ -59,12 +64,13 @@ class AddPlotDialog(QDialog):
         form.addRow("Colour / Z column:", self.z_combo)
         form.addRow("Style:", self.style_combo)
         form.addRow("Legend label:", self.legend_edit)
+        form.addRow(self.all_y)
 
-        buttons = QDialogButtonBox(
+        self._buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
         )
-        buttons.accepted.connect(self.accept)
-        buttons.rejected.connect(self.reject)
+        self._buttons.accepted.connect(self.accept)
+        self._buttons.rejected.connect(self.reject)
 
         layout = QVBoxLayout(self)
         layout.addLayout(form)
@@ -72,10 +78,11 @@ class AddPlotDialog(QDialog):
         self.hint.setWordWrap(True)
         self.hint.setStyleSheet("color: palette(mid);")
         layout.addWidget(self.hint)
-        layout.addWidget(buttons)
+        layout.addWidget(self._buttons)
 
         self.sheet_combo.currentIndexChanged.connect(self._refresh_columns)
         self.style_combo.currentIndexChanged.connect(self._sync_z_visibility)
+        self.all_y.toggled.connect(self._sync_all_y)
         self._select_sheet_with_data()
         self._refresh_columns()
 
@@ -93,21 +100,41 @@ class AddPlotDialog(QDialog):
 
     def _update_hint(self) -> None:
         sheet = self.sheet_combo.currentData()
+        okay = True
         if sheet is None:
             self.hint.setText("This project has no worksheet yet.")
-            return
-        if not sheet.num_columns:
+            okay = False
+        elif not sheet.num_columns:
             self.hint.setText(
                 "This worksheet is empty. Import a data file or use "
                 "Data → Add Sample Data first."
             )
-            return
-        if not self.x_combo.currentData() or not self.y_combo.currentData():
+            okay = False
+        elif not self.x_combo.currentData() or not self.y_combo.currentData():
             self.hint.setText(
                 "This worksheet needs one X column and one Y column to plot."
             )
-            return
-        self.hint.setText("")
+            okay = False
+        else:
+            style = PlotStyle(self.style_combo.currentData())
+            if style.value.startswith("3d") and not self.z_combo.currentData():
+                self.hint.setText(
+                    "3D styles need a Z (height/colour) column or values lie flat."
+                )
+            else:
+                self.hint.setText("")
+        self._ok_button().setEnabled(okay)
+
+    def _ok_button(self):
+        return self._buttons.button(QDialogButtonBox.StandardButton.Ok)
+
+    def _sync_all_y(self) -> None:
+        if self.all_y.isChecked():
+            self.y_combo.setEnabled(False)
+            self.yerr_combo.setEnabled(False)
+        else:
+            self.y_combo.setEnabled(True)
+            self.yerr_combo.setEnabled(True)
 
     def _refresh_columns(self) -> None:
         sheet = self.sheet_combo.currentData()
@@ -125,6 +152,7 @@ class AddPlotDialog(QDialog):
     def _sync_z_visibility(self) -> None:
         needs_z = PlotStyle(self.style_combo.currentData()) in Z_STYLES
         self.z_combo.setEnabled(needs_z)
+        self._update_hint()
 
     def spec(self) -> PlotSpec:
         sheet = self.sheet_combo.currentData()
@@ -138,6 +166,30 @@ class AddPlotDialog(QDialog):
             style=self.style_combo.currentData(),
             legend=self.legend_edit.text().strip(),
         )
+
+    def specs(self) -> list[PlotSpec]:
+        """One spec per selected series (several when "every Y" is checked)."""
+        base = self.spec()
+        if not self.all_y.isChecked() or not base.x:
+            return [base]
+        sheet = self.sheet_combo.currentData()
+        if sheet is None:
+            return [base]
+        y_names = [
+            column.name for column in sheet.columns if column.col_type == ColumnType.Y
+        ]
+        if not y_names:
+            return [base]
+        return [
+            PlotSpec(
+                source=base.source,
+                x=base.x,
+                y=name,
+                style=base.style,
+                legend=base.legend if len(y_names) == 1 else "",
+            )
+            for name in y_names
+        ]
 
 
 class ReferenceLineDialog(QDialog):

@@ -80,12 +80,43 @@ def _ensure_ready() -> None:
         _READY = True
 
 
-def import_sheet(path: str | Path) -> Worksheet:
-    """Import a single sheet from a file."""
+#: Extensions the built-in readers deliberately do not handle, with a reason.
+_UNSUPPORTED = {
+    ".xls": "legacy Excel .xls is not supported; save the file as .xlsx",
+}
+
+
+def import_sheet(
+    path: str | Path,
+    *,
+    delimiter: str | None = None,
+    has_header: bool | None = None,
+    encoding: str | None = None,
+    skip_rows: int = 0,
+    sheet_name: str | None = None,
+) -> Worksheet:
+    """Import a single sheet from a file.
+
+    The text options (delimiter/header/encoding/skip_rows) apply to delimited
+    files; other readers ignore them.
+    """
     _ensure_ready()
     path = Path(path)
     ext = path.suffix.lower()
+    if ext in _UNSUPPORTED:
+        raise ImportError_(_UNSUPPORTED[ext])
     if ext in _SHEET_READERS:
+        if ext in (".csv", ".tsv", ".txt", ".dat"):
+            from . import delimited
+
+            return delimited.read_sheet(
+                path,
+                delimiter=delimiter,
+                has_header=has_header,
+                encoding=encoding,
+                skip_rows=skip_rows,
+                sheet_name=sheet_name,
+            )
         return _SHEET_READERS[ext](path)
     book = _BOOK_READERS.get(ext)
     if book is not None:
@@ -94,18 +125,27 @@ def import_sheet(path: str | Path) -> Worksheet:
     # Last resort: try delimited text.
     from . import delimited
 
-    return delimited.read_sheet(path)
+    return delimited.read_sheet(
+        path,
+        delimiter=delimiter,
+        has_header=has_header,
+        encoding=encoding,
+        skip_rows=skip_rows,
+        sheet_name=sheet_name,
+    )
 
 
-def import_file(path: str | Path) -> Workbook:
+def import_file(path: str | Path, **options) -> Workbook:
     """Import a file into a Workbook (multi-sheet for Excel)."""
     _ensure_ready()
     path = Path(path)
     ext = path.suffix.lower()
+    if ext in _UNSUPPORTED:
+        raise ImportError_(_UNSUPPORTED[ext])
     if ext in _BOOK_READERS:
         return _BOOK_READERS[ext](path)
     book = Workbook(path.stem)
-    book.add_sheet(import_sheet(path))
+    book.add_sheet(import_sheet(path, **options))
     return book
 
 

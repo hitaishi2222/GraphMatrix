@@ -234,7 +234,7 @@ A ready-made skill for assistants lives in
 
 ## Supported formats
 
-- **Import:** CSV/TSV, Excel (`.xlsx`/`.xls`), Parquet, HDF5/NetCDF (optional)
+- **Import:** CSV/TSV, Excel (`.xlsx`/`.xlsm`), Parquet, HDF5/NetCDF (optional)
 - **Export:** PDF, SVG, EPS, PNG, TIFF, JPEG (sized in mm at your DPI, and drawn with
   the same theme, grid, title and legend as the on-screen preview)
 - **3D plotting** (live scene): optional extra — `pip install pyvista pyvistaqt`

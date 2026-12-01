@@ -196,7 +196,13 @@ class _TwoColumnDialog(QDialog):
         return self.sheet_combo.currentData()
 
     def _x_array(self, name: str):
-        return self.sheet().column(name).float_data()
+        sheet = self.sheet()
+        if sheet is None:
+            raise ValueError("Choose a worksheet with data first.")
+        column = sheet.column(name) if name else None
+        if column is None:
+            raise ValueError("Choose an X and a Y column first.")
+        return column.float_data()
 
 
 class DescriptiveDialog(_TwoColumnDialog):
@@ -209,7 +215,10 @@ class DescriptiveDialog(_TwoColumnDialog):
 
     def _refresh_columns(self):
         self.columns.clear()
-        for column in self.sheet().columns:
+        sheet = self.sheet()
+        if sheet is None:
+            return
+        for column in sheet.columns:
             item = QListWidgetItem(f"{column.name}  ({column.col_type.value})")
             item.setData(1, column.name)
             self.columns.addItem(item)
@@ -546,7 +555,10 @@ class StatisticsDialog(_TwoColumnDialog):
         fill_column_combo(self.a_combo, self.sheet(), types=(ColumnType.Y,))
         fill_column_combo(self.b_combo, self.sheet(), types=(ColumnType.Y,))
         self.columns.clear()
-        for column in self.sheet().columns:
+        sheet = self.sheet()
+        if sheet is None:
+            return
+        for column in sheet.columns:
             if column.col_type == ColumnType.Y:
                 item = QListWidgetItem(column.name)
                 item.setData(1, column.name)

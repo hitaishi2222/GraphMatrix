@@ -20,13 +20,18 @@ To **rename** the project, a workbook, a worksheet, or a graph, right-click it i
 Project Explorer → **Rename…**, or select it and press **F2** (the Properties
 inspector's **Name** field is editable too). Renaming a workbook or worksheet
 rewrites the data references used by any graph built on it, so existing plots keep
-working; every rename is a single undoable step.
+working; every rename is a single undoable step. Renaming a **column** also updates
+the plots that use it. **Edit → Delete Selected Object** (or `Del` in the Project
+Explorer) deletes a graph, workbook, sheet or column; if a graph reads that data you
+are asked first.
 
 ## The workflow
 
 ### 1. Get data in
 
 - **File → Import Data…** (Ctrl+I): CSV/TSV/TXT/DAT, Excel (.xlsx), Parquet, HDF5/NetCDF.
+  Text files open an **import preview** where the encoding, delimiter, header row and
+  skipped preamble rows can be corrected before the data enters the project.
 - **Drag and drop** data files (or a `.rsproj`) onto the window.
 - **Data → Add Sample Data**: drops a sine wave into the selected worksheet.
 - **Tools → Batch Import…**: import many files at once (one undoable step).
@@ -61,6 +66,9 @@ Formulas reference columns by name and use numpy functions, e.g. `sin(X1) + 2`,
 
 - **Data → Add Graph** creates a graph and auto-plots the first X/Y pair.
 - **Graph → Add Plot to Active Graph…** chooses source sheet, X, Y, Y error, style.
+  Tick **Plot every Y column** to add all Y columns of the sheet in one step. The
+  **Plots** list's right-click menu renames, moves or removes a layer; **Add Layer** on
+  a Simple graph switches it to a Stack so the new panel is visible.
 - **Drag a column** from the Project Explorer onto a graph to plot it (an X column
   pairs with the sheet's first Y; a Y column with the first X).
 - **Right-click a column header**, or select a whole column in the grid and
@@ -394,12 +402,15 @@ can be filtered as you type. On macOS the `Ctrl` keys are the Command key and
 | ----------- | ----------------------------------------------------------- |
 | Appearance  | Theme (the same six presets as View → Theme)                 |
 | Worksheet   | Decimals of newly created columns                            |
-| Canvas      | Whether `Ctrl` + mouse wheel zooms the panel under the pointer |
+| Canvas      | `Ctrl` + wheel zoom, and the renderer (matplotlib or pyqtgraph) |
+| Graph       | Layout template used by Data → Add Graph                     |
 | Export      | Default file format, resolution (DPI) and size in millimetres |
-| General     | Whether to ask before unsaved changes are discarded           |
+| General     | Unsaved-change prompt and autosave interval                  |
 
 The values are stored with the theme preset and are remembered between runs.
-**Restore Defaults** puts every setting back to its original value.
+**Restore Defaults** puts every setting back to its original value. The window size,
+dock arrangement and expanded folders are saved when the window closes;
+**View → Reset Layout** puts them back to their defaults.
 
 ## Zooming a graph
 
@@ -415,4 +426,7 @@ the pointer.
 
 `.rsproj` is a zip archive: `project.json` (manifest) plus `arrays/*.npy` for numeric
 column data. It is inspectable and versioned, and does **not** try to read Origin's
-`.opj`/`.opju` format.
+`.opj`/`.opju` format. Saving is atomic: a temporary file is written first and the
+previous good copy is kept as `<name>.rsproj.bak`; if the project cannot be opened,
+GraphMatrix offers that backup. Autosave writes `<name>.rsproj.autosave` while there
+are unsaved changes and offers to recover it on the next open.

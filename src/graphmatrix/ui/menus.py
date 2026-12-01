@@ -93,6 +93,16 @@ def register_actions(window) -> None:
         ActionSpec("edit.rename", "Rename…", "F2", menu="Edit", separator_before=True),
         window._action_rename,
     )
+    r.register(
+        ActionSpec(
+            "edit.delete",
+            "Delete Selected Object",
+            QKeySequence.StandardKey.Delete,
+            menu="Edit",
+            tooltip="Delete the selected graph, sheet, workbook or column (undoable)",
+        ),
+        window._action_delete_selected,
+    )
 
     # Theme presets: one checkable action each, grouped into a View submenu
     # that the toolbar also exposes as a dropdown.
@@ -465,11 +475,24 @@ def register_actions(window) -> None:
         window._action_preferences,
     )
     r.register(
+        ActionSpec("view.reset_layout", "Reset Layout", None, menu="View"),
+        window._action_reset_layout,
+    )
+    r.register(
+        ActionSpec("help.guide", "User Guide", None, menu="Help"),
+        window._action_user_guide,
+    )
+    r.register(
+        ActionSpec("help.log", "Open Log Folder", None, menu="Help"),
+        window._action_open_log,
+    )
+    r.register(
         ActionSpec(
             "help.shortcuts",
             "Keyboard Shortcuts...",
             QKeySequence.StandardKey.HelpContents,
             menu="Help",
+            separator_before=True,
         ),
         window._action_shortcuts,
     )

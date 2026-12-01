@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Sequence
 
 import numpy as np
@@ -34,11 +35,29 @@ def _split_units(name: str) -> tuple[str, str]:
 
 
 def _name_type(name: str, index: int) -> ColumnType:
-    token = name.strip().lower()
-    if token in ("x", "x1", "time", "wavelength"):
-        return ColumnType.X
-    if token in ("y", "y1", "signal", "intensity", "value"):
-        return ColumnType.Y
+    """Infer a column designation from a header like ``YErr1`` or ``Z``."""
+    token = re.sub(r"[^a-z0-9]", "", name.strip().lower())
+    prefixes = (
+        ("xerr", ColumnType.XERR),
+        ("yerr", ColumnType.YERR),
+        ("x", ColumnType.X),
+        ("y", ColumnType.Y),
+        ("z", ColumnType.Z),
+        ("label", ColumnType.LABEL),
+        ("name", ColumnType.LABEL),
+        ("group", ColumnType.GROUP),
+        ("date", ColumnType.DATE),
+        ("time", ColumnType.X),
+        ("wavelength", ColumnType.X),
+        ("intensity", ColumnType.Y),
+        ("signal", ColumnType.Y),
+        ("value", ColumnType.Y),
+        ("comment", ColumnType.TEXT),
+        ("text", ColumnType.TEXT),
+    )
+    for prefix, col_type in prefixes:
+        if token == prefix or token.startswith(prefix):
+            return col_type
     return ColumnType.X if index == 0 else ColumnType.Y
 
 

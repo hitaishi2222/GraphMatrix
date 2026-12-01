@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QTableWidget,
     QTableWidgetItem,
+    QTableWidgetSelectionRange,
     QVBoxLayout,
     QWidget,
 )
@@ -28,6 +29,7 @@ from graphmatrix.core.commands import (
     InsertRowsCommand,
     MacroCommand,
     RemoveColumnCommand,
+    RenameColumnCommand,
     RenameCommand,
     ReorderColumnsCommand,
     SetCellsCommand,
@@ -56,6 +58,8 @@ class WorksheetView(QWidget):
     plot_column_requested = Signal(str)  # column name to plot against its partner
     #: (source, rows) emitted when the user changes the row selection
     rows_selected = Signal(str, list)
+    #: one-line feedback for the status bar (invalid edits, rejected values)
+    message = Signal(str)
 
     # Orange tint shared with the graph-canvas brush overlay.
     HIGHLIGHT_COLOR = "#ff7f0e"
@@ -66,17 +70,21 @@ class WorksheetView(QWidget):
         commands: CommandStack,
         source: str,
         parent: QWidget | None = None,
+        *,
+        project=None,
     ) -> None:
         super().__init__(parent)
         self.sheet = sheet
         self.commands = commands
         self.source = source  # "Book/Sheet", for row labels and commands
+        self.project = project  # optional: enables graph relinking on rename
         self._loading = False
         self._highlighted_rows: set[int] = set()
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         self.table = QTableWidget()
+        self.table.setAccessibleName(f"Worksheet data: {sheet.name}")
         self.table.setAlternatingRowColors(True)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
@@ -138,7 +146,13 @@ class WorksheetView(QWidget):
     def populate(self) -> None:
         v_scroll = self.table.verticalScrollBar().value()
         h_scroll = self.table.horizontalScrollBar().value()
+        current = (self.table.currentRow(), self.table.currentColumn())
+        ranges = [
+            (item.topRow(), item.leftColumn(), item.bottomRow(), item.rightColumn())
+            for item in self.table.selectedRanges()
+        ]
         self._loading = True
+        self.table.setUpdatesEnabled(False)
         try:
             columns = self.sheet.columns
             rows = self.sheet.num_rows
@@ -163,10 +177,33 @@ class WorksheetView(QWidget):
             header = self.table.horizontalHeader()
             for i in range(self.table.columnCount()):
                 header.moveSection(header.visualIndex(i), i)
+            # A rebuild (insert row, add column, formula) must not throw the
+            # user out of the cell they were editing or drop their selection.
+            for top, left, bottom, right in ranges:
+                if bottom < self.table.rowCount() and right < self.table.columnCount():
+                    self.table.setRangeSelected(
+                        QTableWidgetSelectionRange(top, left, bottom, right), True
+                    )
+            if (
+                0 <= current[0] < self.table.rowCount()
+                and 0 <= current[1] < self.table.columnCount()
+            ):
+                self.table.setCurrentCell(*current)
         finally:
             self._loading = False
+            self.table.setUpdatesEnabled(True)
         self._apply_row_highlight()
-        self.table.resizeColumnsToContents()
+        if self.sheet.num_rows <= 2000:
+            # Measuring every cell is O(rows); on a big sheet it costs more
+            # than drawing the grid. Use the header's own hint instead.
+            self.table.resizeColumnsToContents()
+        else:
+            for index in range(self.table.columnCount()):
+                width = max(
+                    90,
+                    self.table.horizontalHeader().sectionSizeHint(index),
+                )
+                self.table.setColumnWidth(index, width)
         # Keep the user's place when a command (e.g. insert row) rebuilds.
         self.table.verticalScrollBar().setValue(v_scroll)
         self.table.horizontalScrollBar().setValue(h_scroll)
@@ -358,6 +395,7 @@ class WorksheetView(QWidget):
         row, col = item.row(), item.column()
         if col >= self.sheet.num_columns:
             return
+        column = self.sheet.columns[col]
         text = item.text().strip()
         if text == "":
             value = np.nan
@@ -365,10 +403,42 @@ class WorksheetView(QWidget):
             try:
                 value = float(text)
             except ValueError:
-                value = text
+                value = None
+        if value is None:
+            if column.col_type.is_numeric or column.dtype.kind in "fiub":
+                self._reject_edit(item, column, text)
+                return
+            value = text
         if self._is_no_op_edit(row, col, value):
             return
         self.commands.push(SetCellValueCommand(self.sheet, row, col, value))
+
+    def _reject_edit(self, item: QTableWidgetItem, column: Column, text: str) -> None:
+        """Refuse text in a numeric cell without losing the user's place."""
+        stored = column.get(item.row()) if item.row() < len(column) else ""
+        self._loading = True
+        try:
+            item.setText(_fmt(stored, column))
+            item.setToolTip(f"'{text}' is not a number; {column.name} keeps its value")
+        finally:
+            self._loading = False
+        self.message.emit(f"'{text}' is not a number — {column.name} keeps its value")
+
+    def update_cell(self, row: int, col: int) -> None:
+        """Refresh one cell after a command changed its value."""
+        if row >= self.table.rowCount() or col >= self.table.columnCount():
+            return
+        item = self.table.item(row, col)
+        column = self.sheet.columns[col] if col < self.sheet.num_columns else None
+        if item is None or column is None:
+            return
+        value = column.get(row) if row < len(column) else ""
+        self._loading = True
+        try:
+            item.setText(_fmt(value, column))
+            item.setToolTip("")
+        finally:
+            self._loading = False
 
     def _is_no_op_edit(self, row: int, col: int, value) -> bool:
         """True when the parsed edit matches the stored value (nothing to do)."""
@@ -488,7 +558,10 @@ class WorksheetView(QWidget):
         try:
             return float(text)
         except ValueError:
-            return text
+            # A paste from a spreadsheet often includes headers. Never let a
+            # string reach a numeric numpy column (that raises deep in the model).
+            self._rejected_paste = getattr(self, "_rejected_paste", 0) + 1
+            return np.nan
 
     def _blank(self, column: Column):
         return "" if column.col_type == ColumnType.TEXT else np.nan
@@ -502,6 +575,7 @@ class WorksheetView(QWidget):
         col0 = max(self.table.currentColumn(), 0)
         if col0 >= self.sheet.num_columns:
             return
+        self._rejected_paste = 0
         values = [
             [
                 self._cell_from_text(self.sheet.columns[col0 + dc], raw)
@@ -511,6 +585,10 @@ class WorksheetView(QWidget):
             for line in rows
         ]
         self.commands.push(SetCellsCommand(self.sheet, row0, col0, values))
+        if self._rejected_paste:
+            self.message.emit(
+                f"{self._rejected_paste} non-numeric value(s) were left blank"
+            )
 
     def _on_section_moved(self, logical: int, old_visual: int, new_visual: int) -> None:
         if self._loading or self.sheet.num_columns == 0:
@@ -577,7 +655,21 @@ class WorksheetView(QWidget):
         name, ok = QInputDialog.getText(
             self, "Rename Column", "Name:", text=column.name
         )
-        if ok and name:
+        if not ok:
+            return
+        name = (name or "").strip()
+        if not name or name == column.name:
+            return
+        if any(c is not column and c.name == name for c in self.sheet.columns):
+            QMessageBox.warning(
+                self, "Name in use", f"\u201c{name}\u201d is already used."
+            )
+            return
+        if self.project is not None:
+            self.commands.push(
+                RenameColumnCommand(self.project, self.sheet, column, name)
+            )
+        else:
             self.commands.push(RenameCommand(column, name))
 
     def _edit_field(self, column: Column, field: str, label: str) -> None:
@@ -606,7 +698,12 @@ class WorksheetView(QWidget):
 
     def _set_decimal(self, column: Column) -> None:
         value, ok = QInputDialog.getInt(
-            self, "Decimal Places", "Decimals:", column.decimal or 6, 0, 12
+            self,
+            "Decimal Places",
+            "Decimals:",
+            column.decimal if column.decimal is not None else 6,
+            0,
+            12,
         )
         if ok:
             self.commands.push(SetColumnInfoCommand(self.sheet, column, decimal=value))
@@ -614,11 +711,16 @@ class WorksheetView(QWidget):
     def _set_formula(self, column: Column) -> None:
         text, ok = QInputDialog.getText(
             self,
-            "Set Formula",
-            "Formula (use column names, e.g. sin(X1)+2):",
-            text="",
+            "Apply Formula",
+            "Formula (column names, e.g. sin(X1)+2).\n"
+            "It is applied now and saved with the column, but not recalculated "
+            "automatically:",
+            text=column.formula,
         )
-        if not ok or not text:
+        if not ok:
+            return
+        if not text.strip():
+            self.commands.push(SetColumnInfoCommand(self.sheet, column, formula=""))
             return
         try:
             values = np.asarray(
@@ -631,7 +733,15 @@ class WorksheetView(QWidget):
             QMessageBox.warning(self, "Formula error", str(exc))
             return
         self.commands.push(
-            SetColumnDataCommand(column, values, label=f"Formula {column.name}")
+            MacroCommand(
+                [
+                    SetColumnDataCommand(
+                        column, values, label=f"Formula {column.name}"
+                    ),
+                    SetColumnInfoCommand(self.sheet, column, formula=text.strip()),
+                ],
+                label=f"Apply Formula to {column.name}",
+            )
         )
 
     def _insert_column(self, index: int) -> None:

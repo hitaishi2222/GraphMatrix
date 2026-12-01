@@ -56,6 +56,7 @@ class Column:
         *,
         units: str = "",
         comment: str = "",
+        formula: str = "",
         dtype: Any = None,
         decimal: int | None = None,
         mask: Sequence[bool] | NDArray[Any] | None = None,
@@ -64,6 +65,7 @@ class Column:
         self.col_type = ColumnType(col_type)
         self.units = units
         self.comment = comment
+        self.formula = formula
         self.decimal = decimal
         self._data: NDArray[Any] = _to_array(data, dtype)
         self._mask: NDArray[np.bool_] | None = (
@@ -163,6 +165,7 @@ class Column:
             "col_type": self.col_type.value,
             "units": self.units,
             "comment": self.comment,
+            "formula": self.formula,
             "dtype": str(self._data.dtype),
         }
         if self.decimal is not None:
@@ -181,6 +184,7 @@ class Column:
             payload.get("data", []),
             units=payload.get("units", ""),
             comment=payload.get("comment", ""),
+            formula=payload.get("formula", ""),
             dtype=payload.get("dtype"),
             decimal=payload.get("decimal"),
             mask=payload.get("mask"),

@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import copy
+import sys
 import traceback
 from pathlib import Path
 
 import numpy as np
-from PySide6.QtCore import QFileSystemWatcher, QSize, Qt, Signal
-from PySide6.QtGui import QFont, QKeySequence
+from PySide6.QtCore import QFileSystemWatcher, QSize, Qt, QTimer, QUrl, Signal, qVersion
+from PySide6.QtGui import QDesktopServices, QFont, QKeySequence
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -19,15 +20,18 @@ from PySide6.QtWidgets import (
     QDoubleSpinBox,
     QFileDialog,
     QFormLayout,
+    QFrame,
     QGridLayout,
     QHBoxLayout,
     QInputDialog,
     QLabel,
+    QLayout,
     QMainWindow,
     QMenu,
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
+    QScrollArea,
     QSizePolicy,
     QSpinBox,
     QTabWidget,
@@ -52,10 +56,12 @@ from graphmatrix.core.commands import (
     RemoveGraphCommand,
     RemoveWorkbookCommand,
     RemoveWorksheetCommand,
+    RenameColumnCommand,
     RenameCommand,
     RenameWorkbookCommand,
     RenameWorksheetCommand,
     SetAttributesCommand,
+    SetCellValueCommand,
     SetGraphTypeCommand,
 )
 from graphmatrix.core.instance import (
@@ -472,6 +478,7 @@ class MainWindow(QMainWindow):
             ],
         )
         view_menu = menus.get("View")
+        self._view_menu = view_menu
         if view_menu is not None:
             view_menu.addSeparator()
             for dock, label in (
@@ -490,6 +497,14 @@ class MainWindow(QMainWindow):
         else:
             self.menuBar().addMenu(self.plugins_menu)
         self._build_toolbar()
+        self._action_tips = {
+            aid: action.toolTip() for aid, action in self.registry.items()
+        }
+        # The Delete shortcut belongs to the tree only: pressing Del in a cell
+        # must clear the cell, never delete the selected sheet.
+        delete_action = self.registry.action("edit.delete")
+        delete_action.setShortcutContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        self.project_panel.tree.addAction(delete_action)
         self.statusBar().showMessage("Ready")
         self._welcome.recent_requested.connect(self._open_recent)
         # The Graph Editor edits the *open* graph: until one is open it would
@@ -501,6 +516,11 @@ class MainWindow(QMainWindow):
         self._new_project(confirm=False)
         self._load_plugins()
         self._refresh_recent()
+        self._update_availability()
+        self._restore_layout()
+        self._autosave_timer = QTimer(self)
+        self._autosave_timer.timeout.connect(self._autosave)
+        self._schedule_autosave()
 
     # ------------------------------------------------------------------ build
     def _build_docks(self) -> None:
@@ -513,10 +533,12 @@ class MainWindow(QMainWindow):
         self._plot_host = QWidget()
         self._plot_host_layout = QVBoxLayout(self._plot_host)
         self._plot_host_layout.setContentsMargins(2, 2, 2, 2)
+        self._plot_host_layout.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
         self.axes_container = QWidget()
         self.axes_layout = QVBoxLayout(self.axes_container)
         self.axes_layout.setContentsMargins(2, 2, 2, 2)
         self.axes_layout.setSpacing(4)
+        self.axes_layout.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
 
         # Placeholders: without a graph open the two side panels would be
         # blank boxes with no hint of what they are for.
@@ -535,13 +557,37 @@ class MainWindow(QMainWindow):
 
         self._graph_tabs = QTabWidget()
         self._graph_tabs.setDocumentMode(True)
-        self._graph_tabs.addTab(self._plot_host, "Plot")
-        self._graph_tabs.addTab(self.axes_container, "Axes")
+        self._graph_tabs.addTab(self._scrollable(self._plot_host), "Plot")
+        self._graph_tabs.addTab(self._scrollable(self.axes_container), "Axes")
+
+        # The graph type is a property of the figure, so it lives with the
+        # figure editor rather than in the (already crowded) toolbar.
+        self.graph_type_combo = QComboBox()
+        self.graph_type_combo.setToolTip(
+            "Layout template for the active graph "
+            "(simple, stack, double-Y, x-twin, grid)"
+        )
+        for gtype in GRAPH_TYPES:
+            self.graph_type_combo.addItem(GRAPH_TYPE_LABELS[gtype.value], gtype.value)
+        self.graph_type_combo.setEnabled(False)
+        self.graph_type_combo.currentIndexChanged.connect(self._on_toolbar_graph_type)
+        type_row = QHBoxLayout()
+        type_row.setContentsMargins(4, 4, 4, 0)
+        type_row.addWidget(QLabel("Graph type:"))
+        type_row.addWidget(self.graph_type_combo, 1)
+
+        editor = QWidget()
+        editor_layout = QVBoxLayout(editor)
+        editor_layout.setContentsMargins(0, 0, 0, 0)
+        editor_layout.setSpacing(2)
+        editor_layout.addLayout(type_row)
+        editor_layout.addWidget(self._graph_tabs, 1)
 
         # The right-hand column edits the open graph: its series and its axes.
         dock_editor = QDockWidget("Graph Editor", self)
         dock_editor.setObjectName("dock.editor")
-        dock_editor.setWidget(self._graph_tabs)
+        dock_editor.setWidget(editor)
+        dock_editor.setMinimumWidth(320)
         self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, dock_editor)
         self.dock_editor = dock_editor
 
@@ -586,6 +632,20 @@ class MainWindow(QMainWindow):
         self.dock_console = dock_console
 
         # Versions are exposed via a toolbar dropdown (see _build_toolbar).
+
+    @staticmethod
+    def _scrollable(widget: QWidget) -> QScrollArea:
+        """Put a tall side panel in a scroll area so it never clips.
+
+        At 1366x768 the plot properties alone need more height than the dock
+        has; without this the form rows were squeezed until the text overlapped.
+        """
+        area = QScrollArea()
+        area.setWidgetResizable(True)
+        area.setFrameShape(QFrame.Shape.NoFrame)
+        area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        area.setWidget(widget)
+        return area
 
     def _build_central(self) -> None:
         self.tabs = QTabWidget()
@@ -644,22 +704,6 @@ class MainWindow(QMainWindow):
                 self._decorate_action(action_id)
                 toolbar.addAction(self.registry.action(action_id))
 
-        # The layout template belongs next to the graph actions it applies to.
-        toolbar.addSeparator()
-        type_label = QLabel("Graph type:")
-        type_label.setContentsMargins(6, 0, 4, 0)
-        toolbar.addWidget(type_label)
-        self.graph_type_combo = QComboBox()
-        self.graph_type_combo.setToolTip(
-            "Layout template for the active graph "
-            "(simple, stack, double-Y, x-twin, grid)"
-        )
-        for gtype in GRAPH_TYPES:
-            self.graph_type_combo.addItem(GRAPH_TYPE_LABELS[gtype.value], gtype.value)
-        self.graph_type_combo.setEnabled(False)
-        self.graph_type_combo.currentIndexChanged.connect(self._on_toolbar_graph_type)
-        toolbar.addWidget(self.graph_type_combo)
-
         toolbar.addSeparator()
         self._decorate_action("analyze.fit")
         toolbar.addAction(self.registry.action("analyze.fit"))
@@ -685,6 +729,11 @@ class MainWindow(QMainWindow):
         toolbar.addWidget(version_button)
         self._version_button = version_button
         self.toolbar = toolbar
+        view_menu = getattr(self, "_view_menu", None)
+        if view_menu is not None:
+            view_menu.addSeparator()
+            version_action = view_menu.addMenu(self._version_menu)
+            version_action.setText("Project Versions")
 
     def _decorate_action(self, action_id: str, icon: str | None = None) -> None:
         """Give an action an icon and a tooltip that shows its shortcut.
@@ -732,6 +781,7 @@ class MainWindow(QMainWindow):
             self.dock_editor.hide()
         self.console.set_project(project)
         self._set_dirty(False)
+        self._update_availability()
 
     def _on_project_file_changed(self, path: str) -> None:
         if self._reloading_from_disk:
@@ -877,15 +927,83 @@ class MainWindow(QMainWindow):
             self._open_project_path(path)
 
     def _open_project_path(self, path) -> None:
+        recovered = False
+        autosave = self._autosave_path(path)
+        if autosave.exists():
+            try:
+                newer = autosave.stat().st_mtime > Path(path).stat().st_mtime
+            except OSError:
+                newer = False
+            if newer:
+                answer = QMessageBox.question(
+                    self,
+                    "Autosaved changes",
+                    f"{Path(path).name} has unsaved changes from an autosave.\n\n"
+                    "Open the recovered version?",
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                    QMessageBox.StandardButton.Yes,
+                )
+                if answer == QMessageBox.StandardButton.Yes:
+                    try:
+                        project = Project.open(autosave)
+                    except Exception as exc:  # noqa: BLE001
+                        QMessageBox.warning(
+                            self,
+                            "Autosave could not be read",
+                            f"{exc}\n\nOpening the last saved project instead.",
+                        )
+                    else:
+                        autosave.unlink(missing_ok=True)
+                        self._set_project(project, path=Path(path))
+                        self._show_first_object()
+                        self._remember_recent(path)
+                        self._set_dirty(True)
+                        self.statusBar().showMessage(
+                            "Recovered autosaved changes; save to keep them", 8000
+                        )
+                        return
+                else:
+                    autosave.unlink(missing_ok=True)
         try:
             project = Project.open(path)
         except Exception as exc:  # noqa: BLE001
-            QMessageBox.critical(self, "Open failed", f"Could not open project:\n{exc}")
-            return
+            backup = Project.backup_path(path)
+            if not backup.exists():
+                QMessageBox.critical(
+                    self, "Open failed", f"Could not open project:\n{exc}"
+                )
+                return
+            answer = QMessageBox.question(
+                self,
+                "Open failed",
+                f"Could not open project:\n{exc}\n\n"
+                f"The previous version was kept at:\n{backup}\n\nOpen that instead?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.Yes,
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                return
+            try:
+                project = Project.open(backup)
+            except Exception as backup_exc:  # noqa: BLE001
+                QMessageBox.critical(
+                    self,
+                    "Recovery failed",
+                    f"Could not open the backup either:\n{backup_exc}",
+                )
+                return
+            recovered = True
         self._set_project(project, path=Path(path))
         self._show_first_object()
         self._remember_recent(path)
-        self.statusBar().showMessage(f"Opened {path}", 4000)
+        if recovered:
+            self._set_dirty(True)
+            self.statusBar().showMessage(
+                f"Recovered the previous save of {Path(path).name}; save to keep it",
+                8000,
+            )
+        else:
+            self.statusBar().showMessage(f"Opened {path}", 4000)
 
     def _show_first_object(self) -> None:
         """Open the first graph (or worksheet) so the window is not blank.
@@ -910,6 +1028,8 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, "Save failed", f"Could not save project:\n{exc}")
             return False
         self._set_dirty(False)
+        self._autosave_path(self._path).unlink(missing_ok=True)
+        self._schedule_autosave()
         self._remember_recent(self._path)
         self.statusBar().showMessage(f"Saved {self._path}", 4000)
         return True
@@ -928,32 +1048,49 @@ class MainWindow(QMainWindow):
 
     def _action_import(self) -> None:
         path, _ = QFileDialog.getOpenFileName(self, "Import Data", "", _DATA_FILTER)
-        if path:
-            self._import_paths([path])
+        if not path:
+            return
+        from graphmatrix.ui.import_dialog import ImportOptionsDialog
 
-    def _import_paths(self, paths, *, interactive: bool = True) -> None:
+        options = ImportOptionsDialog(path, self)
+        if not options.exec():
+            return
+        self._import_paths([path], options=options.options())
+
+    def _import_paths(self, paths, *, interactive: bool = True, options=None) -> None:
         """Import one or more data files, each as its own undoable step."""
         paths = [str(p) for p in paths]
         commands: list = []
         first_book = None
-        for path in paths:
-            try:
-                book = import_file(path)
-            except Exception as exc:  # noqa: BLE001
-                if interactive and len(paths) == 1:
-                    QMessageBox.critical(
-                        self, "Import failed", f"Could not import:\n{exc}"
-                    )
-                else:
-                    self.statusBar().showMessage(
-                        f"Skipped {Path(path).name}: {exc}", 6000
-                    )
-                continue
-            book.name = self.project.unique_name(book.name)
-            commands.append(AddWorkbookCommand(self.project, book))
-            self.provenance.record_import(path, book.name)
-            if first_book is None:
-                first_book = book
+        failures: list[tuple[str, str]] = []
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        self.statusBar().showMessage(f"Importing {len(paths)} file(s)…", 0)
+        try:
+            for path in paths:
+                try:
+                    kwargs = options if (options and len(paths) == 1) else {}
+                    book = import_file(path, **kwargs)
+                except Exception as exc:  # noqa: BLE001
+                    failures.append((Path(path).name, str(exc)))
+                    if interactive and len(paths) == 1:
+                        QMessageBox.critical(
+                            self, "Import failed", f"Could not import:\n{exc}"
+                        )
+                    continue
+                book.name = self.project.unique_name(book.name)
+                commands.append(AddWorkbookCommand(self.project, book))
+                self.provenance.record_import(path, book.name)
+                if first_book is None:
+                    first_book = book
+        finally:
+            QApplication.restoreOverrideCursor()
+        if failures:
+            detail = "\n".join(f"{name}: {error}" for name, error in failures[:10])
+            QMessageBox.warning(
+                self,
+                "Some files were not imported",
+                detail + ("\n…" if len(failures) > 10 else ""),
+            )
         if not commands:
             return
         if len(commands) == 1:
@@ -964,7 +1101,8 @@ class MainWindow(QMainWindow):
             )
         if first_book is not None and first_book.sheets and len(paths) == 1:
             self._open_sheet_tab(first_book.sheets[0])
-        self.statusBar().showMessage(f"Imported {len(commands)} file(s)", 4000)
+        skipped = f" · {len(failures)} skipped" if failures else ""
+        self.statusBar().showMessage(f"Imported {len(commands)} file(s){skipped}", 5000)
 
     def _action_batch_import(self) -> None:
         paths, _ = QFileDialog.getOpenFileNames(self, "Batch Import", "", _DATA_FILTER)
@@ -1025,6 +1163,10 @@ class MainWindow(QMainWindow):
         projects = [p for p in paths if p.lower().endswith(".rsproj")]
         data = [p for p in paths if not p.lower().endswith(".rsproj")]
         if projects:
+            # Dropping a project replaces the open one, exactly like File → Open.
+            if not self._confirm_discard():
+                event.acceptProposedAction()
+                return
             self._open_project_path(projects[0])
         if data:
             self._import_paths(data, interactive=False)
@@ -1041,12 +1183,83 @@ class MainWindow(QMainWindow):
     def _action_rename(self) -> None:
         self._action_rename_for(self.project_panel.current_object())
 
+    def _action_delete_selected(self) -> None:
+        obj = self.project_panel.current_object()
+        if obj is None or isinstance(obj, Project):
+            self.statusBar().showMessage(
+                "Select a graph, workbook, sheet or column to delete", 3000
+            )
+            return
+        self._action_delete_object(obj)
+
+    def _graphs_using(self, obj) -> list[str]:
+        """Names of graphs whose plots read the data that ``obj`` holds."""
+        if isinstance(obj, Column):
+            sheet = self._sheet_for_column(obj)
+            if sheet is None:
+                return []
+            source = sheet_label(self.project, sheet)
+            column = obj.name
+        elif isinstance(obj, Worksheet):
+            source = sheet_label(self.project, obj)
+            column = None
+        elif isinstance(obj, Workbook):
+            source = None
+            column = None
+        else:
+            return []
+
+        def touches(spec) -> bool:
+            if column is None:
+                if source is None:
+                    return spec.source.startswith(f"{obj.name}/")
+                return spec.source == source
+            if spec.source != source:
+                return False
+            return column in {
+                spec.x,
+                spec.y,
+                spec.yerr,
+                spec.xerr,
+                getattr(spec, "z", ""),
+            }
+
+        names = [
+            graph.name
+            for graph in self.project.graphs
+            if any(touches(spec) for layer in graph.layers for spec in layer.plots)
+        ]
+        return names
+
+    def _confirm_data_delete(self, obj) -> bool:
+        """Ask before deleting data that a graph still reads."""
+        users = self._graphs_using(obj)
+        if not users:
+            return True
+        label = getattr(obj, "name", "this data")
+        listed = ", ".join(users[:5]) + ("…" if len(users) > 5 else "")
+        answer = QMessageBox.question(
+            self,
+            "Data in use",
+            f"{label} is used by {len(users)} graph(s): {listed}.\n\n"
+            "Delete it and leave those plots without data? "
+            "Undo restores both the data and the plots.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        return answer == QMessageBox.StandardButton.Yes
+
     def _action_delete_object(self, obj) -> None:
         """Delete the selected object as one undoable step.
 
         Open tabs for the deleted graph/worksheet are closed first; Ctrl+Z
         restores the model object (tabs can be re-opened from the tree).
+        Data that a graph reads is never removed without a confirmation.
         """
+        if isinstance(obj, (Workbook, Worksheet, Column)) and not (
+            self._confirm_data_delete(obj)
+        ):
+            return
         if isinstance(obj, Graph):
             # close any open tab
             view = self._views.get(id(obj))
@@ -1061,19 +1274,26 @@ class MainWindow(QMainWindow):
         elif isinstance(obj, Workbook):
             self.commands.push(RemoveWorkbookCommand(self.project, obj))
         elif isinstance(obj, Worksheet):
+            book = self._workbook_for(obj)
+            if book is None:
+                return
             view = self._views.get(id(obj))
             if view is not None:
                 idx = self.tabs.indexOf(view)
                 if idx >= 0:
                     self.tabs.removeTab(idx)
                 del self._views[id(obj)]
-            self.commands.push(RemoveWorksheetCommand(obj.workbook, obj))
+            self.commands.push(RemoveWorksheetCommand(book, obj))
         elif isinstance(obj, Column):
-            self.commands.push(RemoveColumnCommand(obj.worksheet, obj))
+            sheet = self._sheet_for_column(obj)
+            if sheet is None:
+                return
+            self.commands.push(RemoveColumnCommand(sheet, obj))
         else:
             return
-        self.project_panel.set_project(self.project)
+        self.project_panel.refresh()
         self.properties_panel.show_object(None)
+        self._update_availability()
 
     # -- graph layout types --------------------------------------------------
     def _resolve_graph_type(self, text: str) -> str | None:
@@ -1249,7 +1469,11 @@ class MainWindow(QMainWindow):
             return (
                 RenameWorksheetCommand(self.project, book, obj, name) if book else None
             )
-        if isinstance(obj, (Project, Graph, Column)):
+        if isinstance(obj, Column):
+            sheet = self._sheet_for_column(obj)
+            if sheet is not None:
+                return RenameColumnCommand(self.project, sheet, obj, name)
+        if isinstance(obj, (Project, Graph)):
             return RenameCommand(obj, name)
         return None
 
@@ -1311,8 +1535,19 @@ class MainWindow(QMainWindow):
             )
             if shortcut:
                 action.setToolTip(f"{action.toolTip()} ({shortcut})")
+        last = self.commands.last_command
+        if (
+            self.commands.last_change == "push"
+            and isinstance(last, SetCellValueCommand)
+            and self.project is not None
+        ):
+            self._refresh_after_cell_edit(last)
+            self._update_status_info()
+            self._update_availability()
+            self._set_dirty(True)
+            return
         if self.project is not None:
-            self.project_panel.set_project(self.project)
+            self.project_panel.refresh()
             self._refresh_open_views()
             self._sync_journal_actions(self._active_graph())
             self._sync_graph_type_actions(
@@ -1321,7 +1556,28 @@ class MainWindow(QMainWindow):
             selected = self.project_panel.current_object()
             if isinstance(selected, Graph):
                 self.properties_panel.show_object(selected)
+        self._update_status_info()
+        self._update_availability()
         self._set_dirty(True)
+
+    def _refresh_after_cell_edit(self, command: SetCellValueCommand) -> None:
+        """Update just the edited cell and the graphs that read its sheet.
+
+        Rebuilding every open worksheet and graph after each keystroke was the
+        dominant cost on large sheets (and it threw away the cursor).
+        """
+        source = sheet_label(self.project, command.sheet)
+        for view in self._views.values():
+            if isinstance(view, WorksheetView) and view.sheet is command.sheet:
+                view.update_cell(command.row, command.column_index)
+            elif isinstance(view, GraphView):
+                touches = any(
+                    spec.source == source
+                    for layer in view.graph.layers
+                    for spec in layer.plots
+                )
+                if touches:
+                    view.refresh()
 
     # ---------------------------------------------------------------- data ops
     def _action_add_workbook(self) -> None:
@@ -1388,36 +1644,44 @@ class MainWindow(QMainWindow):
             self._action_add_graph(detail or None)
 
     def _action_add_graph(self, graph_type: str | None = None) -> None:
-        graph = make_default_graph(self.project, self.project.unique_name("Graph"))
-        if graph_type:
-            try:
-                gtype = GraphType(graph_type)
-            except ValueError:
-                gtype = GraphType.SIMPLE
-            graph.graph_type = gtype.value
-            # A stack / x-twin template starts with two panels so the layout is
-            # visible immediately; the second panel copies the first plot spec
-            # (data references are shared, nothing is duplicated on disk).
-            # A stacked-line figure starts with two bands, drawn normalized so
-            # the curves can be compared as shapes.
-            if (
-                gtype in (GraphType.STACK, GraphType.X_TWIN, GraphType.STACK_LINE)
-                and graph.layers
-            ):
-                source = graph.first_layer
-                if source.plots:
-                    extra = Layer("Layer 2")
-                    extra.plots = [copy.deepcopy(spec) for spec in source.plots]
-                    graph.layers.append(extra)
-            if gtype == GraphType.STACK_LINE:
-                for layer in graph.layers:
-                    layer.y_mode = "normalized"
-            graph.sync_layout()
-        self.commands.push(AddGraphCommand(self.project, graph))
-        self._open_graph_tab(graph)
-        self._sync_graph_type_actions(
-            self._active_graph_view.graph if self._active_graph_view else None
-        )
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        self.statusBar().showMessage("Building graph…", 0)
+        try:
+            graph = make_default_graph(self.project, self.project.unique_name("Graph"))
+            if graph_type is None:
+                from graphmatrix.ui import preferences
+
+                graph_type = str(preferences.get("graph/default_type", "simple"))
+            if graph_type and graph_type != GraphType.SIMPLE.value:
+                try:
+                    gtype = GraphType(graph_type)
+                except ValueError:
+                    gtype = GraphType.SIMPLE
+                graph.graph_type = gtype.value
+                # A stack / x-twin template starts with two panels so the layout
+                # is visible immediately; the second panel copies the first plot
+                # spec (data references are shared, nothing is duplicated).
+                if (
+                    gtype in (GraphType.STACK, GraphType.X_TWIN, GraphType.STACK_LINE)
+                    and graph.layers
+                ):
+                    source = graph.first_layer
+                    if source.plots:
+                        extra = Layer("Layer 2")
+                        extra.plots = [copy.deepcopy(spec) for spec in source.plots]
+                        graph.layers.append(extra)
+                if gtype == GraphType.STACK_LINE:
+                    for layer in graph.layers:
+                        layer.y_mode = "normalized"
+                graph.sync_layout()
+            self.commands.push(AddGraphCommand(self.project, graph))
+            self._open_graph_tab(graph)
+            self._sync_graph_type_actions(
+                self._active_graph_view.graph if self._active_graph_view else None
+            )
+        finally:
+            QApplication.restoreOverrideCursor()
+            self.statusBar().clearMessage()
 
     def _action_add_plot(self) -> None:
         if self._active_graph_view is None:
@@ -1582,9 +1846,31 @@ class MainWindow(QMainWindow):
         self._open_sheet_tab(sheet)
 
     # ------------------------------------------------------------- analyze ops
+    def _analysis_ready(self) -> bool:
+        if self.project.workbooks:
+            return True
+        QMessageBox.information(
+            self,
+            "No data",
+            "Import a data file or use Data → Add Sample Data first.",
+        )
+        return False
+
     def _run_dialog(self, dialog) -> None:
         if dialog.exec():
-            result = dialog.run()
+            try:
+                result = dialog.run()
+            except ValueError as exc:
+                QMessageBox.warning(self, "Analysis needs a value", str(exc))
+                return
+            except Exception as exc:
+                log.exception("analysis dialog %r failed", type(dialog).__name__)
+                QMessageBox.critical(
+                    self,
+                    "Analysis failed",
+                    f"{type(exc).__name__}: {exc}",
+                )
+                return
             sheet = dialog.sheet()
             source = sheet_label(self.project, sheet) if sheet is not None else ""
             self.provenance.record_analysis(result, source=source)
@@ -1599,35 +1885,35 @@ class MainWindow(QMainWindow):
             ).exec()
 
     def _action_descriptive(self) -> None:
-        if self.project.workbooks:
+        if self._analysis_ready():
             self._run_dialog(DescriptiveDialog(self.project, self))
 
     def _action_regression(self) -> None:
-        if self.project.workbooks:
+        if self._analysis_ready():
             self._run_dialog(RegressionDialog(self.project, self))
 
     def _action_fit(self) -> None:
-        if self.project.workbooks:
+        if self._analysis_ready():
             self._run_dialog(FitDialog(self.project, self))
 
     def _action_peaks(self) -> None:
-        if self.project.workbooks:
+        if self._analysis_ready():
             self._run_dialog(PeaksDialog(self.project, self))
 
     def _action_deconvolution(self) -> None:
-        if self.project.workbooks:
+        if self._analysis_ready():
             self._run_dialog(DeconvolutionDialog(self.project, self))
 
     def _action_signal(self) -> None:
-        if self.project.workbooks:
+        if self._analysis_ready():
             self._run_dialog(SignalDialog(self.project, self))
 
     def _action_slope(self) -> None:
-        if self.project.workbooks:
+        if self._analysis_ready():
             self._run_dialog(SlopeDialog(self.project, self))
 
     def _action_statistics(self) -> None:
-        if self.project.workbooks:
+        if self._analysis_ready():
             self._run_dialog(StatisticsDialog(self.project, self))
 
     def _action_batch_stats(self) -> None:
@@ -1758,28 +2044,53 @@ class MainWindow(QMainWindow):
         if not directory:
             return
         out_dir = Path(directory)
+        targets = [out_dir / f"{graph.name}.{fmt}" for graph in self.project.graphs]
+        existing = [target for target in targets if target.exists()]
+        if existing and (
+            QMessageBox.question(
+                self,
+                "Overwrite files?",
+                f"{len(existing)} file(s) already exist in this folder.\n\n"
+                "Overwrite them?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            != QMessageBox.StandardButton.Yes
+        ):
+            return
         exported = 0
+        failures: list[tuple[str, str]] = []
         aspect, scale = self._export_geometry(options)
-        for graph in self.project.graphs:
-            target = out_dir / f"{graph.name}.{fmt}"
-            try:
-                export_graph(
-                    graph,
-                    self.project,
-                    target,
-                    width_mm=options.width.value(),
-                    height_mm=options.height.value(),
-                    dpi=options.dpi.value(),
-                    transparent=options.transparent.isChecked(),
-                    theme=current_preset(),
-                    aspect=aspect,
-                    scale=scale,
-                    white_background=options.white_background.isChecked(),
-                    view_limits=self._view_limits_for(graph),
-                )
-                exported += 1
-            except Exception as exc:  # noqa: BLE001
-                self.statusBar().showMessage(f"Failed {graph.name}: {exc}", 6000)
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            for graph, target in zip(self.project.graphs, targets, strict=False):
+                try:
+                    export_graph(
+                        graph,
+                        self.project,
+                        target,
+                        width_mm=options.width.value(),
+                        height_mm=options.height.value(),
+                        dpi=options.dpi.value(),
+                        transparent=options.transparent.isChecked(),
+                        theme=current_preset(),
+                        aspect=aspect,
+                        scale=scale,
+                        white_background=options.white_background.isChecked(),
+                        view_limits=self._view_limits_for(graph),
+                    )
+                    exported += 1
+                except Exception as exc:  # noqa: BLE001
+                    failures.append((graph.name, str(exc)))
+        finally:
+            QApplication.restoreOverrideCursor()
+        if failures:
+            detail = "\n".join(f"{name}: {error}" for name, error in failures[:10])
+            QMessageBox.warning(
+                self,
+                "Some graphs were not exported",
+                f"{exported} exported, {len(failures)} failed.\n\n{detail}",
+            )
         self.statusBar().showMessage(
             f"Exported {exported} graph(s) as {fmt.upper()} to {out_dir}", 5000
         )
@@ -1834,6 +2145,19 @@ class MainWindow(QMainWindow):
                 log.debug("ignored exception", exc_info=True)
         return canvas.widget()
 
+    def _save_text(self, path: str, text: str, what: str) -> bool:
+        """Write a text file, reporting a readable error instead of raising."""
+        try:
+            Path(path).write_text(text, encoding="utf-8")
+        except OSError as exc:
+            QMessageBox.critical(
+                self,
+                f"{what} failed",
+                f"Could not write:\n{path}\n\n{exc}",
+            )
+            return False
+        return True
+
     def _action_export_sheet(self) -> None:
         sheet = self._current_sheet()
         if sheet is None:
@@ -1843,7 +2167,14 @@ class MainWindow(QMainWindow):
         )
         if not path:
             return
-        export_delimited(sheet, path)
+        try:
+            export_delimited(sheet, path)
+        except Exception as exc:
+            log.exception("worksheet export failed")
+            QMessageBox.critical(
+                self, "Export failed", f"Could not write:\n{path}\n\n{exc}"
+            )
+            return
         self.statusBar().showMessage(f"Exported {path}", 4000)
 
     def _action_export_script(self) -> None:
@@ -1855,8 +2186,16 @@ class MainWindow(QMainWindow):
         )
         if not path:
             return
-        Path(path).write_text(project_to_script(self.project), encoding="utf-8")
-        self.statusBar().showMessage(f"Exported script {path}", 4000)
+        try:
+            script = project_to_script(self.project)
+        except Exception as exc:
+            log.exception("script generation failed")
+            QMessageBox.critical(
+                self, "Export failed", f"Could not build the script:\n{exc}"
+            )
+            return
+        if self._save_text(path, script, "Export script"):
+            self.statusBar().showMessage(f"Exported script {path}", 4000)
 
     def _action_export_bundle(self) -> None:
         directory = QFileDialog.getExistingDirectory(
@@ -1904,18 +2243,42 @@ class MainWindow(QMainWindow):
         path, _ = QFileDialog.getSaveFileName(
             self, "Save Macro", "macro.py", "Python (*.py)"
         )
-        if path:
-            Path(path).write_text(self.recorder.script(), encoding="utf-8")
+        if not path:
+            return
+        try:
+            script = self.recorder.script()
+        except Exception as exc:
+            log.exception("macro generation failed")
+            QMessageBox.critical(self, "Save macro failed", str(exc))
+            return
+        if self._save_text(path, script, "Save macro"):
             self.statusBar().showMessage(f"Saved macro {path}", 4000)
 
     def _action_run_macro(self) -> None:
         path, _ = QFileDialog.getOpenFileName(self, "Run Script", "", "Python (*.py)")
         if not path:
             return
+        answer = QMessageBox.question(
+            self,
+            "Run script",
+            f"Run {Path(path).name}?\n\nIt runs Python against this project and "
+            "can change or delete your data.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            source = Path(path).read_text(encoding="utf-8")
+        except OSError as exc:
+            QMessageBox.critical(
+                self, "Run script", f"Could not read:\n{path}\n\n{exc}"
+            )
+            return
         self.console.set_project(self.project)
         self.dock_console.show()
         self.registry.action("tools.console").setChecked(True)
-        self.console.run_script(Path(path).read_text(encoding="utf-8"))
+        self.console.run_script(source)
         self.console.set_project(self.project)
 
     def _action_command_palette(self) -> None:
@@ -1940,15 +2303,40 @@ class MainWindow(QMainWindow):
         layout.addWidget(buttons)
         dialog.exec()
 
+    def _action_user_guide(self) -> None:
+        guide = Path(__file__).resolve().parents[3] / "docs" / "USAGE.md"
+        if guide.exists():
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(guide)))
+        else:
+            QDesktopServices.openUrl(
+                QUrl(
+                    "https://github.com/hitaishi2222/GraphMatrix/blob/main/docs/USAGE.md"
+                )
+            )
+
+    def _action_open_log(self) -> None:
+        from graphmatrix.log import log_path
+
+        folder = log_path().parent
+        folder.mkdir(parents=True, exist_ok=True)
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
+
     def _action_about(self) -> None:
+        import PySide6
+
         from graphmatrix import __version__
+        from graphmatrix.log import log_path
 
         QMessageBox.about(
             self,
             "About GraphMatrix",
             f"<b>GraphMatrix</b> {__version__}<br>"
             "A cross-platform scientific data analysis and graphing GUI.<br><br>"
-            "Milestones M1–M6: worksheets, graphs, analysis, export, scripting, batch.",
+            f"Python {sys.version.split()[0]} · Qt {qVersion()} · "
+            f"PySide6 {PySide6.__version__}<br>"
+            f"Log: {log_path()}<br><br>"
+            '<a href="https://github.com/hitaishi2222/GraphMatrix">'
+            "github.com/hitaishi2222/GraphMatrix</a>",
         )
 
     def _action_next_tab(self, step: int = 1) -> None:
@@ -1994,6 +2382,7 @@ class MainWindow(QMainWindow):
 
         dialog = PreferencesDialog(self)
         if dialog.exec():
+            self._schedule_autosave()
             self.statusBar().showMessage("Preferences saved", 4000)
 
     def _action_shortcuts(self) -> None:
@@ -2045,6 +2434,103 @@ class MainWindow(QMainWindow):
         else:
             text = ""
         self._status_info.setText(text)
+
+    def _set_available(self, action_id: str, ok: bool, reason: str = "") -> None:
+        """Enable an action, and say why in its tooltip when it cannot run."""
+        try:
+            action = self.registry.action(action_id)
+        except KeyError:
+            return
+        action.setEnabled(ok)
+        tips = getattr(self, "_action_tips", {})
+        base = tips.get(action_id, action.text())
+        if ok:
+            action.setToolTip(base)
+        elif reason:
+            action.setToolTip(f"{base} — {reason}")
+
+    def _update_availability(self) -> None:
+        """Keep actions in step with what is open and selected.
+
+        This is what makes a menu item grey instead of opening a "No graph"
+        dialog, and the tooltip says what is missing.
+        """
+        if not hasattr(self, "_action_tips"):
+            return
+        sheet = self._current_sheet()
+        active_graph = isinstance(self.tabs.currentWidget(), GraphView)
+        selected = self.project_panel.current_object()
+        has_data = any(
+            s.num_columns for book in self.project.workbooks for s in book.sheets
+        )
+
+        for action_id in (
+            "analyze.descriptive",
+            "analyze.regression",
+            "analyze.fit",
+            "analyze.slope",
+            "analyze.peaks",
+            "analyze.deconvolution",
+            "analyze.signal",
+            "analyze.statistics",
+            "analyze.batch_stats",
+        ):
+            self._set_available(action_id, has_data, "import data first")
+
+        for action_id in (
+            "graph.add_plot",
+            "graph.add_layer",
+            "graph.add_annotation",
+            "graph.add_reference_line",
+            "graph.hover",
+            "graph.zoom_in",
+            "graph.zoom_out",
+            "graph.zoom_fit",
+        ):
+            self._set_available(action_id, active_graph, "open a graph first")
+        self._set_available(
+            "graph.add_plot",
+            active_graph and has_data,
+            "open a graph with data first",
+        )
+        for value, action in getattr(self, "_graph_type_actions", {}).items():
+            action.setEnabled(active_graph)
+            base = f"Lay the graph out as {GRAPH_TYPE_LABELS.get(value, value)}"
+            action.setToolTip(base if active_graph else f"{base} — open a graph first")
+        for action in getattr(self, "_journal_actions", {}).values():
+            action.setEnabled(active_graph)
+
+        self._set_available(
+            "graph.new_from_data", has_data, "import data or add sample data first"
+        )
+        for action_id in ("graph.export", "export.graph"):
+            self._set_available(
+                action_id, self._active_graph() is not None, "open a graph first"
+            )
+        self._set_available(
+            "export.all_graphs", bool(self.project.graphs), "this project has no graphs"
+        )
+        self._set_available(
+            "export.sheet",
+            sheet is not None and sheet.num_columns > 0,
+            "open a worksheet with columns first",
+        )
+        for action_id in (
+            "data.add_row",
+            "data.add_column",
+            "data.insert_row",
+            "data.insert_row_below",
+            "data.delete_rows",
+            "data.delete_columns",
+            "data.rows_cols",
+            "data.sample",
+        ):
+            self._set_available(action_id, sheet is not None, "open a worksheet first")
+        self._set_available(
+            "edit.delete",
+            selected is not None and not isinstance(selected, Project),
+            "select a graph, workbook, sheet or column first",
+        )
 
     def _current_workbook(self) -> Workbook | None:
         sel = self.project_panel.current_object()
@@ -2113,9 +2599,11 @@ class MainWindow(QMainWindow):
             self._sync_journal_actions(widget.graph)
             self._sync_graph_type_actions(widget.graph)
         else:
-            self._sync_graph_type_actions(
-                self._active_graph_view.graph if self._active_graph_view else None
-            )
+            # Keep a reference to the last graph so "Plot column" from a
+            # worksheet can target it, but the editor itself shows the
+            # placeholders while a non-graph tab is in front.
+            self._sync_graph_type_actions(None)
+        self._update_availability()
 
     def _sync_journal_actions(self, graph: Graph | None) -> None:
         current = getattr(graph, "journal_preset", "") if graph is not None else ""
@@ -2145,14 +2633,12 @@ class MainWindow(QMainWindow):
                 view.apply_brush(source, rows)
 
     def _on_tree_selection(self, obj) -> None:
-        """Selecting a graph in the Project Explorer activates its tab.
+        """Update the inspector for a selection; opening needs a double-click.
 
-        The canvas, the tools and the Properties panel then all talk about
-        the graph that is selected - clicking the other graph in the tree
-        really switches to it.
+        Selecting with the arrow keys used to open a tab per graph, which
+        flooded the workspace while browsing a project.
         """
-        if isinstance(obj, Graph):
-            self._open_graph_tab(obj)
+        self._update_availability()
 
     def _on_object_activated(self, obj) -> None:
         if isinstance(obj, Worksheet):
@@ -2168,11 +2654,14 @@ class MainWindow(QMainWindow):
             self.tabs.setCurrentWidget(view)
             return
         self._hide_welcome()
-        view = WorksheetView(sheet, self.commands, sheet_label(self.project, sheet))
+        view = WorksheetView(
+            sheet, self.commands, sheet_label(self.project, sheet), project=self.project
+        )
         view.plot_column_requested.connect(
             lambda name, s=sheet: self._plot_column(sheet_label(self.project, s), name)
         )
         view.rows_selected.connect(self._on_brush_requested)
+        view.message.connect(lambda text: self.statusBar().showMessage(text, 6000))
         self._views[id(sheet)] = view
         self.tabs.addTab(view, sheet.name)
         # If the brush already points at this sheet, tint it on arrival.
@@ -2190,6 +2679,7 @@ class MainWindow(QMainWindow):
         view = GraphView(graph, self.project, self.commands, on_change=self._mark_dirty)
         view.hover_changed.connect(self._on_graph_hover_changed)
         view.brush_requested.connect(self._on_brush_requested)
+        view.import_requested.connect(self._action_import)
         self._views[id(graph)] = view
         self.tabs.addTab(view, graph.name)
         self.tabs.setCurrentWidget(view)
@@ -2212,6 +2702,12 @@ class MainWindow(QMainWindow):
                 if value is self._active_graph_view:
                     self._active_graph_view = None
                 break
+        has_graph_tab = any(
+            isinstance(self.tabs.widget(i), GraphView) for i in range(self.tabs.count())
+        )
+        if not has_graph_tab:
+            self.dock_editor.hide()
+        self._update_availability()
 
     def _close_all_tabs(self) -> None:
         self.tabs.clear()
@@ -2241,9 +2737,82 @@ class MainWindow(QMainWindow):
                 10000,
             )
 
+    # ------------------------------------------------------------- layout/state
+    def _save_layout(self) -> None:
+        from graphmatrix.ui.settings import app_settings
+
+        settings = app_settings()
+        if settings is None:
+            return
+        settings.setValue("window/geometry", self.saveGeometry())
+        settings.setValue("window/state", self.saveState())
+        settings.setValue(
+            "window/tree_expanded", sorted(self.project_panel.expanded_paths())
+        )
+        settings.sync()
+
+    def _restore_layout(self) -> None:
+        from graphmatrix.ui.settings import app_settings
+
+        settings = app_settings()
+        if settings is None:
+            return
+        geometry = settings.value("window/geometry")
+        if geometry is not None:
+            self.restoreGeometry(geometry)
+        state = settings.value("window/state")
+        if state is not None:
+            self.restoreState(state)
+        expanded = settings.value("window/tree_expanded")
+        if expanded:
+            if isinstance(expanded, str):
+                expanded = [expanded]
+            self.project_panel.set_expanded_paths(expanded)
+        if not self.project.graphs:
+            self.dock_editor.hide()
+
+    def _action_reset_layout(self) -> None:
+        self.resize(1440, 900)
+        for dock in (self.dock_project, self.dock_properties, self.dock_console):
+            dock.setFloating(False)
+        self.dock_project.show()
+        self.dock_properties.show()
+        self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, self.dock_project)
+        self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, self.dock_properties)
+        self.dock_editor.setFloating(False)
+        self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.dock_editor)
+        self.dock_editor.setVisible(bool(self.project.graphs))
+        self.dock_console.hide()
+        self.statusBar().showMessage("Layout reset", 3000)
+
+    # ------------------------------------------------------------------ autosave
+    @staticmethod
+    def _autosave_path(path) -> Path:
+        return Path(str(path) + ".autosave")
+
+    def _schedule_autosave(self) -> None:
+        from graphmatrix.ui import preferences
+
+        minutes = int(preferences.get("general/autosave_minutes", 5))
+        if not hasattr(self, "_autosave_timer"):
+            return
+        self._autosave_timer.stop()
+        if minutes > 0:
+            self._autosave_timer.start(minutes * 60_000)
+
+    def _autosave(self) -> None:
+        if not self._dirty or self._path is None:
+            return
+        try:
+            self.project.save(self._autosave_path(self._path))
+            log.debug("autosaved %s", self._path)
+        except OSError:
+            log.debug("autosave failed", exc_info=True)
+
     # ----------------------------------------------------------------- events
     def closeEvent(self, event) -> None:
         if not self.confirm_on_close or self._confirm_discard():
+            self._save_layout()
             unregister_instance()
             event.accept()
         else:

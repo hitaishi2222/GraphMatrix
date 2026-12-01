@@ -9,8 +9,9 @@ until such an action exists. Type, arrow, Enter.
 from __future__ import annotations
 
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QKeyEvent
+from PySide6.QtGui import QColor, QKeyEvent, QPalette
 from PySide6.QtWidgets import (
+    QApplication,
     QDialog,
     QLabel,
     QLineEdit,
@@ -58,6 +59,7 @@ class CommandPalette(QDialog):
         self.setModal(True)
         self.resize(560, 420)
         self.selected_action: str | None = None
+        self._registry = registry
         self._entries: list[tuple[str, str]] = []
 
         for spec in registry.specs():
@@ -97,16 +99,33 @@ class CommandPalette(QDialog):
                 scored.append((score, label, action_id))
         scored.sort(key=lambda item: (item[0], item[1]))
         self.list.clear()
+        disabled_color = QApplication.palette().color(
+            QPalette.ColorGroup.Disabled, QPalette.ColorRole.Text
+        )
+        first_enabled: int | None = None
         for _score_value, label, action_id in scored:
-            item = QListWidgetItem(label)
+            action = self._registry.action(action_id)
+            enabled = action.isEnabled()
+            item = QListWidgetItem(label if enabled else f"{label}  —  unavailable")
             item.setData(Qt.ItemDataRole.UserRole, action_id)
+            if not enabled:
+                # Keep the entry visible (so the command is discoverable) but
+                # out of the keyboard path: an unavailable command cannot run.
+                item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsSelectable)
+                item.setForeground(QColor(disabled_color))
+                item.setToolTip(action.toolTip())
+            elif first_enabled is None:
+                first_enabled = self.list.count()
             self.list.addItem(item)
-        if self.list.count():
-            self.list.setCurrentRow(0)
+        if first_enabled is not None:
+            self.list.setCurrentRow(first_enabled)
 
     def _accept_current(self) -> None:
         item = self.list.currentItem()
-        if item is None:
+        if item is None or not item.flags() & Qt.ItemFlag.ItemIsSelectable:
+            return
+        action = self._registry.action(item.data(Qt.ItemDataRole.UserRole))
+        if not action.isEnabled():
             return
         self.selected_action = item.data(Qt.ItemDataRole.UserRole)
         self.accept()

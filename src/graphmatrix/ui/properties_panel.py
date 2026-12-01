@@ -51,6 +51,7 @@ class PropertiesPanel(QWidget):
         self._loading = False
 
         self._table = QTableWidget(0, 2)
+        self._table.setAccessibleName("Properties inspector")
         self._table.setHorizontalHeaderLabels(["Property", "Value"])
         self._table.verticalHeader().setVisible(False)
         self._table.setEditTriggers(
@@ -141,6 +142,7 @@ class PropertiesPanel(QWidget):
                 ("Type", obj.col_type.value),
                 ("Units", obj.units),
                 ("Comment", obj.comment),
+                ("Formula", obj.formula),
                 ("Values", len(obj)),
             ]
         return rows

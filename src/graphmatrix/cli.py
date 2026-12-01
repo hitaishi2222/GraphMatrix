@@ -25,6 +25,8 @@ _REQUIRED_MODULES = [
     ("lmfit", "lmfit"),
     ("openpyxl", "openpyxl"),
     ("pyarrow", "pyarrow"),
+    ("click", "click (command line)"),
+    ("yaml", "PyYAML (pipelines)"),
 ]
 
 _OPTIONAL_MODULES = [
