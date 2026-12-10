@@ -532,7 +532,9 @@ def add_data(
     }
 
 
-def _anchor_pair(value: Any, name: str) -> tuple[tuple[float, float], tuple[float, float]]:
+def _anchor_pair(
+    value: Any, name: str
+) -> tuple[tuple[float, float], tuple[float, float]]:
     try:
         (p_a, v_a), (p_b, v_b) = value
     except (TypeError, ValueError) as exc:

@@ -85,10 +85,14 @@ class Column:
             # shortest policy: pad new rows as unmasked, drop mask entries past the end
             self._mask = self._fitted_mask(self._data.size)
 
-    def _fitted_mask(self, size: int) -> NDArray[np.bool_] | None:
-        """The mask resized (pad False / truncate) to ``size`` entries."""
+    def _fitted_mask(self, size: int) -> NDArray[np.bool_]:
+        """The mask resized (pad False / truncate) to ``size`` entries.
+
+        Callers only use this when a mask exists; with no mask, an all-False
+        mask of the right size is returned so call sites stay simple.
+        """
         if self._mask is None:
-            return None
+            return np.zeros(size, dtype=bool)
         mask = self._mask
         if mask.size < size:
             mask = np.concatenate([mask, np.zeros(size - mask.size, dtype=bool)])

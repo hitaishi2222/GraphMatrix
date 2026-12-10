@@ -236,7 +236,11 @@ def digitize_curve(
         ys.append(_value_for_pixel(row, py_a, vy_a, py_b, vy_b, y_scale))
 
     if not xs:
-        span = mask[row_lo : row_hi + 1, col_lo : col_hi + 1] if col_lo <= col_hi else mask[0:0, 0:0]
+        span = (
+            mask[row_lo : row_hi + 1, col_lo : col_hi + 1]
+            if col_lo <= col_hi
+            else mask[0:0, 0:0]
+        )
         total_ink = int(mask.sum())
         where = (
             f"{total_ink} pixel(s) match elsewhere in the image — "
@@ -285,7 +289,11 @@ def _pixel_for(
 ) -> float:
     if v_b == v_a:
         raise ValueError("the two anchors for an axis share the same value")
-    s_a, s_b, s_v = _to_scaled(v_a, scale), _to_scaled(v_b, scale), _to_scaled(value, scale)
+    s_a, s_b, s_v = (
+        _to_scaled(v_a, scale),
+        _to_scaled(v_b, scale),
+        _to_scaled(value, scale),
+    )
     return p_a + (s_v - s_a) * (p_b - p_a) / (s_b - s_a)
 
 

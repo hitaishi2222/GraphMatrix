@@ -75,7 +75,9 @@ def run_recipe_over_files(
                     if k not in ("image_path", "image")
                 }
                 params["image_path"] = str(path)
-                result = run_recipe(Recipe("digitize", params, label=recipe.label), None, [])
+                result = run_recipe(
+                    Recipe("digitize", params, label=recipe.label), None, []
+                )
                 book = Workbook(path.stem)
                 sheet = Worksheet("Sheet1")
                 book.add_sheet(sheet)

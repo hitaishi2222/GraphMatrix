@@ -391,6 +391,8 @@ def test_add_data_uniquifies_duplicate_column_names():
     project = Project("T")
     commands = CommandStack()
     add_data(project, commands, columns=[{"name": "X", "type": "X", "values": [0]}])
-    result = add_data(project, commands, columns=[{"name": "X", "type": "X", "values": [9]}])
+    result = add_data(
+        project, commands, columns=[{"name": "X", "type": "X", "values": [9]}]
+    )
     assert result["columns"][0]["name"] == "X1"
     assert project.workbooks[0].sheets[0].column("X").float_data()[0] == 0.0

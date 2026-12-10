@@ -310,7 +310,10 @@ def test_mcp_session_and_live_digitize(tmp_path, monkeypatch):
 
     def fake_request(op, **payload):
         seen.update(payload)
-        return {"ok": True, "stdout": mcp_server._JSON_MARKER + '{"summary": {"N points": 181.0}}'}
+        return {
+            "ok": True,
+            "stdout": mcp_server._JSON_MARKER + '{"summary": {"N points": 181.0}}',
+        }
 
     monkeypatch.setattr("graphmatrix.core.ipc.request", fake_request)
     live = mcp_server.live_digitize(

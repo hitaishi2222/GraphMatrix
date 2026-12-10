@@ -126,7 +126,9 @@ def test_signal_unknown_operation_raises():
 
     x, y = _exp_decay(20)
     with pytest.raises(ValueError, match="unknown signal operation"):
-        signal.run_operation("FFT Specturm", x, y)  # typo must not become a baseline fit
+        signal.run_operation(
+            "FFT Specturm", x, y
+        )  # typo must not become a baseline fit
     with pytest.raises(ValueError, match="unknown baseline method"):
         signal.run_operation("Baseline (ALS)", x, y, baseline_method="nonsense")
 

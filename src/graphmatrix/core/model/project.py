@@ -300,8 +300,15 @@ class Project:
             with zipfile.ZipFile(path, "r") as zf:
                 payload = json.loads(zf.read(_MANIFEST).decode("utf-8"))
                 payload = _internalize(payload, zf)
-        except (zipfile.BadZipFile, KeyError, UnicodeDecodeError, json.JSONDecodeError) as exc:
-            raise ValueError(f"{path} is not a GraphMatrix project file ({exc})") from exc
+        except (
+            zipfile.BadZipFile,
+            KeyError,
+            UnicodeDecodeError,
+            json.JSONDecodeError,
+        ) as exc:
+            raise ValueError(
+                f"{path} is not a GraphMatrix project file ({exc})"
+            ) from exc
         return cls.from_dict(payload)
 
     def __repr__(self) -> str:  # pragma: no cover - cosmetic

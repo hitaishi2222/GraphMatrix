@@ -327,7 +327,9 @@ class GraphMatrixAPI:
             sheet.column(x).float_data(), sheet.column(y).float_data(), **kwargs
         )
 
-    def digitize(self, image_path: str, x_anchors, y_anchors, **kwargs: Any) -> dict[str, Any]:
+    def digitize(
+        self, image_path: str, x_anchors, y_anchors, **kwargs: Any
+    ) -> dict[str, Any]:
         """Digitize a curve from an image into the project (see
         :func:`graphmatrix.core.scripting.graphs.digitize_into_project`).
 
