@@ -346,3 +346,51 @@ def test_live_call_raises_on_gui_error(monkeypatch):
     )
     with pytest.raises(RuntimeError):
         mcp_server._live_call("create_graph", name="G")
+
+
+def test_add_plot_panel_below_one_is_rejected():
+    from graphmatrix.core.commands import CommandStack
+    from graphmatrix.core.model import Project
+    from graphmatrix.core.scripting.graphs import (
+        GraphToolError,
+        add_data,
+        add_plot,
+        create_graph,
+    )
+
+    project = Project("T")
+    commands = CommandStack()
+    add_data(
+        project,
+        commands,
+        columns=[
+            {"name": "X", "type": "X", "values": [0, 1]},
+            {"name": "Y", "type": "Y", "values": [0, 1]},
+        ],
+    )
+    create_graph(project, commands, name="G", source="Book/Sheet1", x="X", y="Y")
+    for bad_panel in (0, -1):
+        with pytest.raises(GraphToolError, match="panel must be >= 1"):
+            add_plot(
+                project,
+                commands,
+                "G",
+                source="Book/Sheet1",
+                x="X",
+                y="Y",
+                panel=bad_panel,
+            )
+    assert len(project.graphs[0].layers[0].plots) == 1  # nothing silently added
+
+
+def test_add_data_uniquifies_duplicate_column_names():
+    from graphmatrix.core.commands import CommandStack
+    from graphmatrix.core.model import Project
+    from graphmatrix.core.scripting.graphs import add_data
+
+    project = Project("T")
+    commands = CommandStack()
+    add_data(project, commands, columns=[{"name": "X", "type": "X", "values": [0]}])
+    result = add_data(project, commands, columns=[{"name": "X", "type": "X", "values": [9]}])
+    assert result["columns"][0]["name"] == "X1"
+    assert project.workbooks[0].sheets[0].column("X").float_data()[0] == 0.0

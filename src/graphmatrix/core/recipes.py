@@ -16,6 +16,7 @@ from typing import Any
 from .analysis import (
     deconvolution,
     descriptive,
+    digitize,
     fitting,
     peaks,
     ranged,
@@ -36,6 +37,7 @@ OPERATIONS = (
     "deconvolution",
     "signal",
     "slope",
+    "digitize",
 )
 
 
@@ -117,6 +119,22 @@ def run_recipe(
         )
     if op == "slope":
         return ranged.slope_between(x, y, p.get("x0"), p.get("x1"))
+    if op == "digitize":
+        # x/y are unused: the input is an image named in the params.
+        return digitize.digitize_curve(
+            p.get("image_path", p.get("image")),
+            x_anchors=p["x_anchors"],
+            y_anchors=p["y_anchors"],
+            threshold=float(p.get("threshold", 0.5)),
+            invert=bool(p.get("invert", False)),
+            color=p.get("color"),
+            tolerance=float(p.get("tolerance", 0.12)),
+            x_start=p.get("x_start"),
+            x_end=p.get("x_end"),
+            aggregate=p.get("aggregate", "median"),
+            x_scale=p.get("x_scale", "linear"),
+            y_scale=p.get("y_scale", "linear"),
+        )
     raise ValueError(f"unknown recipe operation {op!r}")
 
 

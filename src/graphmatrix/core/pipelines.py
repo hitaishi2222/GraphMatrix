@@ -101,6 +101,16 @@ def run_pipeline(path: str | Path) -> Project:
                 raise ValueError(f"unknown analyze kind: {kind!r}")
             text = getattr(r, "to_text", None)
             print(text() if text is not None else r)
+        elif "digitize" in step:
+            info = dict(step["digitize"])
+            image_path = info.pop("image_path", None) or info.pop("image")
+            result = api.digitize(
+                image_path,
+                info.pop("x_anchors"),
+                info.pop("y_anchors"),
+                **info,
+            )
+            print(result["summary"])
         elif "export" in step:
             info = step["export"]
             from .io.export import export_graph

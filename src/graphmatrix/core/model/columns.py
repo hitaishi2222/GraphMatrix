@@ -81,6 +81,18 @@ class Column:
     @data.setter
     def data(self, values: Sequence[Any] | NDArray[Any]) -> None:
         self._data = _to_array(values, self._data.dtype if len(self._data) else None)
+        if self._mask is not None and self._mask.size != self._data.size:
+            # shortest policy: pad new rows as unmasked, drop mask entries past the end
+            self._mask = self._fitted_mask(self._data.size)
+
+    def _fitted_mask(self, size: int) -> NDArray[np.bool_] | None:
+        """The mask resized (pad False / truncate) to ``size`` entries."""
+        if self._mask is None:
+            return None
+        mask = self._mask
+        if mask.size < size:
+            mask = np.concatenate([mask, np.zeros(size - mask.size, dtype=bool)])
+        return mask[:size]
 
     @property
     def values(self) -> list[Any]:
@@ -124,10 +136,26 @@ class Column:
         self._data[row] = value
 
     def append(self, value: Any) -> None:
+        if self._mask is not None:
+            self._mask = np.append(self._fitted_mask(len(self._data)), False)
         self._data = np.append(self._data, value)
 
     def extend(self, values: Sequence[Any]) -> None:
-        self._data = np.concatenate([self._data, _to_array(values, self._data.dtype)])
+        new = _to_array(values, self._data.dtype)
+        if self._mask is not None:
+            self._mask = np.concatenate(
+                [self._fitted_mask(len(self._data)), np.zeros(len(new), dtype=bool)]
+            )
+        self._data = np.concatenate([self._data, new])
+
+    def delete_rows(self, index: int, count: int = 1) -> None:
+        """Remove ``count`` rows at ``index`` from data and mask together."""
+        index = max(0, min(int(index), len(self)))
+        count = max(0, int(count))
+        if self._mask is not None:
+            fitted = self._fitted_mask(len(self._data))
+            self._mask = np.concatenate([fitted[:index], fitted[index + count :]])
+        self._data = np.concatenate([self._data[:index], self._data[index + count :]])
 
     def insert_blanks(self, index: int, count: int = 1) -> None:
         """Insert ``count`` blank values at ``index``.
@@ -140,6 +168,11 @@ class Column:
         count = max(0, int(count))
         if count == 0:
             return
+        if self._mask is not None:
+            fitted = self._fitted_mask(len(self._data))
+            self._mask = np.concatenate(
+                [fitted[:index], np.zeros(count, dtype=bool), fitted[index:]]
+            )
         data = self._data
         dtype = data.dtype
         head, tail = data[:index], data[index:]

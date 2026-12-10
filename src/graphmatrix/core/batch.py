@@ -59,24 +59,37 @@ def run_recipe_over_files(
     """
     from .io._types import first_xy_names
     from .io.export import export_graph
-    from .model import ColumnType, PlotSpec, Project
+    from .model import ColumnType, PlotSpec, Project, Worksheet
     from .plotting import make_default_graph
-    from .recipes import run_recipe
+    from .recipes import Recipe, run_recipe
 
     items: list[BatchItem] = []
     for raw in paths:
         path = Path(raw)
         try:
-            book = import_file(path)
-            if not book.sheets:
-                raise ValueError("no sheets in file")
-            sheet = book.sheets[0]
-            x_name, y_name = first_xy_names(sheet)
-            if x_name is None or y_name is None:
-                raise ValueError("no X/Y columns found")
-            x = sheet.column(x_name).float_data()
-            y = sheet.column(y_name).float_data()
-            result = run_recipe(recipe, x, y)
+            if recipe.operation == "digitize":
+                # Each input file *is* the image; there is no data file to import.
+                params = {
+                    k: v
+                    for k, v in recipe.params.items()
+                    if k not in ("image_path", "image")
+                }
+                params["image_path"] = str(path)
+                result = run_recipe(Recipe("digitize", params, label=recipe.label), None, [])
+                book = Workbook(path.stem)
+                sheet = Worksheet("Sheet1")
+                book.add_sheet(sheet)
+            else:
+                book = import_file(path)
+                if not book.sheets:
+                    raise ValueError("no sheets in file")
+                sheet = book.sheets[0]
+                x_name, y_name = first_xy_names(sheet)
+                if x_name is None or y_name is None:
+                    raise ValueError("no X/Y columns found")
+                x = sheet.column(x_name).float_data()
+                y = sheet.column(y_name).float_data()
+                result = run_recipe(recipe, x, y)
 
             report_path = None
             if report_dir is not None:

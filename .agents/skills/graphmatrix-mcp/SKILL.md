@@ -62,6 +62,16 @@ Prefer the live tools when a window is open: the user sees the result.
 7. **`live_save`** — persist the project (`path`).
 8. **`live_screenshot`** — capture the window to check the result visually.
 
+To recover data from a *picture* of a plot instead of a worksheet, use
+**`live_digitize`**: `image_path`, `x_anchors`/`y_anchors` as
+`[[pixel, value], [pixel, value]]` (rows grow downward), optional `threshold`/
+`invert` or `color` (RGB list or `'#rrggbb'`) + `tolerance`, `x_start`/`x_end`,
+`aggregate`, and `x_scale`/`y_scale` (`'linear'` or `'log'`; anchors stay in data
+units). It returns the summary and points, stores undoable columns, and with
+`graph=` plots the `Digitized` curve on that graph for an overlay check. No ink
+inside the anchor span is an error naming the span — not an empty result.
+(`live_describe`'s `capabilities` includes a `digitize` entry.)
+
 `live_run` executes arbitrary Python against the same live project when the
 high-level tools do not cover something. `live_open` replaces the project in
 the window; `live_delete_graph` removes a graph.

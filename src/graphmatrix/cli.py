@@ -27,6 +27,7 @@ _REQUIRED_MODULES = [
     ("pyarrow", "pyarrow"),
     ("click", "click (command line)"),
     ("yaml", "PyYAML (pipelines)"),
+    ("PIL", "Pillow (image digitizing)"),
 ]
 
 _OPTIONAL_MODULES = [

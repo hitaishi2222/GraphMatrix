@@ -5,8 +5,6 @@ from __future__ import annotations
 from collections.abc import Iterator, Sequence
 from typing import Any
 
-import numpy as np
-
 from .columns import Column, ColumnType
 from .formula import evaluate_column_formula
 
@@ -111,8 +109,7 @@ class Worksheet:
 
     def delete_rows(self, index: int, count: int = 1) -> None:
         for column in self.columns:
-            data = column.data
-            column.data = np.concatenate([data[:index], data[index + count :]])
+            column.delete_rows(index, count)
 
     def set_value(self, row: int, column_index: int, value: Any) -> None:
         column = self.columns[column_index]

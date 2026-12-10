@@ -76,8 +76,16 @@ def build_worksheet(
         ]
         cleaned += [f"C{i + 1}" for i in range(len(cleaned), ncols)]
         pairs = [_split_units(item) for item in cleaned]
-        names = [name for name, _ in pairs]
         units = [unit for _, unit in pairs]
+        used: set[str] = set()
+        names = []
+        for name, _unit in pairs:
+            candidate, suffix = name, 1
+            while candidate in used:
+                candidate = f"{name}{suffix}"
+                suffix += 1
+            used.add(candidate)
+            names.append(candidate)
 
     sheet = Worksheet(name)
     for col_index in range(ncols):

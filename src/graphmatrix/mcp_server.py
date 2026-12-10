@@ -7,13 +7,13 @@ Install the optional dependency first: ``pip install graphmatrix[mcp]``.
 
 Two families of tools are offered:
 
-*session tools* (``connect``, ``summary``, ``run``, ``export``) work on a
+*session tools* (``connect``, ``summary``, ``run``, ``export``, ``digitize``) work on a
 project opened in the server's own process;
 
 *live tools* (``live_summary``, ``live_describe``, ``live_create_graph``,
 ``live_add_plot``, ``live_set_graph_type``, ``live_add_data``,
 ``live_set_property``, ``live_delete_graph``, ``live_save``, ``live_export``,
-``live_run``, ``live_open``, ``live_screenshot``) act on the GraphMatrix
+``live_run``, ``live_open``, ``live_screenshot``, ``live_digitize``) act on the GraphMatrix
 window that is running on this machine. They are the intended path for an
 assistant that should drive the application the user is looking at: changes
 land in the open project, are undoable with Ctrl+Z, and are visible at once.
@@ -183,6 +183,66 @@ def run(project_id: str, code: str) -> dict[str, Any]:
         }
     _SESSIONS[project_id] = (api.project, commands)
     return {"ok": True, "stdout": buf.getvalue(), "stderr": err.getvalue()}
+
+
+def digitize(
+    project_id: str,
+    image_path: str,
+    x_anchors: Any,
+    y_anchors: Any,
+    *,
+    threshold: float = 0.5,
+    invert: bool = False,
+    color: Any = None,
+    tolerance: float = 0.12,
+    x_start: float | None = None,
+    x_end: float | None = None,
+    aggregate: str = "median",
+    x_scale: str = "linear",
+    y_scale: str = "linear",
+    book: str = "Digitized",
+    sheet: str = "Sheet1",
+    curve_name: str = "Digitized",
+    graph: str | None = None,
+    panel: int = 1,
+) -> dict[str, Any]:
+    """Digitize a plotted curve from an image into the session project.
+
+    ``x_anchors``/``y_anchors`` are ``[[pixel, value], [pixel, value]]`` (rows
+    grow downward). ``color`` is an RGB list or ``'#rrggbb'`` used with
+    ``tolerance`` to isolate one trace; otherwise ``threshold``/``invert``
+    select dark/light ink. ``x_scale``/``y_scale`` may be ``'log'`` (anchors
+    stay in data units). The recovered curve lands as columns in
+    ``book``/``sheet`` and, when ``graph`` names a graph in the project, is
+    plotted on ``panel`` (named ``'Digitized'``) for an overlay check.
+    Returns the summary and the recovered points.
+    """
+    if project_id not in _SESSIONS:
+        raise ValueError("unknown project_id")
+    project, commands = _SESSIONS[project_id]
+    from graphmatrix.core.scripting.graphs import digitize_into_project
+
+    return digitize_into_project(
+        project,
+        commands,
+        image_path=image_path,
+        x_anchors=x_anchors,
+        y_anchors=y_anchors,
+        threshold=threshold,
+        invert=invert,
+        color=color,
+        tolerance=tolerance,
+        x_start=x_start,
+        x_end=x_end,
+        aggregate=aggregate,
+        x_scale=x_scale,
+        y_scale=y_scale,
+        book=book,
+        sheet=sheet,
+        curve_name=curve_name,
+        graph=graph or "",
+        panel=panel,
+    )
 
 
 def export(
@@ -554,6 +614,57 @@ def live_run(code: str, open_graphs: bool = False) -> dict[str, Any]:
     return request("run", code=code, open_graphs=open_graphs)
 
 
+def live_digitize(
+    image_path: str,
+    x_anchors: Any,
+    y_anchors: Any,
+    *,
+    threshold: float = 0.5,
+    invert: bool = False,
+    color: Any = None,
+    tolerance: float = 0.12,
+    x_start: float | None = None,
+    x_end: float | None = None,
+    aggregate: str = "median",
+    x_scale: str = "linear",
+    y_scale: str = "linear",
+    book: str = "Digitized",
+    sheet: str = "Sheet1",
+    curve_name: str = "Digitized",
+    graph: str = "",
+    panel: int = 1,
+) -> dict[str, Any]:
+    """Digitize a curve from an image into the live GUI project (undoable).
+
+    Same arguments as :func:`digitize` minus ``project_id``
+    (``x_anchors``/``y_anchors`` are ``[[pixel, value], [pixel, value]]``,
+    rows grow downward; ``color`` is an RGB list or ``'#rrggbb'``).
+    With ``graph`` set, the ``'Digitized'`` curve is also plotted on that
+    graph's ``panel`` and the graph is opened, for an overlay check.
+    """
+    return _live_call(
+        "digitize_into_project",
+        open_graphs=bool(graph),
+        image_path=image_path,
+        x_anchors=x_anchors,
+        y_anchors=y_anchors,
+        threshold=threshold,
+        invert=invert,
+        color=color,
+        tolerance=tolerance,
+        x_start=x_start,
+        x_end=x_end,
+        aggregate=aggregate,
+        x_scale=x_scale,
+        y_scale=y_scale,
+        book=book,
+        sheet=sheet,
+        curve_name=curve_name,
+        graph=graph,
+        panel=panel,
+    )
+
+
 def live_open(path: str, force: bool = False) -> dict[str, Any]:
     """Open a project file in the running GUI window."""
     from graphmatrix.core.ipc import request
@@ -574,6 +685,7 @@ if mcp is not None:
     mcp.tool(connect)
     mcp.tool(summary)
     mcp.tool(run)
+    mcp.tool(digitize)
     mcp.tool(export)
     mcp.tool(live_summary)
     mcp.tool(live_describe)
@@ -587,6 +699,7 @@ if mcp is not None:
     mcp.tool(live_export)
     mcp.tool(live_run)
     mcp.tool(live_open)
+    mcp.tool(live_digitize)
     mcp.tool(live_screenshot)
 
 

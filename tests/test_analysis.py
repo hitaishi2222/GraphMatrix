@@ -119,3 +119,24 @@ def test_statistics_suite():
     assert statistics.correlation(a, b).summary["r"] > 0.99
     assert "Histogram" in statistics.histogram(a, bins=3).curves
     assert statistics.anova_oneway([a, b, a + 1]).summary["Groups"] == 3
+
+
+def test_signal_unknown_operation_raises():
+    import pytest
+
+    x, y = _exp_decay(20)
+    with pytest.raises(ValueError, match="unknown signal operation"):
+        signal.run_operation("FFT Specturm", x, y)  # typo must not become a baseline fit
+    with pytest.raises(ValueError, match="unknown baseline method"):
+        signal.run_operation("Baseline (ALS)", x, y, baseline_method="nonsense")
+
+
+def test_signal_and_regression_reject_bad_xy():
+    import pytest
+
+    with pytest.raises(ValueError, match="both required"):
+        signal.fft_spectrum(None, [1.0, 2.0])  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="same length"):
+        regression.linear_fit([0.0, 1.0], [1.0, 2.0, 3.0])
+    with pytest.raises(ValueError, match="both required"):
+        regression.linear_fit(None, [1.0, 2.0])  # type: ignore[arg-type]

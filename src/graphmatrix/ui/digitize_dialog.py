@@ -171,6 +171,13 @@ class DigitizeDialog(QDialog):
         self.aggregate.addItems(["median", "mean", "top", "bottom"])
         options.addRow("Column sample:", self.aggregate)
 
+        self.x_scale = QComboBox()
+        self.x_scale.addItems(["linear", "log"])
+        options.addRow("X axis scale:", self.x_scale)
+        self.y_scale = QComboBox()
+        self.y_scale.addItems(["linear", "log"])
+        options.addRow("Y axis scale:", self.y_scale)
+
         color_row = QHBoxLayout()
         self.use_color = QCheckBox("Isolate colour")
         self.color = QLineEdit("#ff0000")
@@ -273,6 +280,8 @@ class DigitizeDialog(QDialog):
             color=self._trace_color(),
             tolerance=self.tolerance.value(),
             aggregate=self.aggregate.currentText(),
+            x_scale=self.x_scale.currentText(),
+            y_scale=self.y_scale.currentText(),
         )
 
     def sheet(self):

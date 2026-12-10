@@ -68,3 +68,19 @@ def test_supported_extensions_include_common():
     exts = importer.supported_extensions()
     for ext in (".csv", ".txt", ".xlsx", ".parquet"):
         assert ext in exts
+
+
+def test_ragged_csv_still_detects_delimiter(tmp_path):
+    path = tmp_path / "ragged.csv"
+    path.write_text("A,B\n1,2,3\n4\n", encoding="utf-8")
+    sheet = importer.import_sheet(path)
+    assert sheet.column_names[0] == "A"
+    assert sheet.column("A").float_data()[0] == 1.0
+
+
+def test_duplicate_headers_are_uniquified(tmp_path):
+    path = tmp_path / "dup.csv"
+    path.write_text("A,A,B\n1,2,3\n4,5,6\n", encoding="utf-8")
+    sheet = importer.import_sheet(path)
+    assert sheet.column_names == ["A", "A1", "B"]
+    assert sheet.column("A1").float_data()[0] == 2.0

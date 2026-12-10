@@ -68,3 +68,22 @@ def test_batch_recipe_pipeline(tmp_path):
     assert items[0].result.summary["R²"] > 0.99
     assert (reports / "f0.txt").exists()
     assert (figures / "f0.pdf").exists() and (figures / "f0.pdf").stat().st_size > 0
+
+
+def test_batch_digitize_recipe_over_images(tmp_path):
+    from PIL import Image
+
+    image = np.ones((100, 100, 3)) * 255
+    image[50, 10:90] = 0
+    png = tmp_path / "curve.png"
+    Image.fromarray(image.astype("uint8")).save(png)
+    recipe = Recipe(
+        "digitize",
+        {"x_anchors": [[10, 0], [90, 8]], "y_anchors": [[80, 0], [20, 6]]},
+    )
+    items = run_recipe_over_files(
+        [png, tmp_path / "missing.png"], recipe, report_dir=tmp_path / "reports"
+    )
+    assert items[0].ok and items[0].result.summary["N points"] == 80
+    assert not items[1].ok
+    assert (tmp_path / "reports" / "curve.txt").exists()

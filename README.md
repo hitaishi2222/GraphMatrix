@@ -129,7 +129,9 @@ testable, headless-batchable, and free to be accelerated later without touching 
   CSVs + figures + `reproduce.py` + `methods.md`) that rebuilds every figure.
 - **Digitizing** — recover an `(x, y)` curve from a picture of a plot
   (**Analyze → Digitize Curve from Image…**): calibrate with two anchors per axis, then
-  extract by darkness or by colour.
+  extract by darkness or by colour — on linear or **log** axes. The same extraction is
+  headless: `api.digitize(...)`, the MCP `digitize`/`live_digitize` tools, a `digitize`
+  recipe (including batch over images), or a pipeline step.
 - **Journal presets** — one-click Nature/Science/APS/IEEE figure sizes and typography
   (**Graph → Journal Preset**), honoured by the exporter.
 - **Command palette** — `Ctrl+Shift+P` fuzzy-searches and runs any action.
@@ -209,7 +211,8 @@ Tools: `connect`, `summary` (workbooks, sheets, graphs, layout types, and projec
 versions), `run` (Python against the GraphMatrix API — including pipelines,
 versioning, batch statistics, colour/XYZ plots, numeric fit regions via
 `api.fit(..., x_min=..., x_max=...)`, and live data tailing via
-`graphmatrix.core.live.LiveFileSource`), `export`, and the live tools that
+`graphmatrix.core.live.LiveFileSource`), `digitize` (recover a curve from a plot
+image into the session project), `export`, and the live tools that
 drive the running GUI over its local IPC bridge:
 
 | Live tool | What it does |
@@ -223,6 +226,7 @@ drive the running GUI over its local IPC bridge:
 | `live_set_property` | Set graph properties (`title`, `panel_gap_x`, `y_delta`, …) or panel properties (`x_label`, `y_label`, `y2_label`, `x_scale`, `show_y_axis`, …). |
 | `live_delete_graph` | Remove a graph (undoable in the GUI). |
 | `live_save` / `live_export` | Save the project / export graphs to PDF, SVG, PNG, … (same theme and proportions as the preview). |
+| `live_digitize` | Digitize a curve from a plot image (`[[pixel, value], …]` anchors, `x_scale`/`y_scale` may be `log`); with `graph=` the `Digitized` curve is plotted on that graph for an overlay check. |
 | `live_run` / `live_open` / `live_screenshot` | Raw Python against the live project, open a project file, capture the window. |
 
 Live edits go through the GUI's own command stack: they appear at once, are

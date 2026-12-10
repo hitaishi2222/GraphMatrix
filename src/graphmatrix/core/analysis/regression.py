@@ -10,6 +10,19 @@ from scipy import stats
 from .result import AnalysisResult, ParamRow, r_squared
 
 
+def _clean_xy(x: Sequence[float], y: Sequence[float]) -> tuple[np.ndarray, np.ndarray]:
+    if x is None or y is None:
+        raise ValueError("x and y are both required")
+    x = np.asarray(x, float)
+    y = np.asarray(y, float)
+    if x.ndim != 1 or y.ndim != 1 or x.size != y.size:
+        raise ValueError(
+            f"x and y must be 1-D with the same length, got shapes {x.shape} and {y.shape}"
+        )
+    mask = np.isfinite(x) & np.isfinite(y)
+    return x[mask], y[mask]
+
+
 def _window(
     x: np.ndarray, y: np.ndarray, x_min: float | None, x_max: float | None
 ) -> tuple[np.ndarray, np.ndarray]:
@@ -33,10 +46,7 @@ def linear_fit(
     x_min: float | None = None,
     x_max: float | None = None,
 ) -> AnalysisResult:
-    x = np.asarray(x, float)
-    y = np.asarray(y, float)
-    mask = np.isfinite(x) & np.isfinite(y)
-    x, y = x[mask], y[mask]
+    x, y = _clean_xy(x, y)
     x, y = _window(x, y, x_min, x_max)
     result = AnalysisResult(kind="regression", title="Linear Regression")
     if x_min is not None and x_max is not None and x_min > x_max:
@@ -77,10 +87,7 @@ def polynomial_fit(
     x_min: float | None = None,
     x_max: float | None = None,
 ) -> AnalysisResult:
-    x = np.asarray(x, float)
-    y = np.asarray(y, float)
-    mask = np.isfinite(x) & np.isfinite(y)
-    x, y = x[mask], y[mask]
+    x, y = _clean_xy(x, y)
     x, y = _window(x, y, x_min, x_max)
     result = AnalysisResult(
         kind="regression", title=f"Polynomial Regression (deg {degree})"

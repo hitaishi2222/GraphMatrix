@@ -17,8 +17,14 @@ from .result import AnalysisResult
 
 
 def _clean(x: Sequence[float], y: Sequence[float]) -> tuple[np.ndarray, np.ndarray]:
+    if x is None or y is None:
+        raise ValueError("x and y are both required")
     x = np.asarray(x, float)
     y = np.asarray(y, float)
+    if x.ndim != 1 or y.ndim != 1 or x.size != y.size:
+        raise ValueError(
+            f"x and y must be 1-D with the same length, got shapes {x.shape} and {y.shape}"
+        )
     mask = np.isfinite(x) & np.isfinite(y)
     return x[mask], y[mask]
 
@@ -369,7 +375,12 @@ def baseline_correction(
         return baseline_rubber_band(x, y)
     if key in ("median", "median filter"):
         return baseline_median(x, y, window=window)
-    return baseline_polynomial(x, y, degree=degree)
+    if key in ("polynomial", "poly"):
+        return baseline_polynomial(x, y, degree=degree)
+    raise ValueError(
+        f"unknown baseline method {method!r} "
+        "(have: Polynomial, Linear, ALS, Rolling ball, Rubber band, Median)"
+    )
 
 
 #: Maps the Signal dialog's operation names to baseline dispatcher methods.
@@ -444,7 +455,9 @@ def run_operation(
             radius=window,
             window=window,
         )
-    return baseline_polynomial(x, y, degree=order)
+    raise ValueError(
+        f"unknown signal operation {name!r} (have: {', '.join(_OPERATIONS)})"
+    )
 
 
 __all__ = [

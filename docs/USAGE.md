@@ -188,7 +188,10 @@ Everything is under **Analyze**:
   spinboxes let you nudge them), then **Extract**. Choose a darkness threshold, flip it
   for light-on-dark traces, restrict the X range, or tick **Isolate colour** and give a
   hex colour + tolerance to pull one trace out of a busy figure. The result adds to the
-  project like any other analysis curve.
+  project like any other analysis curve. Set **X/Y axis scale** to `log` for a log axis
+  (anchors stay in data units; log anchors must be positive). Both anchor pixels _and_
+  values must differ, and extracting with no curve ink inside the calibrated span is an
+  error naming the span and threshold/colour tried — never a silent empty result.
 
 Every report can push its **curves back into the project**: "Add as columns" (undoable)
 or "Plot on active graph" (adds the curve as columns and a plot).
@@ -279,6 +282,26 @@ immediately and remain undoable.
 `live_run` is still there for anything the high-level tools do not cover: it
 executes Python against the same live project through the same command stack.
 
+Digitizing is available headlessly too, without clicking anchors: the MCP tools
+`digitize` (session project) and `live_digitize` (open window) take
+`image_path`, `x_anchors`/`y_anchors` as `[[pixel, value], [pixel, value]]`
+(rows grow downward), plus optional `threshold`/`invert`, `color` (RGB list or
+`'#rrggbb'`) + `tolerance`, `x_start`/`x_end`, `aggregate`, and `x_scale`/`y_scale`
+(`'linear'` or `'log'`). They return the summary and recovered points, store the
+curve as columns, and — with `graph=` — plot it as `Digitized` on that graph for
+an overlay check. The same arguments work through `api.digitize(...)`, a
+`digitize` recipe, and a pipeline step (`graphmatrix run pipeline.yaml`):
+
+```yaml
+steps:
+  - digitize:
+      image: panel.png
+      x_anchors: [[102, 0.1], [880, 10]]
+      y_anchors: [[640, 0.001], [80, 1]]
+      y_scale: log
+      graph: BTDF            # optional overlay
+```
+
 #### Analysis recipes
 
 A recipe records _what_ to compute (not the data), so it can be re-run anywhere:
@@ -292,7 +315,8 @@ save_recipe(recipe, "exp.json")  # batch it via Tools → Batch Analysis
 ```
 
 Supported operations: `descriptive`, `regression`, `fit`, `peaks`, `deconvolution`,
-`signal`, `slope`. A `signal` recipe can name a baseline, e.g.
+`signal`, `slope`, `digitize` (params name the image and anchors instead of taking
+x/y; see the headless digitizing note above). A `signal` recipe can name a baseline, e.g.
 `Recipe("signal", {"operation": "Baseline (ALS)", "lam": 1e6})`, and a `slope` recipe
 takes optional `x0`/`x1` bounds.
 
@@ -348,6 +372,11 @@ result = digitize_curve(
 )
 x, y = result.curves["Digitized"]
 ```
+
+Pass `x_scale="log"` / `y_scale="log"` for a log axis (anchors stay in data units
+and must be positive). Both anchor pixels and values must differ, and finding no
+curve ink inside the calibrated span raises a `ValueError` naming the span and the
+threshold/colour tried — it never returns a silent empty curve.
 
 ## Appearance / themes
 

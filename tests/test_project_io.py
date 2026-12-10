@@ -66,3 +66,12 @@ def test_rejects_foreign_format(tmp_path):
         assert "not a GraphMatrix project" in str(exc)
     else:  # pragma: no cover
         raise AssertionError("expected ValueError")
+
+
+def test_open_non_zip_file_is_clear_value_error(tmp_path):
+    import pytest
+
+    path = tmp_path / "junk.rsproj"
+    path.write_text("{not a project", encoding="utf-8")
+    with pytest.raises(ValueError, match="not a GraphMatrix project"):
+        Project.open(path)

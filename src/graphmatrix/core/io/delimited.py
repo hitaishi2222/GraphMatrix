@@ -27,10 +27,16 @@ def _is_number(token: str) -> bool:
 
 
 def _detect_delimiter(lines: list[str]) -> str | None:
-    sample = lines[:50]
+    sample = [line for line in lines[:50] if line.strip()]
+    best: str | None = None
+    best_count = 0
     for candidate in _CANDIDATES:
-        if all(candidate in line for line in sample if line):
-            return candidate
+        count = sum(candidate in line for line in sample)
+        if count > best_count:
+            best, best_count = candidate, count
+    # Majority rule: one short/ragged line must not defeat detection.
+    if best is not None and sample and best_count >= len(sample) / 2:
+        return best
     # Whitespace-separated: multiple tokens per line, consistently.
     token_counts = [len(line.split()) for line in sample if line]
     if token_counts and min(token_counts) > 1:

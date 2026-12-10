@@ -327,6 +327,27 @@ class GraphMatrixAPI:
             sheet.column(x).float_data(), sheet.column(y).float_data(), **kwargs
         )
 
+    def digitize(self, image_path: str, x_anchors, y_anchors, **kwargs: Any) -> dict[str, Any]:
+        """Digitize a curve from an image into the project (see
+        :func:`graphmatrix.core.scripting.graphs.digitize_into_project`).
+
+        ``x_anchors``/``y_anchors`` are ``[[pixel, value], [pixel, value]]``;
+        keyword arguments (``threshold``, ``color``, ``tolerance``, ``x_start``,
+        ``x_end``, ``aggregate``, ``x_scale``, ``y_scale``, ``book``, ``sheet``,
+        ``curve_name``, ``graph``, ``panel``) mirror that helper. Returns the
+        summary and recovered points.
+        """
+        from .graphs import digitize_into_project
+
+        return digitize_into_project(
+            self.project,
+            self.commands,
+            image_path=image_path,
+            x_anchors=x_anchors,
+            y_anchors=y_anchors,
+            **kwargs,
+        )
+
     def batch_stats(self):
         """Descriptive statistics over every numeric column in the project (M10)."""
         from ..analysis import descriptive

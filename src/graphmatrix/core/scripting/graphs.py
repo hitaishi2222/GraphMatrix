@@ -246,6 +246,14 @@ def describe_project(
             "graph_types": GRAPH_TYPE_HELP,
             "plot_styles": list(PLOT_STYLES),
             "column_types": list(COLUMN_TYPES),
+            "digitize": (
+                "digitize_into_project / live_digitize: image_path plus "
+                "x_anchors/y_anchors as [[pixel, value], [pixel, value]] "
+                "(rows grow downward); optional threshold/invert, color "
+                "(RGB list or '#rrggbb') + tolerance, x_start/x_end, "
+                "aggregate, x_scale/y_scale ('linear'|'log'); graph= plots "
+                "the recovered 'Digitized' curve on an existing graph."
+            ),
         },
     }
 
@@ -362,6 +370,8 @@ def add_plot(
     first series into every panel and one panel should show something else.
     """
     graph = _graph(project, graph_name)
+    if panel < 1:
+        raise GraphToolError(f"panel must be >= 1 (1-based), got {panel}")
     plot_style = _plot_style(style)
     if strict:
         _book, sheet = _sheet(project, source)
@@ -495,6 +505,7 @@ def add_data(
         name = str(spec.get("name") or "").strip()
         if not name:
             raise GraphToolError("every column needs a name")
+        name = target.unique_column_name(name)
         col_type = _column_type(spec.get("type", "Y"))
         values = spec.get("values")
         if values is None and spec.get("generate"):
@@ -519,6 +530,110 @@ def add_data(
         "columns": created,
         "rows": target.num_rows,
     }
+
+
+def _anchor_pair(value: Any, name: str) -> tuple[tuple[float, float], tuple[float, float]]:
+    try:
+        (p_a, v_a), (p_b, v_b) = value
+    except (TypeError, ValueError) as exc:
+        raise GraphToolError(
+            f"{name} must be [[pixel, value], [pixel, value]], got {value!r}"
+        ) from exc
+    return ((float(p_a), float(v_a)), (float(p_b), float(v_b)))
+
+
+def digitize_into_project(
+    project: Project,
+    commands: CommandStack | None,
+    *,
+    image_path: str,
+    x_anchors: Any,
+    y_anchors: Any,
+    threshold: float = 0.5,
+    invert: bool = False,
+    color: Any = None,
+    tolerance: float = 0.12,
+    x_start: float | None = None,
+    x_end: float | None = None,
+    aggregate: str = "median",
+    x_scale: str = "linear",
+    y_scale: str = "linear",
+    book: str = "Digitized",
+    sheet: str = "Sheet1",
+    curve_name: str = "Digitized",
+    graph: str = "",
+    panel: int = 1,
+) -> dict[str, Any]:
+    """Digitize an image into the project as columns, optionally plotted.
+
+    Runs :func:`graphmatrix.core.analysis.digitize.digitize_curve` on
+    ``image_path`` (anchors are ``[[pixel, value], [pixel, value]]`` per axis,
+    rows grow downward; ``color`` is an RGB list or ``'#rrggbb'``), stores the
+    recovered ``X``/``curve_name`` columns in ``book``/``sheet`` (undoable), and
+    when ``graph`` names an existing graph, plots the curve on ``panel`` so it
+    can be overlaid on the source figure for a visual check. Returns the
+    summary plus the recovered points as plain lists.
+    """
+    from ..analysis.digitize import digitize_curve
+
+    if graph:
+        _graph(project, graph)  # fail before adding any columns (atomicity)
+    result = digitize_curve(
+        image_path,
+        x_anchors=_anchor_pair(x_anchors, "x_anchors"),
+        y_anchors=_anchor_pair(y_anchors, "y_anchors"),
+        threshold=threshold,
+        invert=invert,
+        color=color,
+        tolerance=tolerance,
+        x_start=x_start,
+        x_end=x_end,
+        aggregate=aggregate,
+        x_scale=x_scale,
+        y_scale=y_scale,
+    )
+    x_values, y_values = result.curves["Digitized"]
+
+    x_name, y_name = "X", curve_name
+    existing_book = project.workbook(book)
+    existing_sheet = existing_book.sheet(sheet) if existing_book is not None else None
+    if existing_sheet is not None:
+        x_name = existing_sheet.unique_column_name("X")
+        y_name = existing_sheet.unique_column_name(curve_name)
+    added = add_data(
+        project,
+        commands,
+        book=book,
+        sheet=sheet,
+        columns=[
+            {"name": x_name, "type": "X", "values": x_values.tolist()},
+            {"name": y_name, "type": "Y", "values": y_values.tolist()},
+        ],
+    )
+    payload: dict[str, Any] = {
+        "book": added["book"],
+        "sheet": added["sheet"],
+        "source": added["source"],
+        "x_column": x_name,
+        "y_column": y_name,
+        "curve": "Digitized",
+        "summary": result.summary,
+        "notes": result.notes,
+        "points": {"x": x_values.tolist(), "y": y_values.tolist()},
+    }
+    if graph:
+        payload["graph"] = add_plot(
+            project,
+            commands,
+            graph,
+            source=added["source"],
+            x=x_name,
+            y=y_name,
+            style="line",
+            legend=y_name,
+            panel=panel,
+        )
+    return payload
 
 
 def _generate(spec: dict[str, Any]) -> list[float]:
@@ -795,6 +910,7 @@ __all__ = [
     "create_graph",
     "delete_graph",
     "describe_project",
+    "digitize_into_project",
     "export_graphs",
     "set_graph_type",
     "set_property",

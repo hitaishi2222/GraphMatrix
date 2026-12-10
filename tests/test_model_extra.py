@@ -27,6 +27,22 @@ def test_column_mask_and_float_data():
     assert values[0] == 1.0
 
 
+def test_mask_follows_rows_through_insert_delete_append():
+    sheet = Worksheet("S")
+    sheet.add_column(
+        "Y", ColumnType.Y, [10.0, 20.0, 30.0, 40.0], mask=[False, False, True, False]
+    )
+    sheet.insert_rows(1, 1)
+    column = sheet.columns[0]
+    assert column.mask.tolist() == [False, False, False, True, False]
+    assert np.isnan(column.float_data()[3])  # value 30 still hidden
+    sheet.delete_rows(0, 1)
+    assert sheet.columns[0].mask.tolist() == [False, False, True, False]
+    sheet.columns[0].append(50.0)
+    assert sheet.columns[0].mask.tolist() == [False, False, True, False, False]
+    assert np.isnan(sheet.columns[0].float_data()[2])
+
+
 def test_column_decimal_roundtrip():
     column = Column("Y1", ColumnType.Y, [1.23456], decimal=2)
     restored = Column.from_dict(column.to_dict())
