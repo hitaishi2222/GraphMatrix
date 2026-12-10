@@ -27,6 +27,15 @@ def test_column_mask_and_float_data():
     assert values[0] == 1.0
 
 
+def test_populate_default_columns_spawns_x_and_y():
+    sheet = Worksheet("S").populate_default_columns()
+    assert sheet.column_names == ["X", "Y"]
+    assert [c.col_type for c in sheet.columns] == [ColumnType.X, ColumnType.Y]
+    assert sheet.num_rows == 50
+    sheet.populate_default_columns()  # no-op once columns exist
+    assert sheet.column_names == ["X", "Y"]
+
+
 def test_mask_follows_rows_through_insert_delete_append():
     sheet = Worksheet("S")
     sheet.add_column(

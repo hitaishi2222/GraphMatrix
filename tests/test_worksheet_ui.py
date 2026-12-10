@@ -91,6 +91,10 @@ def test_header_plus_visible_on_empty_sheet(qapp):
     assert view.add_column_button.isVisible()
     view.add_column_button.click()
     assert view.sheet.num_columns == 1
+    assert view.sheet.columns[0].col_type == ColumnType.X  # first column is X
+    assert view.sheet.num_rows == 50  # starts typeable, not a single row
+    view.add_column_button.click()
+    assert view.sheet.columns[1].col_type == ColumnType.Y  # later columns are Y
     view.close()
     view.deleteLater()
 
@@ -115,6 +119,48 @@ def test_header_plus_sits_after_the_last_header(qapp):
 
 
 # -- rows --------------------------------------------------------------------
+
+
+def test_header_ctrl_shift_click_selects_multiple_columns(qapp):
+    from PySide6.QtCore import Qt
+
+    _sheet, _commands, view = make_view()
+    view.append_column()  # X1, Y1, Y2
+    view.populate()  # the main window does this on command execution
+    view.show()
+    qapp.processEvents()
+    plain = Qt.KeyboardModifier.NoModifier
+    view._on_header_clicked(0, plain)
+    assert view._selected_column_indices() == [0]
+    view._on_header_clicked(2, Qt.KeyboardModifier.ControlModifier)
+    assert view._selected_column_indices() == [0, 2]
+    view._on_header_clicked(2, Qt.KeyboardModifier.ControlModifier)  # toggle off
+    assert view._selected_column_indices() == [0]
+    view._on_header_clicked(2, Qt.KeyboardModifier.ShiftModifier)
+    assert view._selected_column_indices() == [0, 1, 2]
+    view.close()
+    view.deleteLater()
+
+
+def test_plot_columns_plots_only_y_columns(qapp):
+    sheet, _commands, view = make_view()
+    view.append_column()
+    plotted: list[str] = []
+    view.plot_column_requested.connect(plotted.append)
+    view._plot_columns(sheet.columns)  # X1, Y1, Y2 -> plot the two Ys
+    assert plotted == ["Y1", "Y2"]
+    view.deleteLater()
+
+
+def test_editing_last_row_extends_sheet(qapp):
+    sheet, _commands, view = make_view()
+    assert sheet.num_rows == 3
+    view.table.item(2, 1).setText("99")  # last row -> grow by another block
+    qapp.processEvents()
+    assert sheet.num_rows >= 53
+    assert sheet.column("Y1").float_data()[2] == 99.0
+    view.close()
+    view.deleteLater()
 
 
 def test_row_append_insert_delete_and_undo(qapp):

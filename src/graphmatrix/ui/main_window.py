@@ -911,7 +911,7 @@ class MainWindow(QMainWindow):
             return False
         project = Project()
         book = project.add_workbook(Workbook("Book1"))
-        book.add_sheet(Worksheet("Sheet1"))
+        book.add_sheet(Worksheet("Sheet1").populate_default_columns())
         self._set_project(project, path=None)
         self._show_welcome()
         return True
@@ -1582,7 +1582,7 @@ class MainWindow(QMainWindow):
     # ---------------------------------------------------------------- data ops
     def _action_add_workbook(self) -> None:
         book = Workbook(self.project.unique_name("Book"))
-        book.add_sheet(Worksheet("Sheet1"))
+        book.add_sheet(Worksheet("Sheet1").populate_default_columns())
         self.commands.push(AddWorkbookCommand(self.project, book))
 
     def _action_add_worksheet(self) -> None:
@@ -1590,7 +1590,11 @@ class MainWindow(QMainWindow):
         if book is None:
             self._action_add_workbook()
             book = self.project.workbooks[-1]
-        self.commands.push(AddWorksheetCommand(book, Worksheet(book.next_sheet_name())))
+        self.commands.push(
+            AddWorksheetCommand(
+                book, Worksheet(book.next_sheet_name()).populate_default_columns()
+            )
+        )
 
     # -- worksheet row/column keyboard commands ------------------------------
     def _active_sheet_view(self) -> WorksheetView | None:
@@ -1816,33 +1820,38 @@ class MainWindow(QMainWindow):
             return
         source = sheet_label(self.project, sheet)
         x = np.linspace(0.0, 2.0 * np.pi, 200)
-        self.commands.push(
-            MacroCommand(
-                [
-                    AddColumnCommand(
-                        sheet,
-                        Column(
-                            sheet.next_column_name(ColumnType.X),
-                            ColumnType.X,
-                            x,
-                            units="rad",
-                        ),
-                        source=source,
+        commands = []
+        # A freshly created sheet starts with blank default X/Y columns;
+        # sample data replaces them instead of sitting beside them.
+        if [c.name for c in sheet.columns] == ["X", "Y"] and all(
+            len(c) == 0 or np.isnan(c.float_data()).all() for c in sheet.columns
+        ):
+            commands.extend(RemoveColumnCommand(sheet, c) for c in sheet.columns)
+        commands.extend(
+            [
+                AddColumnCommand(
+                    sheet,
+                    Column(
+                        sheet.next_column_name(ColumnType.X),
+                        ColumnType.X,
+                        x,
+                        units="rad",
                     ),
-                    AddColumnCommand(
-                        sheet,
-                        Column(
-                            sheet.next_column_name(ColumnType.Y),
-                            ColumnType.Y,
-                            np.sin(x),
-                            comment="sin(x)",
-                        ),
-                        source=source,
+                    source=source,
+                ),
+                AddColumnCommand(
+                    sheet,
+                    Column(
+                        sheet.next_column_name(ColumnType.Y),
+                        ColumnType.Y,
+                        np.sin(x),
+                        comment="sin(x)",
                     ),
-                ],
-                label="Add Sample Data",
-            )
+                    source=source,
+                ),
+            ]
         )
+        self.commands.push(MacroCommand(commands, label="Add Sample Data"))
         self._open_sheet_tab(sheet)
 
     # ------------------------------------------------------------- analyze ops

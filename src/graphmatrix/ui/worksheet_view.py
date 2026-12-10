@@ -5,8 +5,10 @@ Cell edits and structural changes go through Commands, so every edit is undoable
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+
 import numpy as np
-from PySide6.QtCore import QEvent, Qt, Signal
+from PySide6.QtCore import QEvent, QItemSelectionModel, Qt, Signal
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -37,7 +39,13 @@ from graphmatrix.core.commands import (
     SetColumnDataCommand,
     SetColumnInfoCommand,
 )
-from graphmatrix.core.model import Column, ColumnType, FormulaError, Worksheet
+from graphmatrix.core.model import (
+    DEFAULT_ROWS,
+    Column,
+    ColumnType,
+    FormulaError,
+    Worksheet,
+)
 
 
 def _fmt(value, column: Column | None = None) -> str:
@@ -64,6 +72,10 @@ class WorksheetView(QWidget):
     # Orange tint shared with the graph-canvas brush overlay.
     HIGHLIGHT_COLOR = "#ff7f0e"
 
+    #: Rows a sheet grows by when a column is added to a short sheet, and
+    #: again whenever the user edits into the last row.
+    MIN_ROWS = DEFAULT_ROWS
+
     def __init__(
         self,
         sheet: Worksheet,
@@ -80,6 +92,9 @@ class WorksheetView(QWidget):
         self.project = project  # optional: enables graph relinking on rename
         self._loading = False
         self._highlighted_rows: set[int] = set()
+        self._header_anchor: int | None = (
+            None  # last plain header click (Shift range base)
+        )
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -303,13 +318,21 @@ class WorksheetView(QWidget):
         )
 
     def _add_column(self, index: int | None = None) -> None:
-        """Insert a new Y column immediately, with an auto-generated name."""
+        """Insert a new Y column immediately, with an auto-generated name.
+
+        The column starts blank but row-complete: at least ``MIN_ROWS`` rows
+        (or the sheet's current height, if taller) so a fresh sheet is
+        immediately typeable instead of a single row.
+        """
         from graphmatrix.ui import preferences
 
+        # Convention: the first column of a sheet is X, the rest are Y.
+        # Either can be re-designated later via Set Type… on the header.
+        col_type = ColumnType.X if self.sheet.num_columns == 0 else ColumnType.Y
         column = Column(
-            self.sheet.next_column_name(ColumnType.Y),
-            ColumnType.Y,
-            [],
+            self.sheet.next_column_name(col_type),
+            col_type,
+            [np.nan] * max(self.sheet.num_rows, self.MIN_ROWS),
             decimal=preferences.new_column_decimals(),
         )
         self.commands.push(
@@ -414,6 +437,10 @@ class WorksheetView(QWidget):
             value = text
         if self._is_no_op_edit(row, col, value):
             return
+        if row >= self.sheet.num_rows - 1:
+            # Editing into the last row: grow by another block of blank rows
+            # (blank padding only; the edit itself stays undoable as usual).
+            self.sheet.ensure_rows(max(self.sheet.num_rows, row + 1) + self.MIN_ROWS)
         self.commands.push(SetCellValueCommand(self.sheet, row, col, value))
 
     def _reject_edit(self, item: QTableWidgetItem, column: Column, text: str) -> None:
@@ -462,6 +489,13 @@ class WorksheetView(QWidget):
             column = self.sheet.columns[columns[0]]
             menu.addAction(
                 f"Plot \u201c{column.name}\u201d", lambda: self._plot_column(column)
+            )
+            menu.addSeparator()
+        elif len(columns) > 1:
+            selected = [self.sheet.columns[c] for c in columns]
+            menu.addAction(
+                f"Plot {len(selected)} columns",
+                lambda: self._plot_columns(selected),
             )
             menu.addSeparator()
         menu.addAction("Copy", self._copy)
@@ -516,14 +550,38 @@ class WorksheetView(QWidget):
         return top, left, bottom, right
 
     def _selected_column_indices(self) -> list[int]:
-        bounds = self._selection_bounds()
-        if bounds is None:
-            return []
-        _, left, _, right = bounds
-        return [c for c in range(left, right + 1) if c < self.sheet.num_columns]
+        ranges = self.table.selectedRanges()
+        if not ranges:
+            col = self.table.currentColumn()
+            return [col] if 0 <= col < self.sheet.num_columns else []
+        cols: set[int] = set()
+        for r in ranges:
+            cols.update(range(r.leftColumn(), r.rightColumn() + 1))
+        return sorted(c for c in cols if c < self.sheet.num_columns)
+
+    def _select_columns(self, cols: Sequence[int]) -> None:
+        """Replace the selection with exactly ``cols`` (whole columns)."""
+        self.table.clearSelection()
+        bottom = max(0, self.table.rowCount() - 1)
+        groups: list[list[int]] = []
+        for col in cols:
+            if groups and col == groups[-1][-1] + 1:
+                groups[-1].append(col)
+            else:
+                groups.append([col])
+        for group in groups:
+            self.table.setRangeSelected(
+                QTableWidgetSelectionRange(0, group[0], bottom, group[-1]), True
+            )
 
     def _plot_column(self, column: Column) -> None:
         self.plot_column_requested.emit(column.name)
+
+    def _plot_columns(self, columns: Sequence[Column]) -> None:
+        """Plot several columns on one graph (Y columns vs their X partner)."""
+        targets = [c for c in columns if c.col_type == ColumnType.Y] or list(columns)
+        for column in targets:
+            self._plot_column(column)
 
     def _copy(self) -> None:
         bounds = self._selection_bounds()
@@ -605,16 +663,37 @@ class WorksheetView(QWidget):
             return
         self.commands.push(ReorderColumnsCommand(self.sheet, order))
 
-    def _on_header_clicked(self, logical: int) -> None:
-        """Select the whole column the user clicked in the header."""
+    def _on_header_clicked(self, logical: int, modifiers=None) -> None:
+        """Select the clicked column; Ctrl adds/removes, Shift extends a range."""
         if logical < 0 or logical >= self.sheet.num_columns:
             return
+        if modifiers is None:
+            modifiers = QApplication.keyboardModifiers()
         # The column selection is not a row selection, so it must not feed
         # the linked brush.
         self._broadcasting = True
         try:
-            self.table.selectColumn(logical)
-            self.table.setCurrentCell(0, logical)
+            if modifiers & Qt.KeyboardModifier.ShiftModifier and (
+                self._header_anchor is not None
+            ):
+                lo, hi = sorted((self._header_anchor, logical))
+                self._select_columns(list(range(lo, hi + 1)))
+            elif modifiers & Qt.KeyboardModifier.ControlModifier:
+                current = self._selected_column_indices()
+                chosen = (
+                    [c for c in current if c != logical]
+                    if logical in current
+                    else sorted([*current, logical])
+                )
+                self._select_columns(chosen)
+            else:
+                self._header_anchor = logical
+                self.table.selectColumn(logical)
+            if not (modifiers & Qt.KeyboardModifier.ShiftModifier):
+                self.table.selectionModel().setCurrentIndex(
+                    self.table.model().index(0, logical),
+                    QItemSelectionModel.SelectionFlag.NoUpdate,
+                )
         finally:
             self._broadcasting = False
 
@@ -631,9 +710,16 @@ class WorksheetView(QWidget):
             return
         column = self.sheet.columns[col]
         menu = QMenu(self)
-        menu.addAction(
-            f"Plot \u201c{column.name}\u201d", lambda: self._plot_column(column)
-        )
+        selected = self._selected_column_indices()
+        if col in selected and len(selected) > 1:
+            menu.addAction(
+                f"Plot {len(selected)} columns",
+                lambda: self._plot_columns([self.sheet.columns[c] for c in selected]),
+            )
+        else:
+            menu.addAction(
+                f"Plot \u201c{column.name}\u201d", lambda: self._plot_column(column)
+            )
         menu.addSeparator()
         menu.addAction("Rename Column…", lambda: self._rename_column(column))
         menu.addAction("Set Units…", lambda: self._edit_field(column, "units", "Units"))
@@ -750,15 +836,19 @@ class WorksheetView(QWidget):
     def _insert_column(self, index: int) -> None:
         from graphmatrix.ui import preferences
 
+        col_type = ColumnType.X if self.sheet.num_columns == 0 else ColumnType.Y
         name, ok = QInputDialog.getText(
             self,
             "Insert Column",
             "Name:",
-            text=self.sheet.next_column_name(ColumnType.Y),
+            text=self.sheet.next_column_name(col_type),
         )
         if ok and name:
             column = Column(
-                name, ColumnType.Y, [], decimal=preferences.new_column_decimals()
+                name,
+                col_type,
+                [np.nan] * max(self.sheet.num_rows, self.MIN_ROWS),
+                decimal=preferences.new_column_decimals(),
             )
             self.commands.push(
                 AddColumnCommand(self.sheet, column, index=index, source=self.source)

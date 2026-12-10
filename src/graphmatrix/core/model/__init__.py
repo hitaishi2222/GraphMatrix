@@ -20,9 +20,10 @@ from .graph import (
 )
 from .project import FORMAT, FORMAT_VERSION, Project
 from .workbook import Workbook
-from .worksheet import Worksheet
+from .worksheet import DEFAULT_ROWS, Worksheet
 
 __all__ = [
+    "DEFAULT_ROWS",
     "FORMAT",
     "FORMAT_VERSION",
     "GRAPH_TYPES",

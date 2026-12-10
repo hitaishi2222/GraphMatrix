@@ -8,6 +8,9 @@ from typing import Any
 from .columns import Column, ColumnType
 from .formula import evaluate_column_formula
 
+#: Blank rows in the X/Y columns a freshly created worksheet starts with.
+DEFAULT_ROWS = 50
+
 
 class Worksheet:
     """A sheet holding typed columns.
@@ -19,6 +22,19 @@ class Worksheet:
     def __init__(self, name: str = "Sheet1") -> None:
         self.name = name
         self.columns: list[Column] = []
+
+    def populate_default_columns(self, rows: int = DEFAULT_ROWS) -> Worksheet:
+        """Give an empty sheet ready-to-type X and Y columns.
+
+        This is the new-worksheet default: the user can type data straight
+        away instead of first having to create columns. No-op when the
+        sheet already has columns (imported/loaded sheets unaffected).
+        """
+        if not self.columns:
+            blanks = [float("nan")] * max(0, int(rows))
+            self.add_column("X", ColumnType.X, blanks)
+            self.add_column("Y", ColumnType.Y, blanks)
+        return self
 
     # -- columns -------------------------------------------------------------
     def add_column(
