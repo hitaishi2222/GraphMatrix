@@ -103,6 +103,9 @@ class WorksheetView(QWidget):
             self._row_header_menu
         )
         self.table.horizontalHeader().setSectionsMovable(True)
+        # With no columns the header collapses to height 0, which hides the
+        # “+” button below — the only visible way to add the first column.
+        self.table.horizontalHeader().setMinimumHeight(30)
         self.table.horizontalHeader().sectionMoved.connect(self._on_section_moved)
         self.table.selectionModel().selectionChanged.connect(self._broadcast_selection)
         layout.addWidget(self.table)

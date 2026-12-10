@@ -77,6 +77,24 @@ def test_header_plus_appends_a_column(qapp):
     view.deleteLater()
 
 
+def test_header_plus_visible_on_empty_sheet(qapp):
+    # Regression: with no columns the horizontal header collapsed to height 0,
+    # clipping the “+” button and leaving no visible way to add a first column.
+    from graphmatrix.ui.worksheet_view import WorksheetView
+
+    view = WorksheetView(Worksheet("Empty"), CommandStack(), "Book1/Empty")
+    view.resize(700, 400)
+    view.show()
+    qapp.processEvents()
+    header = view.table.horizontalHeader()
+    assert header.height() >= view.add_column_button.height()
+    assert view.add_column_button.isVisible()
+    view.add_column_button.click()
+    assert view.sheet.num_columns == 1
+    view.close()
+    view.deleteLater()
+
+
 def test_header_plus_sits_after_the_last_header(qapp):
     _sheet, _commands, view = make_view()
     view.resize(700, 400)
