@@ -364,6 +364,15 @@ QGroupBox::title {
     color: $muted; font-weight: 600;
 }
 
+/* Collapsible sidebar sections: a Photoshop-style header row, no frame. */
+QToolButton#sectionHeader {
+    background: transparent; border: none; border-radius: 6px;
+    text-align: left; padding: 3px 4px; color: $muted;
+    font-weight: 600;
+}
+QToolButton#sectionHeader:hover { background: $hover; color: $text; }
+QToolButton#sectionHeader:checked { color: $text; }
+
 /* ---- buttons ---- */
 QPushButton {
     background: $alt; color: $text; border: 1px solid $border;
@@ -375,17 +384,6 @@ QPushButton:default { border-color: $accent; }
 QPushButton:disabled { color: $disabled; background: $window; border-color: $border; }
 QPushButton:checked { background: $accent; color: $accent_text; }
 QPushButton:focus { border-color: $accent; }
-
-/* The readout switch is a switch, not a call to action: it only lights up
-   while it is on, and it never spans the whole panel. */
-QToolButton#readoutToggle {
-    background: transparent; border: 1px solid $border; border-radius: 6px;
-    padding: 4px 12px; color: $muted;
-}
-QToolButton#readoutToggle:hover { background: $hover; color: $text; }
-QToolButton#readoutToggle:checked {
-    background: $accent; color: $accent_text; border-color: $accent;
-}
 
 /* ---- text inputs and item views ---- */
 QLineEdit, QSpinBox, QDoubleSpinBox, QComboBox, QPlainTextEdit, QTextEdit,

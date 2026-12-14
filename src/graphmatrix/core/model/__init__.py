@@ -1,7 +1,7 @@
 """The GraphMatrix data model (Qt-free)."""
 
 from .columns import Column, ColumnType
-from .formula import FormulaError, evaluate_column_formula
+from .formula import FormulaError, evaluate_column_formula, generate_values
 from .graph import (
     GRAPH_TYPE_LABELS,
     GRAPH_TYPES,
@@ -45,6 +45,7 @@ __all__ = [
     "Workbook",
     "Worksheet",
     "evaluate_column_formula",
+    "generate_values",
     "graph_type_label",
     "is_3d_style",
 ]

@@ -9,14 +9,13 @@ from __future__ import annotations
 import json
 
 import numpy as np
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtGui import QColor, QFontDatabase, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QColorDialog,
     QComboBox,
     QDoubleSpinBox,
     QFormLayout,
-    QGroupBox,
     QHBoxLayout,
     QInputDialog,
     QLabel,
@@ -29,7 +28,6 @@ from PySide6.QtWidgets import (
     QSpinBox,
     QStackedLayout,
     QTabWidget,
-    QToolButton,
     QVBoxLayout,
     QWidget,
 )
@@ -80,13 +78,16 @@ from graphmatrix.core.plotting import (
 from graphmatrix.log import get_logger
 from graphmatrix.ui import plot_themes, preferences, theme
 from graphmatrix.ui.canvas import create_canvas
-from graphmatrix.ui.icons import ui_icon
+from graphmatrix.ui.icons import MARKERS, marker_icon
 from graphmatrix.ui.plot_dialogs import AddPlotDialog, ReferenceLineDialog
-from graphmatrix.ui.widgets import COLUMN_MIME, color_button_style, fill_column_combo
+from graphmatrix.ui.widgets import (
+    COLUMN_MIME,
+    CollapsibleSection,
+    color_button_style,
+    fill_column_combo,
+)
 
 log = get_logger(__name__)
-
-_SYMBOLS = ["o", "s", "^", "v", "d", "+", "x", "*", ""]
 
 
 def _layer_values(resolved) -> np.ndarray:
@@ -133,6 +134,11 @@ class GraphView(QWidget):
             self.canvas.hover_state_changed = self._on_canvas_hover_changed
         except Exception:
             log.debug("ignored exception", exc_info=True)
+        # Same for the grid toggle in the canvas tools.
+        try:
+            self.canvas.grid_state_changed = self._on_canvas_grid_changed
+        except Exception:
+            log.debug("ignored exception", exc_info=True)
         self._series_sources: list[str] = []  # per canvas series, for brushing
         self._series_specs: list[PlotSpec] = []  # the spec behind every series
         self.plot_list = QListWidget()
@@ -169,8 +175,9 @@ class GraphView(QWidget):
     # -- construction helpers ------------------------------------------------
     def _build_plot_panel(self) -> QWidget:
         """Plots list + plot properties + reference lines (hosted by the dock)."""
-        self._plot_group = QGroupBox("Plots")
-        plot_layout = QVBoxLayout(self._plot_group)
+        plots_body = QWidget()
+        plot_layout = QVBoxLayout(plots_body)
+        plot_layout.setContentsMargins(0, 0, 0, 0)
         plot_layout.addWidget(self.plot_list)
         self._plot_buttons: dict[str, QPushButton] = {}
         for row in (
@@ -186,32 +193,14 @@ class GraphView(QWidget):
             plot_layout.addLayout(buttons)
         self._plot_buttons["Remove Plot"].setEnabled(False)
         self._plot_buttons["Remove Layer"].setEnabled(False)
+        self._plot_group = CollapsibleSection("Plots", plots_body)
 
         panel = QWidget()
         side = QVBoxLayout(panel)
         side.setContentsMargins(4, 4, 4, 4)
         side.setSpacing(6)
-        # The readout switch belongs to the figure, not to the reference
-        # lines, so it sits on top of the panel. It is a small toggle, not a
-        # banner: a full-width blue button reads as "press me", while this is
-        # a switch that is simply on.
-        self.hover_check = QToolButton()
-        self.hover_check.setAccessibleName("Data readout")
-        self.hover_check.setObjectName("readoutToggle")
-        self.hover_check.setText("Readout")
-        self.hover_check.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
-        self.hover_check.setIcon(ui_icon("crosshair"))
-        self.hover_check.setCheckable(True)
-        self.hover_check.setToolTip(
-            "Show the nearest data point under the mouse "
-            "(the values appear in the corner of the figure)"
-        )
-        self.hover_check.toggled.connect(self.set_hover)
-        readout_row = QHBoxLayout()
-        readout_row.setContentsMargins(0, 0, 0, 0)
-        readout_row.addWidget(self.hover_check)
-        readout_row.addStretch(1)
-        side.addLayout(readout_row)
+        # The readout switch lives on the canvas tool strip: the sidebar is for
+        # the figure's content, not for a view preference.
         side.addWidget(self._plot_group)
         side.addWidget(self._build_plot_group())
         side.addWidget(self._build_ref_group())
@@ -275,9 +264,10 @@ class GraphView(QWidget):
         self._empty_overlay.show()
         self._empty_overlay.raise_()
 
-    def _build_plot_group(self) -> QGroupBox:
-        self.group_plot = QGroupBox("Plot Properties")
-        form = QFormLayout(self.group_plot)
+    def _build_plot_group(self) -> CollapsibleSection:
+        body = QWidget()
+        form = QFormLayout(body)
+        form.setContentsMargins(0, 0, 0, 0)
         self.style_combo = QComboBox()
         for style in PlotStyle:
             self.style_combo.addItem(style.value, style)
@@ -292,7 +282,9 @@ class GraphView(QWidget):
         self.width_spin.setRange(0.1, 20.0)
         self.width_spin.setSingleStep(0.5)
         self.symbol_combo = QComboBox()
-        self.symbol_combo.addItems(_SYMBOLS)
+        self.symbol_combo.setIconSize(QSize(14, 14))
+        self.symbol_combo.setToolTip("Marker drawn on each data point")
+        self._fill_symbol_combo()
         self.symbol_size_spin = QDoubleSpinBox()
         self.symbol_size_spin.setRange(1.0, 40.0)
         self.legend_edit = QLineEdit()
@@ -317,6 +309,7 @@ class GraphView(QWidget):
         self.legend_edit.editingFinished.connect(self._apply_plot_props)
         self.yaxis_combo.currentIndexChanged.connect(self._apply_plot_props)
         self._color = ""
+        self.group_plot = CollapsibleSection("Plot Properties", body)
         return self.group_plot
 
     def _build_axis_group(self) -> QTabWidget:
@@ -502,9 +495,10 @@ class GraphView(QWidget):
         self.layout_cols_spin.valueChanged.connect(self._apply_axis_props)
         return self.group_axis
 
-    def _build_ref_group(self) -> QGroupBox:
-        self.group_ref = QGroupBox("Reference Lines")
-        layout = QVBoxLayout(self.group_ref)
+    def _build_ref_group(self) -> CollapsibleSection:
+        body = QWidget()
+        layout = QVBoxLayout(body)
+        layout.setContentsMargins(0, 0, 0, 0)
         self.ref_list = QListWidget()
         self.ref_list.currentRowChanged.connect(lambda _row: self._update_ref_buttons())
         layout.addWidget(self.ref_list)
@@ -521,6 +515,7 @@ class GraphView(QWidget):
         for button in (self.add_h_button, self.add_v_button, self.remove_ref_button):
             buttons.addWidget(button)
         layout.addLayout(buttons)
+        self.group_ref = CollapsibleSection("Reference Lines", body)
         return self.group_ref
 
     def _update_ref_buttons(self) -> None:
@@ -730,17 +725,6 @@ class GraphView(QWidget):
 
     def set_hover(self, enabled: bool) -> None:
         self.hover_enabled = bool(enabled)
-        if self.hover_check.isChecked() != self.hover_enabled:
-            self.hover_check.blockSignals(True)
-            self.hover_check.setChecked(self.hover_enabled)
-            self.hover_check.blockSignals(False)
-        self.hover_check.setText("Readout")
-        self.hover_check.setToolTip(
-            "Show the nearest data point under the mouse "
-            "(the values appear in the corner of the figure)"
-            if self.hover_enabled
-            else "The data readout is off. Click to switch it on."
-        )
         self.canvas.set_hover(self.hover_enabled)
         self.hover_changed.emit(self.hover_enabled)
 
@@ -748,6 +732,17 @@ class GraphView(QWidget):
         """The canvas switched its readout on or off: follow it."""
         if bool(enabled) != bool(self.hover_enabled):
             self.set_hover(bool(enabled))
+
+    def set_show_grid(self, visible: bool) -> None:
+        """Switch the figure's grid lines (the choice is saved with the project)."""
+        self.graph.show_grid = bool(visible)
+        self.canvas.set_show_grid(self.graph.show_grid)
+        self._changed()
+
+    def _on_canvas_grid_changed(self, visible: bool) -> None:
+        """The canvas switched its grid on or off: keep the graph in step."""
+        if bool(visible) != bool(getattr(self.graph, "show_grid", False)):
+            self.set_show_grid(bool(visible))
 
     def add_column_plot(self, source: str, column_name: str) -> None:
         """Plot a single column (used by drag-and-drop from the Project Explorer)."""
@@ -846,7 +841,7 @@ class GraphView(QWidget):
                     else getattr(spec, "z", "")
                 ),
                 line_width=self.width_spin.value(),
-                symbol=self.symbol_combo.currentText(),
+                symbol=self.symbol_combo.currentData(),
                 symbol_size=self.symbol_size_spin.value(),
                 legend=self.legend_edit.text().strip(),
                 y_axis=self.yaxis_combo.currentData(),
@@ -949,7 +944,22 @@ class GraphView(QWidget):
     def on_theme_changed(self) -> None:
         """Re-apply the canvas colours after the app theme switched."""
         self.canvas.set_theme(theme.current_preset())
+        # The marker icons are drawn in the palette's ink: redraw them too.
+        self._fill_symbol_combo()
         self.refresh()
+
+    def _fill_symbol_combo(self) -> None:
+        """One entry per marker, each drawn as its own shape."""
+        current = self.symbol_combo.currentData()
+        self.symbol_combo.blockSignals(True)
+        self.symbol_combo.clear()
+        for marker, label in MARKERS.items():
+            self.symbol_combo.addItem(marker_icon(marker), label, marker)
+        if current is not None:
+            self.symbol_combo.setCurrentIndex(
+                max(0, self.symbol_combo.findData(current))
+            )
+        self.symbol_combo.blockSignals(False)
 
     def _plot_item_label(self, layer, spec) -> str:
         label = f"{layer.name} · {spec.legend or spec.y} vs {spec.x}"
@@ -1033,7 +1043,9 @@ class GraphView(QWidget):
                 self.style_combo.setCurrentText(PlotStyle(spec.style).value)
                 self.linestyle_combo.setCurrentText(spec.line_style)
                 self.width_spin.setValue(spec.line_width)
-                self.symbol_combo.setCurrentText(spec.symbol)
+                self.symbol_combo.setCurrentIndex(
+                    max(0, self.symbol_combo.findData(spec.symbol))
+                )
                 self.symbol_size_spin.setValue(spec.symbol_size)
                 self.legend_edit.setText(spec.legend)
                 self.yaxis_combo.setCurrentText(spec.y_axis)
@@ -1247,6 +1259,7 @@ class GraphView(QWidget):
             getattr(self.graph, "panel_gap_y", 0.0) / 100.0,
         )
         self.canvas.set_theme(self.graph.plot_theme or theme.current_preset())
+        self.canvas.set_show_grid(getattr(self.graph, "show_grid", False))
         three_d = any(
             is_3d_style(spec.style) for each in self.graph.layers for spec in each.plots
         )

@@ -13,7 +13,13 @@ from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
+    QDialog,
+    QDialogButtonBox,
+    QDoubleSpinBox,
+    QFormLayout,
     QInputDialog,
+    QLabel,
+    QLineEdit,
     QMenu,
     QMessageBox,
     QPushButton,
@@ -45,6 +51,7 @@ from graphmatrix.core.model import (
     ColumnType,
     FormulaError,
     Worksheet,
+    generate_values,
 )
 
 
@@ -730,6 +737,7 @@ class WorksheetView(QWidget):
         menu.addAction("Set Decimal Places…", lambda: self._set_decimal(column))
         menu.addSeparator()
         menu.addAction("Set Formula…", lambda: self._set_formula(column))
+        menu.addAction("Fill Column with Values…", lambda: self._fill_column(column))
         menu.addAction("Insert Column Left", lambda: self._add_column(col))
         menu.addAction("Insert Column Right", lambda: self._add_column(col + 1))
         menu.addAction("Add Column at End", self.append_column)
@@ -833,6 +841,20 @@ class WorksheetView(QWidget):
             )
         )
 
+    def _fill_column(self, column: Column) -> None:
+        """Fill ``column`` from a range plus an expression of ``x`` (undoable)."""
+        dialog = GenerateValuesDialog(column.name, self)
+        if not dialog.exec():
+            return
+        try:
+            values = dialog.values()
+        except FormulaError as exc:
+            QMessageBox.warning(self, "Cannot fill column", str(exc))
+            return
+        self.commands.push(
+            SetColumnDataCommand(column, values, label=f"Fill {column.name}")
+        )
+
     def _insert_column(self, index: int) -> None:
         from graphmatrix.ui import preferences
 
@@ -853,3 +875,75 @@ class WorksheetView(QWidget):
             self.commands.push(
                 AddColumnCommand(self.sheet, column, index=index, source=self.source)
             )
+
+
+class GenerateValuesDialog(QDialog):
+    """Fill a column with ``start..stop`` by ``step`` run through an expression.
+
+    ``stop`` is included, ``x`` is the stepped range, so the default expression
+    ``x`` fills the column with the range itself and ``x**2`` / ``sin(x)`` fill it
+    with the transformed range.
+    """
+
+    def __init__(self, column_name: str, parent=None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle(f"Fill Column — {column_name}")
+
+        self.start = _number_edit(0.0)
+        self.stop = _number_edit(10.0)
+        self.step = _number_edit(1.0)
+        self.expression = QLineEdit("x")
+        self.expression.setPlaceholderText("x")
+        self.expression.setToolTip("Expression of x, e.g. x**2, sin(x), 2*x+1")
+        self.preview = QLabel()
+        self.preview.setWordWrap(True)
+
+        form = QFormLayout()
+        form.addRow("Start:", self.start)
+        form.addRow("Stop (included):", self.stop)
+        form.addRow("Step:", self.step)
+        form.addRow("Expression of x:", self.expression)
+        form.addRow(QLabel("The range is filled with the expression's values."))
+        form.addRow(self.preview)
+
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
+        )
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout = QVBoxLayout(self)
+        layout.addLayout(form)
+        layout.addWidget(buttons)
+
+        for widget in (self.start, self.stop, self.step):
+            widget.valueChanged.connect(self._update_preview)
+        self.expression.textChanged.connect(self._update_preview)
+        self._update_preview()
+
+    def values(self) -> np.ndarray:
+        """The generated array; raises FormulaError with the reason."""
+        return generate_values(
+            self.start.value(),
+            self.stop.value(),
+            self.step.value(),
+            self.expression.text(),
+        )
+
+    def _update_preview(self) -> None:
+        try:
+            values = self.values()
+        except FormulaError as exc:
+            self.preview.setText(f"⚠ {exc}")
+            self.preview.setStyleSheet("color: palette(placeholder-text);")
+            return
+        shown = ", ".join(f"{v:g}" for v in values[:4])
+        more = f", … {values[-1]:g}" if values.size > 4 else ""
+        self.preview.setText(f"{values.size} value(s): {shown}{more}")
+
+
+def _number_edit(value: float) -> QDoubleSpinBox:
+    box = QDoubleSpinBox()
+    box.setDecimals(6)
+    box.setRange(-1e12, 1e12)
+    box.setValue(value)
+    return box

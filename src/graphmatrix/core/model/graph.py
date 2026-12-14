@@ -391,6 +391,9 @@ class Graph:
         self.y_delta: float = 0.0
         #: Distance between two bands of a stacked-line figure, in band units.
         self.stack_offset: float = 1.2
+        #: Draw the axis grid lines. Off by default: a clean figure is what a
+        #: journal wants, and the grid is one click away in the canvas tools.
+        self.show_grid: bool = False
         self.layers: list[Layer] = [Layer()]
         self.annotations: list[Annotation] = []
         self.journal_preset: str = ""
@@ -459,6 +462,7 @@ class Graph:
             "panel_gap_y": self.panel_gap_y,
             "y_delta": self.y_delta,
             "stack_offset": self.stack_offset,
+            "show_grid": self.show_grid,
             "layers": [layer.to_dict() for layer in self.layers],
             "annotations": [a.to_dict() for a in self.annotations],
             "journal_preset": self.journal_preset,
@@ -478,6 +482,7 @@ class Graph:
         graph.panel_gap_y = float(payload.get("panel_gap_y", 12.0))
         graph.y_delta = float(payload.get("y_delta", 0.0))
         graph.stack_offset = float(payload.get("stack_offset", 1.2))
+        graph.show_grid = bool(payload.get("show_grid", False))
         layers = [Layer.from_dict(item) for item in payload.get("layers", [])]
         if layers:
             graph.layers = layers

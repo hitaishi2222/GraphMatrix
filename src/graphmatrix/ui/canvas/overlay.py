@@ -130,6 +130,7 @@ class CanvasTools(QFrame):
     zoom_out_requested = Signal()
     fit_requested = Signal()
     hover_toggled = Signal(bool)
+    grid_toggled = Signal(bool)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -160,6 +161,10 @@ class CanvasTools(QFrame):
         self._zoom_label.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self._zoom_label.setCursor(Qt.CursorShape.PointingHandCursor)
         self._zoom_label.clicked.connect(self.fit_requested.emit)
+        self._grid = self._tool_button(
+            ui_icon("grid"), "Grid lines (off by default)", self._toggle_grid
+        )
+        self._grid.setCheckable(True)
         self._hover = self._tool_button(
             ui_icon("crosshair"), "Data readout (hover a point)", self._toggle_hover
         )
@@ -170,6 +175,7 @@ class CanvasTools(QFrame):
             self._zoom_out,
             self._fit,
             self._zoom_label,
+            self._grid,
             self._hover,
         ):
             row.addWidget(button)
@@ -205,6 +211,13 @@ class CanvasTools(QFrame):
     def set_hover_checked(self, checked: bool) -> None:
         """Show the readout toggle in the state the canvas is in."""
         self._hover.setChecked(bool(checked))
+
+    def _toggle_grid(self) -> None:
+        self.grid_toggled.emit(self._grid.isChecked())
+
+    def set_grid_checked(self, checked: bool) -> None:
+        """Show the grid toggle in the state the canvas is in."""
+        self._grid.setChecked(bool(checked))
 
     def place(self, container: QWidget, *, margin: int = 8, top: bool = True) -> None:
         """Put the strip in a corner of ``container``."""

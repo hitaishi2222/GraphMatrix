@@ -158,9 +158,27 @@ def test_apply_theme_paints_background_grid_and_legend():
 
     assert fig.patch.get_facecolor() == to_rgba("#101112")
     assert ax.get_facecolor() == to_rgba("#101112")
-    grid = ax.get_xgridlines()
-    assert grid and grid[0].get_color() == "#f0f0f0"
+    # No grid lines unless they are asked for: that is the default.
+    assert not any(line.get_visible() for line in ax.get_xgridlines())
     assert ax.get_legend().get_texts()[0].get_color() == "#f0f0f0"
+    plt.close(fig)
+
+
+def test_apply_theme_paints_the_grid_when_it_is_asked_for():
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    from graphmatrix.core.io.export import _apply_theme
+
+    fig, ax = plt.subplots()
+    ax.plot([0, 1], [0, 1])
+    _apply_theme(fig, "#101112", "#f0f0f0", 0.3, show_grid=True)
+
+    grid = ax.get_xgridlines()
+    assert grid and grid[0].get_visible()
+    assert grid[0].get_color() == "#f0f0f0"
     plt.close(fig)
 
 

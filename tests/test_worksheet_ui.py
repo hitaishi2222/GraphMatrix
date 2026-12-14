@@ -269,3 +269,57 @@ def test_column_insert_left_right_and_delete(qapp):
     commands.undo()
     assert sheet.column_names == ["X1", "Y1"]
     view.deleteLater()
+
+
+def test_fill_column_generates_a_range_with_an_expression(qapp, monkeypatch):
+    """Range + expression fills a column and is one undoable step."""
+    from graphmatrix.core.model import FormulaError, generate_values
+    from graphmatrix.ui import worksheet_view
+
+    # The generator itself: default expression is x, i.e. the range, stop included.
+    np.testing.assert_allclose(generate_values(0, 4, 1), [0.0, 1.0, 2.0, 3.0, 4.0])
+    np.testing.assert_allclose(
+        generate_values(0, 4, 1, "x**2"), [0.0, 1.0, 4.0, 9.0, 16.0]
+    )
+    np.testing.assert_allclose(
+        generate_values(0, 30, 10, "sin(x)"), np.sin([0, 10, 20, 30])
+    )
+    np.testing.assert_allclose(generate_values(0, 1, 0.1), np.linspace(0, 1, 11))
+    np.testing.assert_allclose(generate_values(3, 0, -1), [3.0, 2.0, 1.0, 0.0])
+    np.testing.assert_allclose(generate_values(5, 5, 1), [5.0])
+    with pytest.raises(FormulaError, match="step must not be zero"):
+        generate_values(0, 10, 0)
+    with pytest.raises(FormulaError, match="is empty"):
+        generate_values(0, 10, -1)
+    with pytest.raises(FormulaError, match="unknown name"):
+        generate_values(0, 4, 1, "bogus")
+
+    # The dialog round-trips what it shows; the stop value is included.
+    dialog = worksheet_view.GenerateValuesDialog("Y1")
+    dialog.stop.setValue(3.0)
+    dialog.expression.setText("2*x+1")
+    assert dialog.values().tolist() == [1.0, 3.0, 5.0, 7.0]
+    dialog.expression.setText("bogus")
+    assert "unknown name" in dialog.preview.text()
+
+    # The menu action fills the column through a single undoable command.
+    sheet, commands, view = make_view()
+    column = sheet.column("Y1")
+
+    class Stub:
+        def __init__(self, *_args, **_kwargs) -> None:
+            pass
+
+        def exec(self) -> int:
+            return 1
+
+        def values(self) -> np.ndarray:
+            return np.array([0.0, 1.0, 4.0])
+
+    monkeypatch.setattr(worksheet_view, "GenerateValuesDialog", Stub)
+    view._fill_column(column)
+    assert column.float_data().tolist() == [0.0, 1.0, 4.0]
+    assert len(sheet.column("X1")) == 3  # other columns untouched
+    commands.undo()
+    assert column.float_data().tolist() == [10.0, 20.0, 30.0]
+    view.deleteLater()

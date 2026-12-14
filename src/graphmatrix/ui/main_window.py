@@ -9,7 +9,7 @@ from pathlib import Path
 
 import numpy as np
 from PySide6.QtCore import QFileSystemWatcher, QSize, Qt, QTimer, QUrl, Signal, qVersion
-from PySide6.QtGui import QDesktopServices, QFont, QKeySequence
+from PySide6.QtGui import QDesktopServices, QFont, QIcon, QKeySequence
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -34,6 +34,7 @@ from PySide6.QtWidgets import (
     QScrollArea,
     QSizePolicy,
     QSpinBox,
+    QTabBar,
     QTabWidget,
     QToolBar,
     QToolButton,
@@ -158,6 +159,21 @@ _DATA_FILTER = (
 
 _EXPORT_SUFFIXES = {".pdf", ".svg", ".eps", ".png", ".tif", ".tiff", ".jpg", ".jpeg"}
 
+#: The tab close button: a bare cross with room to breathe, no badge behind
+#: it. Lives here because Qt re-creates the button whenever tabs become
+#: closable again, so the style has to be re-applied from code, not from QSS
+#: alone (a ``QTabBar::close-button`` rule can not set an icon).
+TAB_CLOSE_QSS = """
+QAbstractButton {
+    background: transparent;
+    border: none;
+    padding: 4px;
+    margin-left: 4px;
+    border-radius: 4px;
+}
+QAbstractButton:hover { background: palette(mid); }
+"""
+
 #: Editable graph layout rows in the Properties inspector: displayed key ->
 #: (Graph attribute, value caster).
 _GRAPH_PROPERTY_CASTS = {
@@ -169,6 +185,16 @@ _GRAPH_PROPERTY_CASTS = {
     "Band pitch": ("stack_offset", float),
 }
 
+
+#: Icon for every graph layout template, shown on the toolbar buttons.
+_GRAPH_TYPE_ICONS = {
+    "simple": "graph-simple",
+    "stack": "graph-stack",
+    "stack-line": "graph-stack-line",
+    "double-y": "graph-double-y",
+    "x-twin": "graph-x-twin",
+    "grid": "graph-grid",
+}
 
 #: Icon (see :mod:`graphmatrix.ui.icons`) for every action that can appear on
 #: the toolbar or in a dialog button bar.
@@ -202,6 +228,7 @@ _ACTION_SHORT_TEXT = {
     "file.open": "Open",
     "file.save": "Save",
     "file.import": "Import",
+    "export.graph": "Export",
     "edit.undo": "Undo",
     "edit.redo": "Redo",
     "data.add_workbook": "Workbook",
@@ -229,7 +256,7 @@ def _normalized_export_path(path: str, default: str = "pdf") -> str:
 
 
 class ExportGraphDialog(QDialog):
-    def __init__(self, parent=None) -> None:
+    def __init__(self, parent=None, graph: Graph | None = None) -> None:
         super().__init__(parent)
         self.setWindowTitle("Export Graph")
         from graphmatrix.ui import preferences
@@ -278,6 +305,15 @@ class ExportGraphDialog(QDialog):
         form.addRow(self.transparent)
         form.addRow(self.white_background)
         form.addRow(self.match_screen)
+        # Off by default: a figure without grid lines is what a journal wants,
+        # and the canvas toggle is the way to see them while working.
+        self.grid = QCheckBox("Grid lines")
+        self.grid.setToolTip(
+            "Draw the axis grid lines in the exported figure. Off by default, "
+            "and it starts from the state of the figure on screen."
+        )
+        self.grid.setChecked(bool(getattr(graph, "show_grid", False)))
+        form.addRow(self.grid)
 
         # One-click aspect-ratio presets.
         ratio_row = QHBoxLayout()
@@ -447,6 +483,8 @@ class MainWindow(QMainWindow):
         self._file_watcher = QFileSystemWatcher(self)
         self._file_watcher.fileChanged.connect(self._on_project_file_changed)
         self._reloading_from_disk = False
+        #: (mtime, size) of the file as this window last wrote it.
+        self._own_write: tuple[int, int] | None = None
 
         # Linked brushing: one shared row selection across sheet + graph tabs.
         self.brush = BrushSelection(self)
@@ -560,27 +598,10 @@ class MainWindow(QMainWindow):
         self._graph_tabs.addTab(self._scrollable(self._plot_host), "Plot")
         self._graph_tabs.addTab(self._scrollable(self.axes_container), "Axes")
 
-        # The graph type is a property of the figure, so it lives with the
-        # figure editor rather than in the (already crowded) toolbar.
-        self.graph_type_combo = QComboBox()
-        self.graph_type_combo.setToolTip(
-            "Layout template for the active graph "
-            "(simple, stack, double-Y, x-twin, grid)"
-        )
-        for gtype in GRAPH_TYPES:
-            self.graph_type_combo.addItem(GRAPH_TYPE_LABELS[gtype.value], gtype.value)
-        self.graph_type_combo.setEnabled(False)
-        self.graph_type_combo.currentIndexChanged.connect(self._on_toolbar_graph_type)
-        type_row = QHBoxLayout()
-        type_row.setContentsMargins(4, 4, 4, 0)
-        type_row.addWidget(QLabel("Graph type:"))
-        type_row.addWidget(self.graph_type_combo, 1)
-
         editor = QWidget()
         editor_layout = QVBoxLayout(editor)
         editor_layout.setContentsMargins(0, 0, 0, 0)
         editor_layout.setSpacing(2)
-        editor_layout.addLayout(type_row)
         editor_layout.addWidget(self._graph_tabs, 1)
 
         # The right-hand column edits the open graph: its series and its axes.
@@ -662,6 +683,35 @@ class MainWindow(QMainWindow):
         self._welcome.open_button.clicked.connect(self._action_open)
         self._welcome.palette_button.clicked.connect(self._action_command_palette)
 
+    def _polish_tab_close_buttons(self) -> None:
+        """Give every tab a plain cross close button with room around it.
+
+        The style paints its own badge behind a tab's close button (a red tile
+        on some platforms) and a ``QTabBar::close-button`` QSS rule can not
+        replace that pixmap, so the button is a plain tool button of our own.
+        """
+        bar = self.tabs.tabBar()
+        for index in range(self.tabs.count()):
+            view = self.tabs.widget(index)
+            if view is self._welcome:
+                continue
+            button = QToolButton(bar)
+            button.setIcon(ui_icon("x", 12))
+            button.setIconSize(QSize(12, 12))
+            button.setAutoRaise(True)
+            button.setCursor(Qt.CursorShape.PointingHandCursor)
+            button.setToolTip("Close this tab")
+            button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            button.setStyleSheet(TAB_CLOSE_QSS)
+            button.clicked.connect(lambda _=False, w=view: self._close_tab_widget(w))
+            bar.setTabButton(index, QTabBar.ButtonPosition.RightSide, button)
+
+    def _close_tab_widget(self, view: QWidget) -> None:
+        """Close the tab that holds ``view`` (the tabs are movable: look it up)."""
+        index = self.tabs.indexOf(view)
+        if index >= 0:
+            self._on_tab_closed(index)
+
     def _show_welcome(self) -> None:
         """Show the welcome page (only while nothing else is open)."""
         if self.tabs.count():
@@ -676,6 +726,8 @@ class MainWindow(QMainWindow):
                 self.tabs.removeTab(index)
                 break
         self.tabs.setTabsClosable(True)
+        # Turning closable back on rebuilds the close buttons: re-style them.
+        self._polish_tab_close_buttons()
 
     def _build_toolbar(self) -> None:
         toolbar = QToolBar("Main", self)
@@ -688,7 +740,7 @@ class MainWindow(QMainWindow):
         toolbar.setIconSize(QSize(18, 18))
         self.addToolBar(toolbar)
         groups = (
-            ("file.new", "file.open", "file.save", "file.import"),
+            ("file.new", "file.open", "file.save", "file.import", "export.graph"),
             ("edit.undo", "edit.redo"),
             (
                 "data.add_workbook",
@@ -703,6 +755,24 @@ class MainWindow(QMainWindow):
             for action_id in group:
                 self._decorate_action(action_id)
                 toolbar.addAction(self.registry.action(action_id))
+
+        toolbar.addSeparator()
+        # The graph type is a property of the figure, so it belongs on the
+        # figure's toolbar: one compact button showing the active template,
+        # with the six templates in its menu. Six separate buttons did not fit
+        # on a 1366-wide screen.
+        self.graph_type_button = QToolButton()
+        self.graph_type_button.setToolTip("Graph type: simple")
+        self.graph_type_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
+        self.graph_type_button.setPopupMode(
+            QToolButton.ToolButtonPopupMode.InstantPopup
+        )
+        self.graph_type_button.setMenu(self._graph_type_menu)
+        for value, action in getattr(self, "_graph_type_actions", {}).items():
+            name = _GRAPH_TYPE_ICONS.get(value)
+            if name:
+                action.setIcon(ui_icon(name))
+        toolbar.addWidget(self.graph_type_button)
 
         toolbar.addSeparator()
         self._decorate_action("analyze.fit")
@@ -788,6 +858,12 @@ class MainWindow(QMainWindow):
             return
         if self._path is None or str(self._path) != path:
             return
+        here = Path(path)
+        if self._own_write is not None and self._file_stamp(here) == self._own_write:
+            # This is our own save (an atomic replace), not an outside edit:
+            # reloading would close the tabs the user is working in.
+            self._watch_path(here)
+            return
         if self._dirty:
             # Don't clobber unsaved work; warn once.
             self.statusBar().showMessage(
@@ -811,6 +887,21 @@ class MainWindow(QMainWindow):
                     self._file_watcher.addPath(str(self._path))
                 except Exception:
                     log.debug("ignored exception", exc_info=True)
+
+    @staticmethod
+    def _file_stamp(path: Path) -> tuple[int, int] | None:
+        """Mtime and size of a file, or ``None`` when it can not be read."""
+        try:
+            stat = path.stat()
+        except OSError:
+            return None
+        return (stat.st_mtime_ns, stat.st_size)
+
+    def _watch_path(self, path: Path) -> None:
+        try:
+            self._file_watcher.addPath(str(path))
+        except Exception:
+            log.debug("ignored exception", exc_info=True)
 
     def _refresh(self) -> None:
         self.project_panel.set_project(self.project)
@@ -1027,6 +1118,9 @@ class MainWindow(QMainWindow):
         except Exception as exc:  # noqa: BLE001
             QMessageBox.critical(self, "Save failed", f"Could not save project:\n{exc}")
             return False
+        # Remember what we just wrote: the save replaces the file, and the
+        # watcher reports that as an outside change a moment later.
+        self._own_write = self._file_stamp(self._path)
         self._set_dirty(False)
         self._autosave_path(self._path).unlink(missing_ok=True)
         self._schedule_autosave()
@@ -1309,7 +1403,7 @@ class MainWindow(QMainWindow):
         return None
 
     def _sync_graph_type_actions(self, graph: Graph | None) -> None:
-        """Mirror the active graph's type in the menu checks and toolbar combo."""
+        """Mirror the active graph's type in the menu checks and toolbar button."""
         current = getattr(graph, "graph_type", "") if graph is not None else ""
         if hasattr(self, "_graph_type_actions"):
             self._graph_type_group.setExclusive(False)
@@ -1318,13 +1412,15 @@ class MainWindow(QMainWindow):
                 action.setChecked(value == current)
                 action.blockSignals(False)
             self._graph_type_group.setExclusive(True)
-        combo = getattr(self, "graph_type_combo", None)
-        if combo is not None:
-            combo.blockSignals(True)
-            index = combo.findData(current)
-            combo.setCurrentIndex(index if index >= 0 else 0)
-            combo.setEnabled(graph is not None)
-            combo.blockSignals(False)
+        button = getattr(self, "graph_type_button", None)
+        if button is not None:
+            name = _GRAPH_TYPE_ICONS.get(current)
+            button.setIcon(ui_icon(name) if name else QIcon())
+            button.setToolTip(
+                f"Graph type: {graph_type_label(current)}"
+                if current
+                else "Graph type: no graph open"
+            )
 
     def _action_set_graph_type(self, graph_type: str) -> None:
         """Apply a layout template to the active (or selected) graph."""
@@ -1352,13 +1448,6 @@ class MainWindow(QMainWindow):
             )
         else:
             self.statusBar().showMessage(f"Graph type: {label}", 3000)
-
-    def _on_toolbar_graph_type(self, index: int) -> None:
-        if not hasattr(self, "graph_type_combo"):
-            return
-        value = self.graph_type_combo.itemData(index)
-        if value:
-            self._action_set_graph_type(value)
 
     def _apply_property(self, obj, key: str, text: str) -> None:
         """Apply a value edited in the Properties inspector."""
@@ -1993,7 +2082,7 @@ class MainWindow(QMainWindow):
             return
         # The options come first: the format chosen here decides the file
         # name and the filter of the save dialog.
-        options = ExportGraphDialog(self)
+        options = ExportGraphDialog(self, graph)
         if not options.exec():
             return
         fmt = options.format.currentData() or "pdf"
@@ -2021,6 +2110,7 @@ class MainWindow(QMainWindow):
                 scale=scale,
                 white_background=options.white_background.isChecked(),
                 view_limits=self._view_limits_for(graph),
+                show_grid=options.grid.isChecked(),
             )
         except Exception as exc:  # noqa: BLE001
             traceback.print_exc()
@@ -2087,6 +2177,7 @@ class MainWindow(QMainWindow):
                         scale=scale,
                         white_background=options.white_background.isChecked(),
                         view_limits=self._view_limits_for(graph),
+                        show_grid=options.grid.isChecked(),
                     )
                     exported += 1
                 except Exception as exc:  # noqa: BLE001
@@ -2469,8 +2560,13 @@ class MainWindow(QMainWindow):
         sheet = self._current_sheet()
         active_graph = isinstance(self.tabs.currentWidget(), GraphView)
         selected = self.project_panel.current_object()
+        # Fresh sheets ship blank default X/Y columns, so column count is not
+        # data: an analysis menu must stay grey until a cell holds a value.
         has_data = any(
-            s.num_columns for book in self.project.workbooks for s in book.sheets
+            column.has_values
+            for book in self.project.workbooks
+            for s in book.sheets
+            for column in s.columns
         )
 
         for action_id in (
@@ -2673,6 +2769,7 @@ class MainWindow(QMainWindow):
         view.message.connect(lambda text: self.statusBar().showMessage(text, 6000))
         self._views[id(sheet)] = view
         self.tabs.addTab(view, sheet.name)
+        self._polish_tab_close_buttons()
         # If the brush already points at this sheet, tint it on arrival.
         view.set_row_highlight(self.brush.get(view.source))
         self.tabs.setCurrentWidget(view)
@@ -2691,6 +2788,7 @@ class MainWindow(QMainWindow):
         view.import_requested.connect(self._action_import)
         self._views[id(graph)] = view
         self.tabs.addTab(view, graph.name)
+        self._polish_tab_close_buttons()
         self.tabs.setCurrentWidget(view)
         self._active_graph_view = view
         self._sync_journal_actions(graph)

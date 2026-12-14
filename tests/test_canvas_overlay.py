@@ -210,3 +210,157 @@ def test_the_checked_tool_chip_follows_the_preset_accent(qapp):
     # classic-dark's indigo accent is what the old hardcoded value was.
     assert classic == "rgba(76,141,255,70)"
     assert neutral == "rgba(250,250,250,70)"
+
+
+def test_the_grid_toggle_lives_in_the_canvas_tools(canvas):
+    """The grid is one of the quick tools, off until the user asks for it."""
+    ax = canvas._ax_left
+    tool = canvas._tools._grid
+    assert tool.parent() is canvas._tools
+    assert not tool.isChecked()
+    assert ax.xaxis._major_tick_kw.get("gridOn") is False
+
+    tool.click()
+    assert tool.isChecked()
+    assert ax.xaxis._major_tick_kw.get("gridOn") is True
+
+    tool.click()
+    assert not tool.isChecked()
+    assert ax.xaxis._major_tick_kw.get("gridOn") is False
+
+
+def test_a_fresh_figure_keeps_the_grid_choice(canvas):
+    canvas.set_show_grid(True)
+    canvas.clear()
+    assert canvas._ax_left.xaxis._major_tick_kw.get("gridOn") is True
+    canvas.set_show_grid(False)
+    assert canvas._ax_left.xaxis._major_tick_kw.get("gridOn") is False
+
+
+def test_the_grid_toggle_is_saved_with_the_graph(qapp):
+    """Clicking the tool is a project edit, not just a view preference."""
+    import numpy as np
+
+    from graphmatrix.core.commands import CommandStack
+    from graphmatrix.core.model import (
+        ColumnType,
+        Graph,
+        PlotSpec,
+        Project,
+        Workbook,
+        Worksheet,
+    )
+    from graphmatrix.ui.graph_view import GraphView
+
+    project = Project("T")
+    book = project.add_workbook(Workbook("Book1"))
+    sheet = book.add_sheet(Worksheet("Sheet1"))
+    sheet.add_column("X1", ColumnType.X, np.linspace(0, 1, 10))
+    sheet.add_column("Y1", ColumnType.Y, np.linspace(0, 1, 10))
+    graph = project.add_graph(Graph("G"))
+    graph.first_layer.add_plot(PlotSpec("Book1/Sheet1", "X1", "Y1"))
+    view = GraphView(graph, project, CommandStack())
+    try:
+        view.refresh()
+        assert view.graph.show_grid is False
+        view.canvas._tools._grid.click()
+        assert view.graph.show_grid is True
+        assert view.graph.to_dict()["show_grid"] is True
+        # The view and the button never disagree after a re-render.
+        view.refresh()
+        assert view.canvas._tools._grid.isChecked()
+    finally:
+        view.deleteLater()
+
+
+def test_an_old_project_without_the_key_keeps_the_grid_off():
+    from graphmatrix.core.model import Graph
+
+    assert Graph.from_dict({"name": "G"}).show_grid is False
+
+
+def test_the_symbol_size_is_drawn_as_set_even_when_selected(qapp):
+    """The selection halo used to draw the chosen series at 1.9x its size, so
+    the figure and the sidebar disagreed (and every edit dropped the halo)."""
+    import numpy as np
+
+    from graphmatrix.core.commands import CommandStack
+    from graphmatrix.core.model import (
+        ColumnType,
+        Graph,
+        PlotSpec,
+        Project,
+        Workbook,
+        Worksheet,
+    )
+    from graphmatrix.ui.graph_view import GraphView
+
+    project = Project("T")
+    book = project.add_workbook(Workbook("Book1"))
+    sheet = book.add_sheet(Worksheet("Sheet1"))
+    sheet.add_column("X1", ColumnType.X, np.linspace(0, 1, 10))
+    sheet.add_column("Y1", ColumnType.Y, np.linspace(0, 1, 10))
+    graph = project.add_graph(Graph("G"))
+    spec = PlotSpec("Book1/Sheet1", "X1", "Y1", style="line+symbol")
+    graph.first_layer.add_plot(spec)
+    view = GraphView(graph, project, CommandStack())
+    try:
+        view.refresh()  # selects the only plot, so it carries the halo
+        view.symbol_size_spin.setValue(25.0)
+        assert spec.symbol_size == 25.0
+        drawn = view.canvas._ax_left.get_lines()[0].get_markersize()
+        # The canvas draws markers at 0.6x the style value, selected or not.
+        assert drawn == pytest.approx(25.0 * 0.6)
+
+        view.refresh()
+        drawn = view.canvas._ax_left.get_lines()[0].get_markersize()
+        assert drawn == pytest.approx(25.0 * 0.6)
+    finally:
+        view.deleteLater()
+
+
+def test_the_symbol_menu_shows_each_shape_with_its_name(qapp):
+    import numpy as np
+
+    from graphmatrix.core.commands import CommandStack
+    from graphmatrix.core.model import (
+        ColumnType,
+        Graph,
+        PlotSpec,
+        Project,
+        Workbook,
+        Worksheet,
+    )
+    from graphmatrix.ui.graph_view import GraphView
+    from graphmatrix.ui.icons import MARKERS
+
+    project = Project("T")
+    book = project.add_workbook(Workbook("Book1"))
+    sheet = book.add_sheet(Worksheet("Sheet1"))
+    sheet.add_column("X1", ColumnType.X, np.linspace(0, 1, 5))
+    sheet.add_column("Y1", ColumnType.Y, np.linspace(0, 1, 5))
+    graph = project.add_graph(Graph("G"))
+    spec = PlotSpec("Book1/Sheet1", "X1", "Y1", symbol="^")
+    graph.first_layer.add_plot(spec)
+    view = GraphView(graph, project, CommandStack())
+    try:
+        view.refresh()
+        combo = view.symbol_combo
+        assert [combo.itemData(i) for i in range(combo.count())] == list(MARKERS)
+        assert [combo.itemText(i) for i in range(combo.count())] == list(
+            MARKERS.values()
+        )
+        # Every shape is drawn; the "None" slot stays empty.
+        for row, marker in enumerate(MARKERS):
+            image = combo.itemIcon(row).pixmap(14, 14).toImage()
+            inked = any(
+                image.pixelColor(x, y).alpha() > 0 for x in range(14) for y in range(14)
+            )
+            assert inked is (marker != "")
+        # The combo shows the shape the plot already uses, and edits write the
+        # code into the model (not the label).
+        assert combo.currentData() == "^"
+        combo.setCurrentIndex(combo.findData("d"))
+        assert spec.symbol == "d"
+    finally:
+        view.deleteLater()

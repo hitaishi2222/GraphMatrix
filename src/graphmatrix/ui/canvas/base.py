@@ -126,6 +126,9 @@ class PlotCanvas(ABC):
     @abstractmethod
     def set_grid(self, rows: int = 1, cols: int = 1) -> None: ...
 
+    def set_show_grid(self, visible: bool = True) -> None:
+        """Draw the axis grid lines (a 3D scene has no 2D grid: no-op there)."""
+
     def set_panel_gaps(self, h_gap: float = 0.0, v_gap: float = 0.0) -> None:
         """Set the space between panels, as a fraction of a panel's size.
 

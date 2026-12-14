@@ -48,6 +48,7 @@ class PyQtGraphCanvas(PlotCanvas):
         self._tools.zoom_out_requested.connect(self.zoom_out)
         self._tools.fit_requested.connect(self.fit)
         self._tools.hover_toggled.connect(self.set_hover)
+        self._tools.grid_toggled.connect(self.set_show_grid)
         self.zoom_changed = self._update_zoom_label
         self._plot_item = self._widget.getPlotItem()
         self._main_view = self._plot_item.getViewBox()
@@ -62,6 +63,8 @@ class PyQtGraphCanvas(PlotCanvas):
         self._downsampling = True
         self._title = ""
         self._fg = "#202124"
+        self._show_grid = False
+        self._grid_alpha = 0.16
 
         # Hover readout: created lazily so the cost is zero when it is off.
         self._hover_enabled = False
@@ -554,9 +557,23 @@ class PyQtGraphCanvas(PlotCanvas):
         except Exception:
             log.debug("ignored exception", exc_info=True)
 
+    def set_show_grid(self, visible: bool = True) -> None:
+        """Draw the axis grid lines, or drop them for a clean figure."""
+        visible = bool(visible)
+        changed = visible != self._show_grid
+        self._show_grid = visible
+        self._tools.set_grid_checked(visible)
+        self._widget.showGrid(x=visible, y=visible, alpha=self._grid_alpha)
+        if changed:
+            # Tell the owner, so the project keeps the choice.
+            callback = getattr(self, "grid_state_changed", None)
+            if callable(callback):
+                callback(visible)
+
     def set_theme(self, preset: str) -> None:
         bg, fg, grid_alpha = theme.canvas_colors(preset)
         self._fg = fg
+        self._grid_alpha = grid_alpha
         self._overlay.set_colors(bg, fg)
         self._tools.refresh_theme()
         try:
@@ -564,7 +581,7 @@ class PyQtGraphCanvas(PlotCanvas):
         except Exception:
             log.debug("ignored exception", exc_info=True)
         self._widget.setBackground(bg)
-        self._widget.showGrid(x=True, y=True, alpha=grid_alpha)
+        self._widget.showGrid(x=self._show_grid, y=self._show_grid, alpha=grid_alpha)
         pen = pg.mkPen(fg, width=1)
         text_pen = pg.mkPen(fg)
         for name in ("left", "bottom", "right", "top"):

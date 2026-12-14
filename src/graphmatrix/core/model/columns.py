@@ -115,6 +115,21 @@ class Column:
     def mask(self) -> NDArray[np.bool_] | None:
         return self._mask
 
+    @property
+    def has_values(self) -> bool:
+        """True when at least one cell holds a real (non-blank) value.
+
+        A worksheet's default columns are blank rows, so "has columns" is not
+        "has data": menus gate on this instead of counting columns.
+        """
+        if self._data.size == 0:
+            return False
+        if self._data.dtype.kind in "fiub":
+            return bool(np.isfinite(np.asarray(self._data, dtype=float)).any())
+        if self._data.dtype.kind == "M":
+            return bool((~np.isnat(self._data)).any())
+        return any(str(value).strip() for value in self._data)
+
     def float_data(self) -> NDArray[np.float64]:
         """Data as float64 (masked values as NaN), for analysis/plotting."""
         arr = np.asarray(self._data, dtype=float)

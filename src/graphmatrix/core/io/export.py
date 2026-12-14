@@ -68,6 +68,7 @@ def export_graph(
     scale: float = 1.0,
     white_background: bool = False,
     view_limits: dict[int, tuple[float, float, float, float]] | None = None,
+    show_grid: bool | None = None,
 ) -> Path:
     """Render a graph to a file.
 
@@ -86,6 +87,10 @@ def export_graph(
     ``(x_min, x_max, y_min, y_max)`` of the view on screen. Passing them
     keeps the "what you see is what you get" rule for a figure that was
     zoomed or panned.
+
+    ``show_grid`` draws the axis grid lines. ``None`` follows the graph's own
+    ``show_grid`` (off by default), so an export normally looks like the
+    preview; the export dialog passes an explicit choice.
     """
     import matplotlib
 
@@ -151,7 +156,13 @@ def export_graph(
             scale,
             view_limits=view_limits,
         )
-        _apply_theme(fig, bg, fg, grid_alpha)
+        _apply_theme(
+            fig,
+            bg,
+            fg,
+            grid_alpha,
+            getattr(graph, "show_grid", False) if show_grid is None else show_grid,
+        )
         fmt = path.suffix.lower().lstrip(".") if path.suffix else "pdf"
         if fmt == "tiff":
             fmt = "tif"
@@ -237,7 +248,9 @@ def _scaled_rcparams(scale: float) -> dict[str, Any]:
     }
 
 
-def _apply_theme(fig, bg: str, fg: str, grid_alpha: float) -> None:
+def _apply_theme(
+    fig, bg: str, fg: str, grid_alpha: float, show_grid: bool = False
+) -> None:
     """Apply the canvas theme to a rendered figure.
 
     The live canvas draws the same background, foreground, grid and legend
@@ -254,7 +267,10 @@ def _apply_theme(fig, bg: str, fg: str, grid_alpha: float) -> None:
             ax.title.set_color(fg)
         for spine in ax.spines.values():
             spine.set_color(fg)
-        ax.grid(True, alpha=grid_alpha, color=fg)
+        if show_grid:
+            ax.grid(True, alpha=grid_alpha, color=fg)
+        else:
+            ax.grid(False)
         leg = ax.get_legend()
         if leg is not None:
             for text in leg.get_texts():

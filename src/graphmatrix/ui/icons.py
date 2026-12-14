@@ -15,11 +15,26 @@ every icon is crisp at any DPI.
 
 from __future__ import annotations
 
-from PySide6.QtCore import QByteArray, Qt
-from PySide6.QtGui import QIcon, QPixmap
+import math
+
+from PySide6.QtCore import QByteArray, QPointF, QRectF, Qt
+from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap, QPolygonF
 from PySide6.QtSvg import QSvgRenderer
 
 from graphmatrix.ui import theme
+
+#: The marker codes the Symbol menu offers, with the name of each shape.
+MARKERS = {
+    "o": "Circle",
+    "s": "Square",
+    "^": "Triangle up",
+    "v": "Triangle down",
+    "d": "Diamond",
+    "+": "Plus",
+    "x": "Cross",
+    "*": "Star",
+    "": "None",
+}
 
 #: Project-tree icons: the SVG body of each Lucide glyph.
 _LUCIDE = {
@@ -55,6 +70,14 @@ _UI_ICONS = {
     "zoom-out": '<circle cx="11" cy="11" r="8"/><line x1="21" x2="16.65" y1="21" y2="16.65"/><line x1="8" x2="14" y1="11" y2="11"/>',
     "scan": '<path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/><rect width="7" height="7" x="3" y="3" rx="1"/>',
     "crosshair": '<circle cx="12" cy="12" r="10"/><line x1="22" x2="18" y1="12" y2="12"/><line x1="6" x2="2" y1="12" y2="12"/><line x1="12" x2="12" y1="6" y2="2"/><line x1="12" x2="12" y1="18" y2="22"/>',
+    "grid": '<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M3 9h18"/><path d="M3 15h18"/><path d="M9 3v18"/><path d="M15 3v18"/>',
+    "graph-simple": '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="m6 16 3-4 3 2 5-6"/>',
+    "graph-stack": '<rect x="3" y="3" width="18" height="8" rx="2"/><rect x="3" y="13" width="18" height="8" rx="2"/>',
+    "graph-stack-line": '<path d="M3 6c3-3 6 3 9 0s6-3 9 0"/><path d="M3 12c3-3 6 3 9 0s6-3 9 0"/><path d="M3 18c3-3 6 3 9 0s6-3 9 0"/>',
+    "graph-double-y": '<rect x="5" y="3" width="14" height="18" rx="2"/><path d="M2 8v8"/><path d="M22 8v8"/>',
+    "graph-x-twin": '<rect x="2" y="5" width="9" height="14" rx="2"/><rect x="13" y="5" width="9" height="14" rx="2"/>',
+    "graph-grid": '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M12 3v18"/><path d="M3 12h18"/>',
+    "x": '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
     "palette": '<path d="M11 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h6"/><path d="M16 3h3a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-3"/><path d="M11 3a2 2 0 0 0-2 2v4h6V5a2 2 0 0 0-2-2"/>',
     "history": '<path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/>',
 }
@@ -112,3 +135,73 @@ def lucide_icon(name: str, kind: str | None = None, size: int = 16) -> QIcon:
     template = _LUCIDE[name]
     color = _icon_color(kind) if kind else chrome_color()
     return _render(template, color, size)
+
+
+def marker_icon(marker: str, size: int = 14, color: str | None = None) -> QIcon:
+    """Draw a plot marker as an icon, for the Symbol menu.
+
+    The menu used to list bare codes (``o``, ``s``, ``^``); a shape next to its
+    name is what the user recognises. It follows the palette like every other
+    chrome icon.
+    """
+    pixmap = QPixmap(size, size)
+    pixmap.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    painter.setPen(QPen(QColor(color or chrome_color()), max(1.4, size * 0.11)))
+    painter.setBrush(Qt.BrushStyle.NoBrush)
+    centre = size / 2.0
+    radius = size * 0.30
+    box = QRectF(centre - radius, centre - radius, 2 * radius, 2 * radius)
+    top = QPointF(centre, centre - radius)
+    bottom = QPointF(centre, centre + radius)
+    left = QPointF(centre - radius, centre)
+    right = QPointF(centre + radius, centre)
+    if marker == "o":
+        painter.drawEllipse(box)
+    elif marker == "s":
+        painter.drawRect(box)
+    elif marker == "^":
+        painter.drawPolygon(
+            QPolygonF(
+                [
+                    top,
+                    QPointF(centre + radius, centre + radius),
+                    QPointF(centre - radius, centre + radius),
+                ]
+            )
+        )
+    elif marker == "v":
+        painter.drawPolygon(
+            QPolygonF(
+                [
+                    QPointF(centre - radius, centre - radius),
+                    QPointF(centre + radius, centre - radius),
+                    bottom,
+                ]
+            )
+        )
+    elif marker == "d":
+        painter.drawPolygon(QPolygonF([top, right, bottom, left]))
+    elif marker == "+":
+        painter.drawLine(left, right)
+        painter.drawLine(top, bottom)
+    elif marker == "x":
+        painter.drawLine(
+            QPointF(centre - radius, centre - radius),
+            QPointF(centre + radius, centre + radius),
+        )
+        painter.drawLine(
+            QPointF(centre - radius, centre + radius),
+            QPointF(centre + radius, centre - radius),
+        )
+    elif marker == "*":
+        for degrees in (0, 60, 120):
+            angle = math.radians(degrees)
+            dx, dy = radius * math.cos(angle), radius * math.sin(angle)
+            painter.drawLine(
+                QPointF(centre - dx, centre - dy), QPointF(centre + dx, centre + dy)
+            )
+    # "": an empty slot, the label says "None" for it.
+    painter.end()
+    return QIcon(pixmap)

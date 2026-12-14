@@ -105,3 +105,20 @@ def test_resolve_plot_returns_arrays():
     assert resolved is not None
     np.testing.assert_allclose(resolved.y, [0.0, 1.0, 4.0])
     assert resolved.y_label == "Y1 (V)"
+
+
+def test_has_values_tells_blank_defaults_from_real_data():
+    """Menus gate on real values: a fresh sheet's blank X/Y columns are not data."""
+    sheet = Worksheet("Sheet1").populate_default_columns(rows=3)
+    assert [c.name for c in sheet.columns] == ["X", "Y"]
+    assert not any(c.has_values for c in sheet.columns)
+    sheet.column("Y").set(0, 1.5)  # type: ignore[union-attr]
+    assert sheet.column("Y").has_values  # type: ignore[union-attr]
+    assert Column("T", ColumnType.TEXT, ["", "  "]).has_values is False
+    assert Column("T", ColumnType.TEXT, ["", "a"]).has_values is True
+    dates = np.array(["2020-01-01", "NaT"], dtype="datetime64[D]")
+    assert Column("D", ColumnType.DATE, dates).has_values is True
+    assert (
+        Column("D", ColumnType.DATE, np.array(["NaT"], "datetime64[D]")).has_values
+        is False
+    )

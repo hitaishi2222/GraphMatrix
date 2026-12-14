@@ -175,14 +175,19 @@ def test_main_window_graph_type_menu_toolbar_and_properties(qapp):
         assert graph.graph_type == "stack"
         assert graph.num_layers == 2
         assert (graph.layout_rows, graph.layout_cols) == (2, 1)
-        assert window.graph_type_combo.currentData() == "stack"
-        assert window.graph_type_combo.isEnabled()
+        # The template lives on the toolbar: one button, the menu shows all
+        # templates with their icons.
+        assert window.graph_type_button.toolTip().startswith("Graph type: Stack")
+        assert not window.graph_type_button.icon().isNull()
+        templates = window._graph_type_menu.actions()
+        assert len(templates) == 6
+        assert all(not action.icon().isNull() for action in templates)
         assert window._graph_type_actions["stack"].isChecked()
 
         # Menu action switches the active graph and is undoable.
         window._graph_type_actions["grid"].trigger()
         assert graph.graph_type == "grid"
-        assert window.graph_type_combo.currentData() == "grid"
+        assert window.graph_type_button.toolTip().startswith("Graph type: Grid")
         window.commands.undo()
         assert graph.graph_type == "stack"
         assert window._graph_type_actions["stack"].isChecked()

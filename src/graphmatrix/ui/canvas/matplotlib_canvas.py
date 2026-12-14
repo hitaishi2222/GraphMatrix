@@ -143,6 +143,7 @@ class MatplotlibCanvas(PlotCanvas):
         self._tools.zoom_out_requested.connect(self.zoom_out)
         self._tools.fit_requested.connect(self.fit)
         self._tools.hover_toggled.connect(self.set_hover)
+        self._tools.grid_toggled.connect(self.set_show_grid)
         self.zoom_changed = self._update_zoom_label
         self._tools_watcher = _WorkspaceWatcher(self._container, self._tools)
         # The panel marker and the hover readout float above
@@ -167,6 +168,8 @@ class MatplotlibCanvas(PlotCanvas):
         self._brush_artists: list = []
         self._hover_enabled = False
         self._hover_cid = None
+        self._show_grid = False
+        self._grid_alpha = 0.16
         self._theme_fg = ""
         self._theme_accent = "#4c8dff"
         self._active_panel = 0
@@ -430,8 +433,10 @@ class MatplotlibCanvas(PlotCanvas):
     def set_selected_series(self, index: int | None) -> None:
         """Highlight the series that is selected in the sidebar.
 
-        The chosen curve gets bigger symbols and a halo, so it is obvious
-        which line the properties are about.
+        The chosen curve gets a halo, so it is obvious which line the
+        properties are about. Its marker size and line width stay exactly as
+        the style says: a highlight that grew them drew a figure that
+        disagreed with the numbers in the sidebar.
         """
         self._selected_series = index
         accent = self._theme_accent or "#4c8dff"
@@ -441,14 +446,10 @@ class MatplotlibCanvas(PlotCanvas):
                 continue
             chosen = position == index
             try:
-                artist.set_markersize(
-                    float(info.get("marker_size", 6.0)) * (1.9 if chosen else 1.0)
-                )
+                artist.set_markersize(float(info.get("marker_size", 6.0)))
                 artist.set_markeredgecolor(accent if chosen else "none")
-                artist.set_markeredgewidth(1.4)
-                artist.set_linewidth(
-                    float(info.get("width", 1.5)) * (1.7 if chosen else 1.0)
-                )
+                artist.set_markeredgewidth(1.4 if chosen else 0.0)
+                artist.set_linewidth(float(info.get("width", 1.5)))
             except Exception:
                 log.debug("ignored exception", exc_info=True)
                 continue
@@ -1015,17 +1016,12 @@ class MatplotlibCanvas(PlotCanvas):
         bg, fg, grid_alpha = resolve_theme(preset, theme.current_preset())
         self._theme_fg = fg
         self._theme_accent = theme.colors().get("accent", "#4c8dff")
+        self._grid_alpha = grid_alpha
         self._fig.patch.set_facecolor(bg)
         self._overlay.set_colors(bg, fg)
         self._tools.refresh_theme()
         self._apply_workspace_colors(bg)
-        axes = list(getattr(self, "_axes", []))
-        for right in getattr(self, "_right_axes", {}).values():
-            if right is not None and right not in axes:
-                axes.append(right)
-        if self._ax_right is not None and self._ax_right not in axes:
-            axes.append(self._ax_right)
-        for ax in axes:
+        for ax in self._all_axes():
             if ax is None:
                 continue
             ax.set_facecolor(bg)
@@ -1038,8 +1034,46 @@ class MatplotlibCanvas(PlotCanvas):
                 ax.title.set_color(fg)
             for spine in ax.spines.values():
                 spine.set_color(fg)
-            ax.grid(True, alpha=grid_alpha, color=fg)
+        self._paint_grid()
         self._canvas.draw_idle()
+
+    def _paint_grid(self) -> None:
+        """Draw the grid lines, or drop them, in the current theme's colours.
+
+        matplotlib reads line properties as "turn the grid on", so the colours
+        only go with the call that enables it.
+        """
+        for ax in self._all_axes():
+            if ax is None:
+                continue
+            if self._show_grid:
+                ax.grid(True, alpha=self._grid_alpha, color=self._theme_fg)
+            else:
+                ax.grid(False)
+
+    def _all_axes(self) -> list:
+        """Every axis of the figure, the secondary Y axes included."""
+        axes = list(getattr(self, "_axes", []))
+        for right in getattr(self, "_right_axes", {}).values():
+            if right is not None and right not in axes:
+                axes.append(right)
+        if self._ax_right is not None and self._ax_right not in axes:
+            axes.append(self._ax_right)
+        return axes
+
+    def set_show_grid(self, visible: bool = True) -> None:
+        """Draw the axis grid lines, or drop them for a clean figure."""
+        visible = bool(visible)
+        changed = visible != self._show_grid
+        self._show_grid = visible
+        self._tools.set_grid_checked(visible)
+        self._paint_grid()
+        self._canvas.draw_idle()
+        if changed:
+            # Tell the owner, so the project keeps the choice.
+            callback = getattr(self, "grid_state_changed", None)
+            if callable(callback):
+                callback(visible)
 
     # -- hover helpers ------------------------------------------------------
     def _apply_workspace_colors(self, figure_bg: str) -> None:

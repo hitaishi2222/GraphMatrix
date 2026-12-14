@@ -69,16 +69,16 @@ def test_toolbar_uses_icons_beside_text(window):
     )
 
 
-def test_readout_toggle_is_a_compact_switch(window):
+def test_the_readout_switch_lives_on_the_canvas_only(window):
     window._action_sample_data()
     window._action_add_graph()
     view = window._active_graph_view
-    assert view.hover_check.text() == "Readout"
-    assert view.hover_check.isCheckable()
+    # The sidebar edits the figure; the readout is a view switch on the canvas.
+    assert not hasattr(view, "hover_check")
     view.set_hover(False)
-    assert view.hover_check.isChecked() is False
+    assert view.canvas._tools._hover.isChecked() is False
     view.set_hover(True)
-    assert view.hover_check.isChecked() is True
+    assert view.canvas._tools._hover.isChecked() is True
 
 
 # -- canvas zoom -------------------------------------------------------------
@@ -259,3 +259,26 @@ def test_preferences_can_be_restored(window):
         assert preferences.get("export/dpi") == 300
     finally:
         preferences.reset()
+
+
+def test_toolbar_exports_next_to_import(window):
+    """An export button sits beside import and follows the active graph."""
+    from PySide6.QtWidgets import QToolButton
+
+    buttons = [
+        b.defaultAction().iconText()
+        for b in window.toolbar.findChildren(QToolButton)
+        if b.defaultAction() is not None
+    ]
+    assert "Import" in buttons and "Export" in buttons
+    assert buttons.index("Export") == buttons.index("Import") + 1
+
+    action = window.registry.action("export.graph")
+    assert not action.icon().isNull()
+    assert action.iconText() == "Export"
+    assert "Ctrl+E" in action.toolTip()
+    assert not action.isEnabled()  # no graph open yet
+    window._action_sample_data()
+    window._action_add_graph()
+    QApplication.processEvents()
+    assert action.isEnabled()

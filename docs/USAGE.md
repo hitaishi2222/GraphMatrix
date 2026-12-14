@@ -44,8 +44,9 @@ infer types; first numeric column becomes X, the rest Y. A header written as
 
 Double-click a cell to edit (the change is undoable). Click the **+** button just to
 the right of the last column header to append a column. Right-click a **column
-header** for rename / units / comment / type / decimal places / **formula** / insert /
-delete. Right-click a **row number** for insert/delete rows, or right-click a **cell**
+header** for rename / units / comment / type / decimal places / **formula** / fill with
+values / insert / delete. Right-click a **row number** for insert/delete rows, or
+right-click a **cell**
 for the same row/column actions plus **copy / cut / paste** cell blocks
 (Ctrl+C / Ctrl+X / Ctrl+V; a paste is a single undo step). Drag a column header to
 **reorder** columns.
@@ -62,6 +63,13 @@ Row and column shortcuts (also in **Data → Rows and Columns**):
 Formulas reference columns by name and use numpy functions, e.g. `sin(X1) + 2`,
 `Y1 * exp(-X1/3)`, `log(Y1)`. They are sandboxed — no arbitrary code execution.
 
+**Fill Column with Values…** (column header menu) generates a column instead of
+typing it: `start`, `stop` (**included**) and `step` make a range — 0, 1, …, 10 for
+`0 / 10 / 1` — and an expression of **x** transforms it: `x` is the default, so the
+column is filled with the range itself, while `x**2`, `2*x+1` or `sin(x)` fill it
+with the transformed values. Other columns can appear in the expression too (`x + Y1`). A live preview
+shows the count, the first values and any error; one **Fill** is a single undo step.
+
 ### 3. Graph it
 
 - **Data → Add Graph** creates a graph and auto-plots the first X/Y pair.
@@ -76,20 +84,24 @@ Formulas reference columns by name and use numpy functions, e.g. `sin(X1) + 2`,
   graph is open, one is created for you.
 - The graph sidebar edits plot style/**line style (solid/dash/dot/dashdot/longdash)**/
   color/symbol/**Y axis (left/right)** and axis scale/labels/limits/**Y2 label**/legend.
+  Its **Plots**, **Plot Properties** and **Reference Lines** sections fold away when
+  you click their header, so the one you are working in can take the whole dock.
 - **Graph → Add Annotation…** places a text label; **Graph → Save/Apply Style
   Template…** copies a graph's whole look onto another graph.
 - **Reference lines** — **Graph → Add Reference Line…** (or the sidebar's **Add H-line**
   / **Add V-line**) draws a horizontal or vertical guide at a chosen value with its own
   color, width, dash style, and optional label. Lines belong to a layer and are
   undoable; they appear in exports too.
-- **Data readout** — **Graph → Data Readout (Hover)** (or the sidebar toggle) shows a
+- **Data readout** — **Graph → Data Readout (Hover)** (or the canvas toggle) shows a
   crosshair plus the nearest data point's series, `x`, and `y` under the mouse. The
   readout is drawn in the corner of the figure by the canvas overlay, so it is
   interface, not figure content: it never appears in exported figures.
 - **Canvas tools** — a small floating toolbar in the top-right corner of every graph
-  offers **zoom in**, **zoom out**, **fit** (reset the panel to the data's limits) and
-  the **data readout** switch. It fades out when the pointer leaves the figure. Like
-  the readout, it is a widget and never reaches an exported file.
+  offers **zoom in**, **zoom out**, **fit** (reset the panel to the data's limits),
+  a **grid** switch and the **data readout** switch. The grid is off by default; the
+  switch is saved with the graph, and the export dialog has its own **Grid lines**
+  checkbox (off by default). The strip fades out when the pointer leaves the figure.
+  Like the readout, it is a widget and never reaches an exported file.
 - **Panel marker** — in a grid, a stack or an X-twin, the panel you are editing is
   framed in the figure and named in the corner ("Panel 2 / 4"). Selecting a series in
   the **Plots** list jumps the marker to that series' panel, so the sidebar and the
@@ -111,7 +123,8 @@ Formulas reference columns by name and use numpy functions, e.g. `sin(X1) + 2`,
 
 #### Graph layout types
 
-Use **Graph → Graph Type**, the **Graph type** combo in the toolbar, the right-click
+Use **Graph → Graph Type**, the graph-type button on the toolbar (the icon
+shows the current template), the right-click
 menu on a graph in the Project Explorer, or the **Properties** inspector to switch
 between:
 
@@ -208,6 +221,8 @@ or "Plot on active graph" (adds the curve as columns and a plot).
 
 ### 5. Export
 
+- **Export** on the toolbar (next to **Import**, Ctrl+E) exports the active graph with
+the same settings as the menu item below; it is greyed out until a graph is open.
 - **Export → Export Active Graph…** — PDF/SVG/EPS (vector, font-embedded) or
   PNG/TIFF (raster) at a chosen size in mm and DPI. Dual-axis and annotations included.
 - **Export → Export All Graphs…** — batch export every graph in the project to a folder.
@@ -444,7 +459,8 @@ dock arrangement and expanded folders are saved when the window closes;
 ## Zooming a graph
 
 Every graph panel has a small tool strip above the figure with **zoom in**,
-**zoom out**, **fit** and the **data readout** switch. The percentage next to
+**zoom out**, **fit**, the **grid** switch and the **data readout** switch. The
+percentage next to
 them shows how much of the data the panel shows (100 % is the full range);
 clicking it fits the data again. The same three commands are on the keyboard
 (`Ctrl+=`, `Ctrl+-`, `Ctrl+0`) and act on the panel that is being edited, so a

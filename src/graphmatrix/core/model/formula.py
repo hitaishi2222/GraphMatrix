@@ -9,7 +9,8 @@ from __future__ import annotations
 
 import ast
 import math
-from typing import TYPE_CHECKING
+from collections.abc import Mapping
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
@@ -97,8 +98,18 @@ def _check(node: ast.AST) -> None:
         _check(child)
 
 
-def evaluate_column_formula(sheet: Worksheet, expression: str, n: int) -> np.ndarray:
-    """Evaluate ``expression`` against ``sheet``'s columns, returning n values."""
+def evaluate_column_formula(
+    sheet: Worksheet | None,
+    expression: str,
+    n: int,
+    *,
+    variables: Mapping[str, Any] | None = None,
+) -> np.ndarray:
+    """Evaluate ``expression`` against ``sheet``'s columns, returning n values.
+
+    ``variables`` adds names of its own (e.g. ``{"x": array}`` for
+    :func:`generate_values`); they win over a column of the same name.
+    """
     expression = expression.strip()
     if expression.startswith("="):
         expression = expression[1:]
@@ -109,9 +120,11 @@ def evaluate_column_formula(sheet: Worksheet, expression: str, n: int) -> np.nda
     _check(tree)
 
     env: dict[str, object] = dict(_FUNCTIONS)
-    for index, column in enumerate(sheet.columns):
-        env[column.name] = column.float_data()
-        env[f"C{index + 1}"] = column.float_data()  # positional alias
+    if sheet is not None:
+        for index, column in enumerate(sheet.columns):
+            env[column.name] = column.float_data()
+            env[f"C{index + 1}"] = column.float_data()  # positional alias
+    env.update(variables or {})
     env["n"] = n
 
     for name in {n_ for n_ in ast.walk(tree) if isinstance(n_, ast.Name)}:
@@ -123,3 +136,41 @@ def evaluate_column_formula(sheet: Worksheet, expression: str, n: int) -> np.nda
     if array.ndim == 0:
         array = np.full(n, float(array))
     return array.reshape(-1)
+
+
+def generate_values(
+    start: float,
+    stop: float,
+    step: float = 1.0,
+    expression: str = "x",
+    sheet: Worksheet | None = None,
+) -> np.ndarray:
+    """Values of ``expression`` over ``start..stop`` by ``step``, stop *included*.
+
+    The stepped range is the variable ``x``, so the default ``expression="x"``
+    fills a column with the range itself (0, 1, …, 10 for
+    ``start=0, stop=10, step=1``) and ``x**2`` or ``sin(x)`` fill it with the
+    transformed range. Formulas may also use other columns of ``sheet``. Raises
+    :class:`FormulaError` for a zero step, a range that never reaches ``stop``
+    from ``start``, or an expression whose result does not match the row count.
+    """
+    start, stop, step = float(start), float(stop), float(step)
+    if step == 0:
+        raise FormulaError("step must not be zero")
+    # Stop is included: one row per step plus both ends. The tolerance keeps
+    # 0..1 by 0.1 from dropping the last row to floating-point error.
+    span = (stop - start) / step
+    count = math.floor(span + abs(span) * 1e-12 + 1e-9) + 1
+    if count <= 0:
+        raise FormulaError(
+            f"range({start:g}, {stop:g}, {step:g}) is empty: step moves away from stop"
+        )
+    x = start + step * np.arange(count, dtype=float)
+    values = evaluate_column_formula(
+        sheet, expression.strip() or "x", x.size, variables={"x": x}
+    )
+    if values.size != x.size:
+        raise FormulaError(
+            f"expression returned {values.size} values for {x.size} rows"
+        )
+    return values

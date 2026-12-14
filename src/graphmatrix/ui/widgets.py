@@ -2,13 +2,76 @@
 
 from __future__ import annotations
 
+from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor
-from PySide6.QtWidgets import QComboBox
+from PySide6.QtWidgets import (
+    QComboBox,
+    QSizePolicy,
+    QToolButton,
+    QVBoxLayout,
+    QWidget,
+)
 
 from graphmatrix.core.model import ColumnType, Project, Worksheet
 
 #: MIME type used when dragging a single column from the Project Explorer onto a graph.
 COLUMN_MIME = "application/x-graphmatrix-column"
+
+
+class CollapsibleSection(QWidget):
+    """A sidebar section with a clickable header, like a panel in Photoshop.
+
+    The header carries a chevron and the title; the body folds away, so a long
+    inspector stays readable in a short dock and only the section being worked
+    on takes space.
+    """
+
+    def __init__(
+        self,
+        title: str,
+        body: QWidget,
+        *,
+        expanded: bool = True,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.title = title
+        self.body = body
+        self.header = QToolButton(self)
+        self.header.setObjectName("sectionHeader")
+        self.header.setText(title)
+        self.header.setCheckable(True)
+        self.header.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.header.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed
+        )
+        self.header.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.header.setToolTip(f"Show or hide {title.lower()}")
+        self.header.toggled.connect(self._on_header_toggled)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(2)
+        layout.addWidget(self.header)
+        layout.addWidget(body)
+        self.set_expanded(expanded)
+
+    def is_expanded(self) -> bool:
+        return not self.body.isHidden()
+
+    def set_expanded(self, expanded: bool) -> None:
+        """Fold the body away, or bring it back."""
+        expanded = bool(expanded)
+        if self.header.isChecked() != expanded:
+            self.header.blockSignals(True)
+            self.header.setChecked(expanded)
+            self.header.blockSignals(False)
+        self._on_header_toggled(expanded)
+
+    def _on_header_toggled(self, expanded: bool) -> None:
+        self.header.setArrowType(
+            Qt.ArrowType.DownArrow if expanded else Qt.ArrowType.RightArrow
+        )
+        self.body.setVisible(bool(expanded))
 
 
 def contrast_text_color(background: str) -> str:

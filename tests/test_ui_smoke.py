@@ -473,3 +473,99 @@ def test_tab_navigation_cycles_and_wraps(app):
         assert 0 <= window.tabs.currentIndex() < window.tabs.count()
     finally:
         window.close()
+
+
+def test_every_tab_has_a_plain_cross_close_button(app):
+    """The style's badge (a red tile on some platforms) must not come back."""
+    from PySide6.QtWidgets import QTabBar, QToolButton
+
+    from graphmatrix.ui.main_window import MainWindow
+
+    window = MainWindow()
+    window.confirm_on_close = False
+    try:
+        window._action_sample_data()
+        window._action_add_graph()
+        bar = window.tabs.tabBar()
+        for index in range(window.tabs.count()):
+            button = bar.tabButton(index, QTabBar.ButtonPosition.RightSide)
+            assert isinstance(button, QToolButton)
+            assert not button.icon().isNull()
+            # Room around the cross, so it does not sit on the tab's edge.
+            assert button.geometry().width() > button.iconSize().width()
+
+        closed = window.tabs.widget(0)
+        bar.tabButton(0, QTabBar.ButtonPosition.RightSide).click()
+        assert window.tabs.indexOf(closed) == -1
+    finally:
+        window.close()
+
+
+def test_a_save_does_not_close_the_open_tabs(app, tmp_path, monkeypatch):
+    """The file watcher used to read the window's own atomic save as an outside
+    edit: it reloaded the project and closed every tab the user had open."""
+    from graphmatrix.ui import recent
+    from graphmatrix.ui.main_window import MainWindow
+
+    monkeypatch.setattr(recent, "save", lambda _items: None)
+    window = MainWindow()
+    window.confirm_on_close = False
+    try:
+        window._action_sample_data()
+        window._action_add_graph()
+        window._path = tmp_path / "project.rsproj"
+        assert window._action_save()
+        before = [window.tabs.tabText(i) for i in range(window.tabs.count())]
+        assert before, "the save must not close the importing tabs"
+
+        # This is the event Qt delivers for the file the window just wrote.
+        window._on_project_file_changed(str(window._path))
+        after = [window.tabs.tabText(i) for i in range(window.tabs.count())]
+        assert after == before
+    finally:
+        window.close()
+
+
+def test_a_sidebar_section_folds_its_body(app):
+    from PySide6.QtWidgets import QLabel
+
+    from graphmatrix.ui.widgets import CollapsibleSection
+
+    body = QLabel("content")
+    section = CollapsibleSection("Plots", body)
+    try:
+        assert section.is_expanded()
+        assert section.header.isChecked()
+        assert not body.isHidden()
+
+        section.header.click()
+        assert not section.is_expanded()
+        assert body.isHidden()
+
+        section.set_expanded(True)
+        assert section.header.isChecked()
+        assert not body.isHidden()
+    finally:
+        section.deleteLater()
+
+
+def test_the_graph_editor_sections_collapse(app):
+    from graphmatrix.ui.main_window import MainWindow
+    from graphmatrix.ui.widgets import CollapsibleSection
+
+    window = MainWindow()
+    window.confirm_on_close = False
+    try:
+        window._action_sample_data()
+        window._action_add_graph()
+        view = window._active_graph_view
+        for section in (view._plot_group, view.group_plot, view.group_ref):
+            assert isinstance(section, CollapsibleSection)
+            assert section.is_expanded()
+        tall = view.group_plot.minimumSizeHint().height()
+        view.group_plot.header.click()
+        assert view.group_plot.body.isHidden()
+        # Folding a section gives its space back to the dock.
+        assert view.group_plot.minimumSizeHint().height() < tall
+    finally:
+        window.close()

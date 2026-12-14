@@ -29,3 +29,6 @@ htmlcov/
 .pi/tasks/
 examples/mcp_demo_out/
 agent_live.gm
+
+# Review notes kept locally
+ISSUES.md
