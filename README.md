@@ -1,6 +1,6 @@
 # GraphMatrix
 
-![GraphMatrix banner](assets/banner.svg)
+![GraphMatrix banner](assets/banner-exploded.svg)
 
 <p>
   <img src="https://github.com/hitaishi2222/GraphMatrix/actions/workflows/ci.yml/badge.svg" alt="CI"/>
@@ -90,7 +90,7 @@ src/graphmatrix/
 tests/         Core + analysis + I/O + export + scripting + headless UI tests
 examples/      Sample scripts and projects
 packaging/     PyInstaller spec + build script
-docs/          Usage and packaging guides
+docs/          Usage, packaging, gallery, notebooks, and Sphinx site
 .github/       CI matrix (Windows/macOS/Linux)
 ```
 
@@ -147,7 +147,7 @@ testable, headless-batchable, and free to be accelerated later without touching 
   DPI / size, and whether unsaved changes may be discarded silently.
 - **Discoverability** — the toolbar shows an icon and a label for every action
   (and its shortcut in the tooltip), the welcome page lists the shortcuts worth
-  knowing, and **F1** opens a searchable list of all of them.
+  knowing, and **F1** / **Ctrl+Shift+K** opens a searchable list of all of them.
 
 ## Command-line interface
 
@@ -227,6 +227,7 @@ drive the running GUI over its local IPC bridge:
 | `live_delete_graph` | Remove a graph (undoable in the GUI). |
 | `live_save` / `live_export` | Save the project / export graphs to PDF, SVG, PNG, … (same theme and proportions as the preview). |
 | `live_digitize` | Digitize a curve from a plot image (`[[pixel, value], …]` anchors, `x_scale`/`y_scale` may be `log`); with `graph=` the `Digitized` curve is plotted on that graph for an overlay check. |
+| `live_list_shortcuts` / `live_set_shortcut` / `live_reset_shortcut` | List effective keybindings and action ids, rebind a menu/toolbar action (conflicts are refused), or restore one/all defaults. Changes apply live and persist. |
 | `live_run` / `live_open` / `live_screenshot` | Raw Python against the live project, open a project file, capture the window. |
 
 Live edits go through the GUI's own command stack: they appear at once, are
@@ -247,7 +248,7 @@ A ready-made skill for assistants lives in
 
 - `Ctrl+N` New project · `Ctrl+O` Open · `Ctrl+S` Save
 - `Ctrl+Z` / `Ctrl+Shift+Z` Undo / Redo
-- `Ctrl+Shift+P` Command palette · `F1` All keyboard shortcuts
+- `Ctrl+Shift+P` Command palette · `F1` / `Ctrl+Shift+K` All keyboard shortcuts
 - `Ctrl+W` Close tab · `Ctrl+E` Export the active graph · `Ctrl+,` Preferences
 - `Ctrl+=` / `Ctrl+-` / `Ctrl+0` Zoom in / out / fit the active panel
 - `F2` Rename selected object / column
@@ -255,8 +256,10 @@ A ready-made skill for assistants lives in
 - `Ctrl+Alt+=` Insert rows above the selection
 - `Ctrl+Alt+-` / `Ctrl+Alt+Shift+-` Delete selected rows / columns
 
-`Help → Keyboard Shortcuts…` shows the full, searchable list. On macOS the
-`Ctrl` keys are the Command key.
+`Help → Keyboard Shortcuts…` shows the full, searchable list. Menu actions can be
+rebound there (select a command, press the new combination, click Set Shortcut);
+overrides are saved and Restore Default removes them. On macOS the `Ctrl` keys are
+the Command key.
 
 ## Troubleshooting
 
@@ -274,11 +277,14 @@ Before pushing, run the same gates as CI:
 
 ```bash
 make test    # QT_QPA_PLATFORM=offscreen pytest
-make lint    # ruff check + ruff format --check + mypy
+make lint    # ruff check + ruff format --check + ty check
+make docs    # Sphinx site + gallery examples + marimo exports
+pre-commit run --all-files  # same checks plus the test suite and docs build
 ```
 
-`ruff` covers the whole tree; `mypy` is a ratchet over the modules that are type-clean
-today (see `[tool.mypy] files` in `pyproject.toml`) — widen it as packages reach zero.
+Install the hooks once with `pre-commit install`. `ruff` covers the whole tree; `ty` is a
+ratchet over the modules that are type-clean today (see `[tool.ty.src] include` in
+`pyproject.toml`) — widen it as packages reach zero.
 Logs go to `~/.local/state/graphmatrix/graphmatrix.log`; set `GRAPHMATRIX_LOG_LEVEL=DEBUG`
 to see the exceptions the UI deliberately swallows.
 
@@ -291,4 +297,16 @@ MIT (see `LICENSE` if present).
 - [`PLAN.md`](PLAN.md) — architecture, decisions, milestones, current status, risks.
 - [`ROADMAP.md`](ROADMAP.md) — forward plan: backlog by area, M7+ sequencing.
 - [`docs/USAGE.md`](docs/USAGE.md) — how to use every feature, with scripting examples.
+- [`docs/features.md`](docs/features.md) — complete feature map by workflow area.
+- [`docs/reference.md`](docs/reference.md) — exhaustive menus, shortcuts, operations, formats, settings, and limits.
+- [`docs/scripting.md`](docs/scripting.md) — GraphMatrixAPI, analysis modules, recipes, reports, plugins, and importers.
+- [`docs/gallery.md`](docs/gallery.md) — executable plot examples built from source scripts.
+- [`docs/interactive.md`](docs/interactive.md) — marimo notebooks for interactive exploration.
+- [`docs/mcp.md`](docs/mcp.md) — live and standalone MCP tools.
+- [`docs/cli.md`](docs/cli.md) — CLI commands, flags, and pipeline steps.
+- [`docs/troubleshooting.md`](docs/troubleshooting.md) — logs, state files, headless setup, and known limits.
+- [`docs/README.md`](docs/README.md) — documentation site plan and writing rules.
 - [`docs/PACKAGING.md`](docs/PACKAGING.md) — building and signing distributable bundles.
+
+Build the full documentation website locally with `pip install -e ".[docs]"` and
+`python docs/build_docs.py`; the output lands in `docs/_build/html/`.

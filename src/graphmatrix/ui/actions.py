@@ -19,6 +19,8 @@ from dataclasses import dataclass
 from PySide6.QtGui import QAction, QKeySequence
 from PySide6.QtWidgets import QMenu, QMenuBar
 
+from .settings import app_settings
+
 #: Alt+<letter> access for the menu bar (Windows/Linux convention).
 _MENU_MNEMONICS = {
     "File": "&File",
@@ -42,6 +44,7 @@ class ActionSpec:
     checkable: bool = False
     tooltip: str | None = None
     separator_before: bool = False
+    extra_shortcuts: tuple[str | QKeySequence.StandardKey, ...] = ()
 
 
 def portable_sequence(text: str) -> str:
@@ -77,6 +80,44 @@ def shortcut_text(
     return sequence.toString(QKeySequence.SequenceFormat.NativeText)
 
 
+_SHORTCUT_PREFIX = "shortcuts/"
+
+
+def _default_sequences(spec: ActionSpec) -> list[QKeySequence]:
+    sequences: list[QKeySequence] = []
+    for value in (spec.shortcut, *spec.extra_shortcuts):
+        sequence = key_sequence(value)
+        if (
+            sequence is not None
+            and not sequence.isEmpty()
+            and sequence not in sequences
+        ):
+            sequences.append(sequence)
+    return sequences
+
+
+def _saved_shortcut(action_id: str) -> str | None:
+    settings = app_settings()
+    if settings is None:
+        return None
+    key = f"{_SHORTCUT_PREFIX}{action_id}"
+    if not settings.contains(key):
+        return None
+    value = settings.value(key)
+    return "" if value is None else str(value)
+
+
+def _store_shortcut(action_id: str, value: str | None) -> None:
+    settings = app_settings()
+    if settings is None:
+        return
+    key = f"{_SHORTCUT_PREFIX}{action_id}"
+    if value is None:
+        settings.remove(key)
+    else:
+        settings.setValue(key, value)
+
+
 class ActionRegistry:
     """Creates and remembers QActions; builds menus from their specs."""
 
@@ -84,6 +125,7 @@ class ActionRegistry:
         self._parent = parent
         self._specs: list[ActionSpec] = []
         self._actions: dict[str, QAction] = {}
+        self._by_id: dict[str, ActionSpec] = {}
 
     def register(
         self,
@@ -93,9 +135,15 @@ class ActionRegistry:
         enabled: bool = True,
     ) -> QAction:
         action = QAction(spec.text, self._parent)
-        sequence = key_sequence(spec.shortcut)
-        if sequence is not None and not sequence.isEmpty():
-            action.setShortcut(sequence)
+        saved = _saved_shortcut(spec.id)
+        if saved is None:
+            sequences = _default_sequences(spec)
+        elif saved:
+            sequences = [QKeySequence(saved)]
+        else:
+            sequences = []
+        if sequences:
+            action.setShortcuts(sequences)
         action.setCheckable(spec.checkable)
         if spec.tooltip:
             action.setToolTip(spec.tooltip)
@@ -105,6 +153,7 @@ class ActionRegistry:
             action.triggered.connect(lambda _checked=False, cb=callback: cb())
         self._specs.append(spec)
         self._actions[spec.id] = action
+        self._by_id[spec.id] = spec
         return action
 
     def action(self, action_id: str) -> QAction:
@@ -116,6 +165,61 @@ class ActionRegistry:
 
     def specs(self) -> list[ActionSpec]:
         return list(self._specs)
+
+    def shortcut_list(self, action_id: str) -> list[str]:
+        """Every effective shortcut for an action, as native display text."""
+        return [
+            sequence.toString(QKeySequence.SequenceFormat.NativeText)
+            for sequence in self._actions[action_id].shortcuts()
+        ]
+
+    def default_shortcut_list(self, action_id: str) -> list[str]:
+        """The default shortcut(s) for an action, as native display text."""
+        return [
+            sequence.toString(QKeySequence.SequenceFormat.NativeText)
+            for sequence in _default_sequences(self._by_id[action_id])
+        ]
+
+    def shortcut_texts(self, action_id: str) -> str:
+        """Joins :meth:`shortcut_list` for display in the shortcuts dialog."""
+        return ", ".join(self.shortcut_list(action_id))
+
+    def shortcut_owner(
+        self, sequence: QKeySequence, *, exclude: str | None = None
+    ) -> ActionSpec | None:
+        """The action already bound to ``sequence``, if any."""
+        for spec in self._specs:
+            if spec.id == exclude:
+                continue
+            if any(
+                existing == sequence for existing in self._actions[spec.id].shortcuts()
+            ):
+                return spec
+        return None
+
+    def set_shortcut(self, action_id: str, sequence: QKeySequence | None) -> None:
+        """Apply and persist a user shortcut override for ``action_id``."""
+        action = self._actions[action_id]
+        if sequence is None or sequence.isEmpty():
+            action.setShortcuts([])
+            _store_shortcut(action_id, "")
+            return
+        action.setShortcuts([sequence])
+        _store_shortcut(
+            action_id,
+            sequence.toString(QKeySequence.SequenceFormat.NativeText),
+        )
+
+    def reset_shortcut(self, action_id: str) -> None:
+        """Remove an override and restore the action's default shortcut(s)."""
+        action = self._actions[action_id]
+        sequences = _default_sequences(self._by_id[action_id])
+        action.setShortcuts(sequences)
+        _store_shortcut(action_id, None)
+
+    def reset_all_shortcuts(self) -> None:
+        for spec in self._specs:
+            self.reset_shortcut(spec.id)
 
     def build_menus(
         self, menubar: QMenuBar, *, order: list[str] | None = None

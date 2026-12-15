@@ -493,6 +493,7 @@ def register_actions(window) -> None:
             QKeySequence.StandardKey.HelpContents,
             menu="Help",
             separator_before=True,
+            extra_shortcuts=("Ctrl+Shift+K",),
         ),
         window._action_shortcuts,
     )

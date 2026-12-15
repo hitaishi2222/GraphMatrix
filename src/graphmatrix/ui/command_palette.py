@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
-from .actions import ActionRegistry, shortcut_text
+from .actions import ActionRegistry
 
 
 def _score(query: str, text: str) -> int | None:
@@ -64,7 +64,7 @@ class CommandPalette(QDialog):
 
         for spec in registry.specs():
             label = spec.text
-            shortcut = shortcut_text(spec.shortcut)
+            shortcut = registry.shortcut_texts(spec.id)
             if shortcut:
                 label = f"{label}  ({shortcut})"
             if spec.menu:

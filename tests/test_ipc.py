@@ -241,6 +241,52 @@ def test_add_plot_can_replace_a_panel(app, bridge):
     assert [spec.y for spec in graph.first_layer.plots] == ["Y2"]
 
 
+def test_shortcuts_ops_list_rebind_and_reset(app, bridge):
+    from PySide6.QtGui import QKeySequence
+
+    from graphmatrix.ui.actions import key_sequence
+
+    def native(text: str) -> str:
+        return key_sequence(text).toString(QKeySequence.SequenceFormat.NativeText)
+
+    registry = bridge.window.registry
+    try:
+        res = _rpc(app, "shortcuts")
+        assert res["ok"], res
+        entries = {entry["action_id"]: entry for entry in res["shortcuts"]}
+        assert entries["export.graph"]["shortcuts"] == [native("Ctrl+E")]
+        assert entries["export.graph"]["customized"] is False
+        assert any(
+            entry["label"] == "Copy the selected cells" for entry in res["fixed"]
+        )
+
+        res = _rpc(app, "set_shortcut", action_id="export.graph", shortcut="Ctrl+Alt+E")
+        assert res["ok"], res
+        assert res["action"]["shortcuts"] == [native("Ctrl+Alt+E")]
+        assert res["action"]["customized"] is True
+        assert registry.action("export.graph").shortcut() == key_sequence("Ctrl+Alt+E")
+
+        # Conflicting shortcuts are refused and leave the action unchanged.
+        res = _rpc(
+            app, "set_shortcut", action_id="export.graph", shortcut="Ctrl+Shift+P"
+        )
+        assert res["ok"] is False
+        assert "already used" in res["error"]
+        assert registry.action("export.graph").shortcut() == key_sequence("Ctrl+Alt+E")
+
+        res = _rpc(app, "reset_shortcut", action_id="export.graph")
+        assert res["ok"], res
+        assert res["action"]["shortcuts"] == [native("Ctrl+E")]
+        assert registry.action("export.graph").shortcut() == key_sequence("Ctrl+E")
+
+        _rpc(app, "set_shortcut", action_id="export.graph", shortcut="Ctrl+Alt+E")
+        res = _rpc(app, "reset_shortcut")
+        assert res["ok"], res
+        assert registry.action("export.graph").shortcut() == key_sequence("Ctrl+E")
+    finally:
+        registry.reset_all_shortcuts()
+
+
 def test_the_tcp_transport_works_too(app, tmp_path, monkeypatch):
     """Windows has no AF_UNIX, so the bridge can also speak loopback TCP."""
     from graphmatrix.core.ipc import IpcBridge

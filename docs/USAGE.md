@@ -42,14 +42,15 @@ infer types; first numeric column becomes X, the rest Y. A header written as
 
 ### 2. Edit the worksheet
 
-Double-click a cell to edit (the change is undoable). Click the **+** button just to
-the right of the last column header to append a column. Right-click a **column
-header** for rename / units / comment / type / decimal places / **formula** / fill with
-values / insert / delete. Right-click a **row number** for insert/delete rows, or
-right-click a **cell**
-for the same row/column actions plus **copy / cut / paste** cell blocks
-(Ctrl+C / Ctrl+X / Ctrl+V; a paste is a single undo step). Drag a column header to
-**reorder** columns.
+Double-click a cell to edit (the change is undoable). Editing a cell in the last
+row extends the sheet automatically. Click the **+** button just to the right of
+the last column header to append a column. Right-click a **column header** for
+rename / units / comment / type / decimal places / **formula** / fill with values
+/ insert left or right / delete. Right-click a **row number** for insert/delete
+rows, or right-click a **cell** for the same row/column actions plus **copy / cut
+/ paste** cell blocks (Ctrl+C / Ctrl+X / Ctrl+V; a paste is a single undo step).
+Drag a column header to **reorder** columns. Ctrl/Shift-click column headers to
+select multiple columns; **Plot** then plots only the selected Y columns.
 
 Row and column shortcuts (also in **Data → Rows and Columns**):
 
@@ -62,6 +63,10 @@ Row and column shortcuts (also in **Data → Rows and Columns**):
 
 Formulas reference columns by name and use numpy functions, e.g. `sin(X1) + 2`,
 `Y1 * exp(-X1/3)`, `log(Y1)`. They are sandboxed — no arbitrary code execution.
+**Set Formula…** opens a dialog with the current formula; the status line shows a
+live value preview or the exact syntax/runtime error while you type. Applying a
+formula writes values and stores the formula text as one undoable step; an empty
+formula clears it.
 
 **Fill Column with Values…** (column header menu) generates a column instead of
 typing it: `start`, `stop` (**included**) and `step` make a range — 0, 1, …, 10 for
@@ -73,25 +78,37 @@ shows the count, the first values and any error; one **Fill** is a single undo s
 ### 3. Graph it
 
 - **Data → Add Graph** creates a graph and auto-plots the first X/Y pair.
-- **Graph → Add Plot to Active Graph…** chooses source sheet, X, Y, Y error, style.
-  Tick **Plot every Y column** to add all Y columns of the sheet in one step. The
-  **Plots** list's right-click menu renames, moves or removes a layer; **Add Layer** on
-  a Simple graph switches it to a Stack so the new panel is visible.
+  **Graph → New Graph From Data** creates another graph from the current data.
+- **Graph → Add Plot to Active Graph…** chooses source sheet, X, Y, Y error,
+  colour/Z column, style, and legend label. Tick **Plot every Y column** to add
+  all Y columns of the sheet in one step. **Add Plot** on an empty graph shows an
+  overlay with **Add Plot…** and **Import Data…** actions; if a plot's source was
+  renamed or deleted, the overlay says the data is missing and undo can restore
+  it. The **Plots** list has Add/Remove Plot and Add/Remove Layer buttons and a
+  right-click menu to rename, move up/down, or remove layers; **Add Layer** on a
+  Simple graph switches it to a Stack so the new panel is visible.
 - **Drag a column** from the Project Explorer onto a graph to plot it (an X column
   pairs with the sheet's first Y; a Y column with the first X).
 - **Right-click a column header**, or select a whole column in the grid and
   right-click it → **Plot “Column”**, to graph it against its partner X/Y. If no
   graph is open, one is created for you.
-- The graph sidebar edits plot style/**line style (solid/dash/dot/dashdot/longdash)**/
-  color/symbol/**Y axis (left/right)** and axis scale/labels/limits/**Y2 label**/legend.
-  Its **Plots**, **Plot Properties** and **Reference Lines** sections fold away when
-  you click their header, so the one you are working in can take the whole dock.
-- **Graph → Add Annotation…** places a text label; **Graph → Save/Apply Style
-  Template…** copies a graph's whole look onto another graph.
+- The graph sidebar edits plot style, **line style (solid/dash/dot/dashdot/longdash)**,
+  line width, color, colour/Z column, symbol and symbol size, legend, and
+  **Y axis (left/right)**. Its **Axes** tabs cover **Scales/Range** (X/Y scale,
+  limits, Y mode, legend, plot theme), **Labels/Fonts** (title, X/Y/Y2/Z labels,
+  font family and sizes, label/title colors), **Layout** (graph type, grid rows
+  and columns, panel gaps, Y delta, band pitch), and **Ticks** (minor ticks, tick
+  direction, Y-axis show/hide). The **Plots**, **Plot Properties**, and
+  **Reference Lines** sections fold away when you click their header.
+- **Graph → Add Annotation…** places a text label; annotations use axes-fraction
+  coordinates and are drawn in exports. **Graph → Save/Apply Style Template…**
+  copies a graph's whole look onto another graph without touching its data. The
+  **Properties** inspector edits an object's Name and graph layout fields (graph
+  type, grid rows/columns, panel gaps, Y delta, band pitch).
 - **Reference lines** — **Graph → Add Reference Line…** (or the sidebar's **Add H-line**
-  / **Add V-line**) draws a horizontal or vertical guide at a chosen value with its own
-  color, width, dash style, and optional label. Lines belong to a layer and are
-  undoable; they appear in exports too.
+  / **Add V-line**) opens a dialog for orientation (horizontal/vertical),
+  position, color, width, line style, and optional label. Lines belong to a layer
+  and are undoable; they appear in exports too.
 - **Data readout** — **Graph → Data Readout (Hover)** (or the canvas toggle) shows a
   crosshair plus the nearest data point's series, `x`, and `y` under the mouse. The
   readout is drawn in the corner of the figure by the canvas overlay, so it is
@@ -106,8 +123,12 @@ shows the count, the first values and any error; one **Fill** is a single undo s
   framed in the figure and named in the corner ("Panel 2 / 4"). Selecting a series in
   the **Plots** list jumps the marker to that series' panel, so the sidebar and the
   figure always agree.
-- Styles: line, scatter, line+symbol, bar, area, step, error bar. Multi-layer and
-  **dual Y axis** supported. Large series are downsampled automatically while panning.
+- Styles: line, scatter, line+symbol, bar, area, step, errorbar, color-mapped
+  scatter, heatmap, contour, 3d scatter, and 3d surface. Multi-layer and **dual Y
+  axis** supported. Large series are downsampled automatically while panning.
+  Colormap Z styles use the selected colour/Z column and colour map; 3D styles
+  need the `plot3d` extra for the live PyVista scene and export through
+  matplotlib.
 - **Journal presets** — **Graph → Journal Preset** applies a publisher's figure size
   and typography (Nature, Science, APS, IEEE — single & double column) to the active
   graph: it restyles the plots' line widths and marker sizes and records the preset so
@@ -118,8 +139,12 @@ shows the count, the first values and any error; one **Fill** is a single undo s
   the preview. A journal preset always exports on white paper.
 - **Export — what you see is what you get.** The exporter reuses the canvas
   renderer: same background, foreground, grid, title, legend and axis labels. The
-  exported file is exactly the requested size in millimetres (no hidden cropping), and
-  exporting from the window keeps the on-screen proportions of the figure.
+  exported file is exactly the requested size in millimetres (no hidden cropping),
+  and exporting from the window keeps the on-screen proportions of the figure and
+  any zoomed/panned view limits. The export dialog has format, width, height, DPI,
+  transparent background, white print background, grid-lines checkbox, "Match
+  on-screen proportions" (on by default), and 1:1, 4:3, 3:2, 16:9, and golden
+  ratio buttons.
 
 #### Graph layout types
 
@@ -179,22 +204,34 @@ API (`y_mode`) and the MCP tools (`live_set_property`).
 
 Everything is under **Analyze**:
 
-- **Descriptive Statistics** — N, mean, std, quartiles, skew, kurtosis, CI.
-- **Regression** — linear and polynomial.
-- **Nonlinear Fit** — 9 built-in models (Gaussian, Lorentzian, exponential decay/growth,
-  sinusoid, power law, sigmoid, step, log-normal) via lmfit, reporting parameters ±
-  standard error, R², χ², AIC/BIC.
-- **Peak Analysis** — peak positions, heights, prominence, FWHM.
-- **Peak Deconvolution** — fit a sum of overlapping Gaussian or Lorentzian peaks
-  (give approximate centres, or leave blank to auto-detect) with a constant baseline.
-- **Slope / Range Fit** — linear fit of a series between two X values, reporting slope,
-  intercept, R², the slope's standard error, and Δy/Δx over the window. The report can
-  **Annotate on graph**, writing `slope = … (R² = …)` as an undoable text label.
-- **Signal Processing** — FFT, Savitzky–Golay / moving-average smoothing, Butterworth
-  filters, derivative, integration, interpolation, and **baseline correction**
-  (polynomial, linear, ALS, rolling-ball, rubber-band, median). Baseline results return
+- **Descriptive Statistics** — N, mean, std, quartiles, skew, kurtosis, CI;
+  choose one or several columns.
+- **Regression** — linear and polynomial (degree 2–10) with optional X fit region
+  (`x_min`/`x_max`).
+- **Nonlinear Fit** — 9 built-in models (Gaussian, Lorentzian, exponential
+  decay/growth, sinusoid, power law, sigmoid, step, log-normal) via lmfit,
+  optional Y-error column, initial parameters through the API, and X fit region.
+  Reports parameters ± standard error, R², χ², AIC/BIC.
+- **Peak Analysis** — positions, heights, prominence, distance, FWHM, and
+  optional **Integrate area per peak** (trapezoid between prominence bases with
+  local minimum baseline).
+- **Peak Deconvolution** — fit Gaussian or Lorentzian overlapping peaks (give
+  comma-separated centres, or leave blank to auto-detect) with a constant baseline.
+- **Slope / Range Fit** — linear fit of a series between two X values (blank
+  bounds mean first/last point), reporting slope, intercept, R², the slope's
+  standard error, and Δy/Δx over the window. The report can **Annotate on graph**,
+  writing `slope = … (R² = …)` as an undoable text label.
+- **Signal Processing** — smooth (Savitzky-Golay), moving average, low-pass and
+  high-pass Butterworth filters, FFT spectrum, derivative, integrate, interpolate,
+  and **baseline correction** (polynomial, linear, ALS, rolling-ball, rubber-band,
+  median) with window/order/cutoff/points/lambda controls. Baseline results return
   both the fitted `Baseline` and the `Corrected` signal.
-- **Statistics** — t-tests, one-way ANOVA, Pearson/Spearman correlation, histogram.
+- **Statistics** — independent/paired/one-sample t-tests, one-way ANOVA,
+  Pearson/Spearman correlation, correlation matrix, and histogram (configurable
+  bins/population mean).
+- **Batch Statistics** — descriptive table over every numeric column in the
+  project, including missing counts and summary statistics. Python API also
+  exposes multiple regression, custom fit models, and `correlation_matrix`.
 - **Digitize Curve from Image** — recover `(x, y)` points from a picture of a plot.
   Load a PNG/JPEG/TIFF, click the four calibration anchors in order (X1, X2, Y1, Y2 —
   two points per axis, each mapping a pixel coordinate to a data value; the pixel
@@ -241,6 +278,69 @@ the same settings as the menu item below; it is greyed out until a graph is open
   script. **Tools → Run Script…** replays it.
 - **Tools → Batch Analysis (Recipe)…**: pick a recipe (JSON) and many data files; each
   file is imported, analyzed, and gets a text report + a figure in the output folder.
+- **Tools → Batch Import…**: import many files as one undoable step.
+- **Tools → Record Macro**, **Save Recorded Macro…**, and **Run Script…** cover
+  macro workflows; the console exposes `api`, `project`, numpy/scipy/math, and the
+  model classes. See [scripting and plugins](scripting.md) for the full API.
+
+## Live data
+
+**Tools → Live Data…** tails a delimited text file into a worksheet. Choose the
+file, separator (comma, tab, semicolon, space, pipe, or a custom character),
+target workbook, and poll interval in milliseconds. **Start** creates or reuses a
+sheet named `Live <file>` in the chosen workbook and appends new numeric rows on
+each poll as one undoable command, so open worksheets and graphs refresh live.
+**Stop All** stops every feed; **Preview first rows** shows the detected columns
+and first rows.
+
+The first non-numeric line is treated as a header; otherwise columns are named
+`C1`, `C2`, etc. Non-numeric or ragged fields become NaN, blank lines are skipped,
+and a truncated file resets the source to its beginning. Live feeds are session
+state and are not saved into the project. `graphmatrix.core.live.LiveFileSource`
+provides the same polling logic for scripts and MCP workflows.
+
+## Linked brushing
+
+Selecting worksheet rows highlights the matching points on any open graph, and
+clicking a point on a graph selects the corresponding worksheet row. The brush
+shows an orange row tint in the sheet and a ring overlay on matching graph
+points. The brush points at one worksheet at a time; selecting rows on a different
+sheet clears the previous brush. Brush state is view state: it is not saved in the
+project and is not part of undo/redo.
+
+## Project versions
+
+The toolbar **Version** button and **View → Project Versions** manage named
+snapshots stored inside the project file. **New Version…** asks for a name and
+optional note; click an existing version to restore it (with confirmation, since
+current project contents are replaced); **Delete Version** removes a snapshot.
+Project versions are included in MCP `summary` output and survive save/load.
+
+## Plugins
+
+The **Plugins** menu contains actions contributed by discovered plugin modules.
+A plugin is a Python module under `graphmatrix.plugins` exposing
+`register(context)`, where `context` has `window`, `registry`, `commands`, and
+`plugins_menu`. Imports or registration errors are reported and do not stop the
+application from starting. The bundled `hello` plugin adds **Say Hello** as an
+example. Custom data formats can be registered through
+`graphmatrix.core.io.importer.register_importer`.
+
+## Help and diagnostics
+
+- **Help → User Guide** opens this guide; **Help → Open Log Folder** opens the
+  state directory; **Help → Keyboard Shortcuts…** opens the editable shortcut
+  list; **Help → About GraphMatrix** shows versions, log path, and repository
+  link.
+- Logs rotate at 1 MB in `~/.local/state/graphmatrix/graphmatrix.log`. Set
+  `GRAPHMATRIX_LOG_LEVEL=DEBUG` for detailed logging. **Help → Open Log Folder**
+  opens the folder.
+- The running window publishes `instance.json` and an IPC socket/endpoint under
+  the same state directory for live MCP tools. `GRAPHMATRIX_IPC_TRANSPORT=tcp`
+  forces loopback TCP.
+- `graphmatrix doctor` checks Python, required and optional modules, and display
+  environment. See [diagnostics and limitations](troubleshooting.md) for headless
+  setup and known limits.
 
 ## MCP server
 
@@ -263,7 +363,7 @@ Client config:
 { "mcpServers": { "graphmatrix-live": { "url": "http://127.0.0.1:8765/mcp" } } }
 ```
 
-#### The live bridge
+### The live bridge
 
 Every running window listens on a local Unix socket
 (`~/.local/state/graphmatrix/ipc-<pid>.sock`). That bridge is what the *live*
@@ -272,7 +372,7 @@ of the MCP server, and it needs no configuration. The window also registers
 itself in `~/.local/state/graphmatrix/instance.json` at startup so assistants
 can find it.
 
-#### Driving the open window from an assistant
+### Driving the open window from an assistant
 
 When GraphMatrix is already running, an assistant should use the *live* tools
 instead of `run`: they act on the project in the window, so results are visible
@@ -297,6 +397,14 @@ immediately and remain undoable.
 `live_run` is still there for anything the high-level tools do not cover: it
 executes Python against the same live project through the same command stack.
 
+Keybindings can be driven by an assistant too: `live_list_shortcuts` returns the
+editable `action_id`s with their current and default shortcuts, `live_set_shortcut`
+rebinds one (for example `action_id="export.graph", shortcut="Ctrl+Alt+E"`; conflicts
+are refused) and `live_reset_shortcut` restores one action or all defaults when
+called without an id. These are live-only tools: they need a running GraphMatrix
+window and never edit settings offline from a standalone session. Changes apply
+to the running window immediately and persist.
+
 Digitizing is available headlessly too, without clicking anchors: the MCP tools
 `digitize` (session project) and `live_digitize` (open window) take
 `image_path`, `x_anchors`/`y_anchors` as `[[pixel, value], [pixel, value]]`
@@ -317,7 +425,7 @@ steps:
       graph: BTDF            # optional overlay
 ```
 
-#### Analysis recipes
+### Analysis recipes
 
 A recipe records _what_ to compute (not the data), so it can be re-run anywhere:
 
@@ -430,13 +538,15 @@ selected series keeps a legible ring in the canvas instead of a colour.
 | Export active graph        | Ctrl+E                   |
 | Command palette            | Ctrl+Shift+P             |
 | Preferences                | Ctrl+,                   |
-| All keyboard shortcuts     | F1                       |
+| All keyboard shortcuts     | F1 / Ctrl+Shift+K        |
 | Zoom in / out / fit panel  | Ctrl+= / Ctrl+- / Ctrl+0 |
 | Quit                       | Ctrl+Q                   |
 
-**Help → Keyboard Shortcuts…** (F1) lists every command with its key, and the list
-can be filtered as you type. On macOS the `Ctrl` keys are the Command key and
-`F1` is the platform's help key.
+**Help → Keyboard Shortcuts…** (F1 / Ctrl+Shift+K) lists every command with its key,
+and the list can be filtered as you type. Select a menu/toolbar command to set a new
+shortcut; conflicts are refused, overrides are saved between launches and
+**Restore Default** puts the original back. Worksheet-only shortcuts stay fixed. On
+macOS the `Ctrl` keys are the Command key and `F1` is the platform's help key.
 
 ## Preferences
 
@@ -470,8 +580,13 @@ the pointer.
 ## Project files
 
 `.rsproj` is a zip archive: `project.json` (manifest) plus `arrays/*.npy` for numeric
-column data. It is inspectable and versioned, and does **not** try to read Origin's
-`.opj`/`.opju` format. Saving is atomic: a temporary file is written first and the
-previous good copy is kept as `<name>.rsproj.bak`; if the project cannot be opened,
-GraphMatrix offers that backup. Autosave writes `<name>.rsproj.autosave` while there
-are unsaved changes and offers to recover it on the next open.
+column data. It stores workbooks, typed columns, graphs, annotations, reference
+lines, style settings, and project versions. It is inspectable and versioned, and
+does **not** try to read Origin's `.opj`/`.opju` format. Saving is atomic: a
+temporary file is written first and the previous good copy is kept as
+`<name>.rsproj.bak`; if the project cannot be opened, GraphMatrix offers that
+backup. Autosave writes `<name>.rsproj.autosave` while there are unsaved changes
+and offers to recover it on the next open. Opening a project written by a newer
+format version or a foreign file is refused with a clear error. If a clean project
+changes on disk it reloads automatically; if there are unsaved changes the window
+keeps them and reports the external change.

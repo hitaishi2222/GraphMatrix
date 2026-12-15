@@ -1,0 +1,139 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="320" viewBox="0 0 1280 320" role="img" aria-label="GraphMatrix: scientific data, graphs, and analysis in Python">
+  <defs>
+    <pattern id="grid" width="32" height="32" patternUnits="userSpaceOnUse">
+      <path d="M32 0H0V32" fill="none" stroke="#dfe5ee" stroke-width="1"/>
+    </pattern>
+    <pattern id="plotGrid" width="38" height="34" patternUnits="userSpaceOnUse">
+      <path d="M38 0H0V34" fill="none" stroke="#e8edf4" stroke-width="1"/>
+    </pattern>
+  </defs>
+
+  <rect width="1280" height="320" fill="#f8fafc"/>
+  <rect x="640" y="0" width="640" height="320" fill="url(#grid)" opacity="0.55"/>
+
+  <!-- Left: wordmark and positioning -->
+  <text x="80" y="77" font-family="'JetBrains Mono', ui-monospace, 'SFMono-Regular', Menlo, monospace" font-size="13" font-weight="600" letter-spacing="2.4" fill="#64748b">SCIENTIFIC DATA WORKBENCH</text>
+
+  <text x="78" y="148" font-family="Inter, 'Segoe UI', system-ui, -apple-system, sans-serif" font-size="72" font-weight="800" letter-spacing="-2.2" fill="#0f172a">Graph<tspan fill="#2563eb">Matrix</tspan></text>
+
+  <text x="82" y="191" font-family="Inter, 'Segoe UI', system-ui, -apple-system, sans-serif" font-size="22" fill="#475569">Scientific data, graphs, and analysis in Python.</text>
+
+  <line x1="82" y1="224" x2="548" y2="224" stroke="#cbd5e1" stroke-width="1"/>
+
+  <g font-family="'JetBrains Mono', ui-monospace, 'SFMono-Regular', Menlo, monospace" font-size="12" font-weight="600" letter-spacing="1.4" fill="#64748b">
+    <text x="82" y="252">WORKSHEETS</text>
+    <circle cx="188" cy="248" r="2" fill="#94a3b8"/>
+    <text x="206" y="252">GRAPHS</text>
+    <circle cx="286" cy="248" r="2" fill="#94a3b8"/>
+    <text x="304" y="252">ANALYSIS</text>
+    <circle cx="398" cy="248" r="2" fill="#94a3b8"/>
+    <text x="416" y="252">SCRIPTING</text>
+  </g>
+
+  <!-- Right: exploded GUI view, panels separated along one axis -->
+  <g>
+    <!-- exploded guide lines -->
+    <g stroke="#94a3b8" stroke-width="1.2" stroke-dasharray="3 4" fill="none">
+      <path d="M852 148 H862"/>
+      <path d="M1094 148 H1108"/>
+      <path d="M978 208 V236"/>
+    </g>
+    <g fill="#94a3b8">
+      <circle cx="857" cy="148" r="2"/>
+      <circle cx="1101" cy="148" r="2"/>
+      <circle cx="978" cy="222" r="2"/>
+    </g>
+
+    <!-- worksheet panel -->
+    <g>
+      <rect x="710" y="82" width="142" height="132" rx="9" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.5"/>
+      <rect x="710" y="82" width="142" height="24" rx="9" fill="#eef4ff"/>
+      <rect x="710" y="96" width="142" height="10" fill="#eef4ff"/>
+      <path d="M746 82 V214 M788 82 V214 M818 82 V214" stroke="#e2e8f0" stroke-width="1"/>
+      <g font-family="'JetBrains Mono', ui-monospace, 'SFMono-Regular', Menlo, monospace" font-size="9" font-weight="600" fill="#64748b">
+        <text x="722" y="98">X</text>
+        <text x="758" y="98">Y1</text>
+        <text x="798" y="98">Y2</text>
+      </g>
+      <g stroke="#edf1f6" stroke-width="1">
+        <path d="M710 118 H852 M710 139 H852 M710 160 H852 M710 181 H852 M710 202 H852"/>
+      </g>
+      <g font-family="'JetBrains Mono', ui-monospace, 'SFMono-Regular', Menlo, monospace" font-size="8" fill="#94a3b8">
+        <text x="716" y="112">0.0</text><text x="752" y="112">1.2</text><text x="794" y="112">0.4</text>
+        <text x="716" y="133">0.5</text><text x="752" y="133">1.8</text><text x="794" y="133">0.9</text>
+        <text x="716" y="154">1.0</text><text x="752" y="154">2.1</text><text x="794" y="154">1.4</text>
+        <text x="716" y="175">1.5</text><text x="752" y="175">1.4</text><text x="794" y="175">1.9</text>
+        <text x="716" y="196">2.0</text><text x="752" y="196">0.8</text><text x="794" y="196">2.2</text>
+      </g>
+      <rect x="824" y="104" width="20" height="87" rx="3" fill="#eff6ff" stroke="#bfdbfe" stroke-width="0.8"/>
+    </g>
+
+    <!-- graph canvas panel -->
+    <g>
+      <rect x="868" y="48" width="220" height="162" rx="10" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.5"/>
+      <rect x="868" y="48" width="220" height="22" rx="10" fill="#f8fafc"/>
+      <rect x="868" y="60" width="220" height="10" fill="#f8fafc"/>
+      <g stroke="#94a3b8" stroke-width="1.2" fill="none" stroke-linecap="round">
+        <path d="M880 59 H892 M889 56 L892 59 L889 62"/>
+        <path d="M902 59 H914 M911 56 L914 59 L911 62"/>
+        <path d="M1066 59 h8 v8 h-8 z M1078 63 h7"/>
+      </g>
+      <rect x="878" y="78" width="200" height="118" rx="5" fill="url(#plotGrid)" stroke="#e2e8f0" stroke-width="1"/>
+      <path d="M878 196 H1078 M878 78 V196" stroke="#94a3b8" stroke-width="1.4"/>
+      <path d="M892 166 C910 132 930 112 948 126 S978 174 996 164 S1024 94 1042 102 S1066 158 1070 150" fill="none" stroke="#2563eb" stroke-width="3" stroke-linecap="round"/>
+      <path d="M892 176 C910 164 930 168 948 174 S978 188 996 178 S1024 150 1042 160 S1062 172 1070 168" fill="none" stroke="#94a3b8" stroke-width="1.8" stroke-dasharray="4 4" stroke-linecap="round"/>
+      <g fill="#ffffff" stroke="#2563eb" stroke-width="2">
+        <circle cx="892" cy="168" r="3.5"/>
+        <circle cx="920" cy="136" r="3.5"/>
+        <circle cx="948" cy="126" r="3.5"/>
+        <circle cx="976" cy="160" r="3.5"/>
+        <circle cx="1004" cy="162" r="3.5"/>
+        <circle cx="1032" cy="118" r="3.5"/>
+        <circle cx="1058" cy="144" r="3.5"/>
+      </g>
+      <circle cx="1042" cy="102" r="7" fill="none" stroke="#ea580c" stroke-width="2.2"/>
+      <path d="M1042 94 V83" stroke="#ea580c" stroke-width="1.4"/>
+      <rect x="1012" y="66" width="62" height="17" rx="4" fill="#fff7ed" stroke="#fed7aa" stroke-width="1"/>
+      <text x="1021" y="78" font-family="'JetBrains Mono', ui-monospace, 'SFMono-Regular', Menlo, monospace" font-size="8.5" font-weight="600" fill="#c2410c">peak fit</text>
+    </g>
+
+    <!-- inspector / editor panel -->
+    <g>
+      <rect x="1108" y="66" width="88" height="136" rx="9" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.5"/>
+      <rect x="1108" y="66" width="88" height="22" rx="9" fill="#f8fafc"/>
+      <rect x="1108" y="78" width="88" height="10" fill="#f8fafc"/>
+      <text x="1118" y="81" font-family="'JetBrains Mono', ui-monospace, 'SFMono-Regular', Menlo, monospace" font-size="7.5" font-weight="600" fill="#64748b">EDITOR</text>
+      <g stroke="#e2e8f0" stroke-width="1">
+        <path d="M1118 100 H1186 M1118 118 H1186 M1118 136 H1186 M1118 154 H1186 M1118 172 H1186 M1118 190 H1186"/>
+      </g>
+      <g font-family="'JetBrains Mono', ui-monospace, 'SFMono-Regular', Menlo, monospace" font-size="7" fill="#94a3b8">
+        <text x="1118" y="96">Y1</text>
+        <text x="1118" y="114">scale</text>
+        <text x="1118" y="132">theme</text>
+        <text x="1118" y="150">grid</text>
+        <text x="1118" y="168">legend</text>
+        <text x="1118" y="186">fit</text>
+      </g>
+      <g>
+        <line x1="1152" y1="93" x2="1182" y2="93" stroke="#cbd5e1" stroke-width="1"/>
+        <circle cx="1166" cy="93" r="2.5" fill="#2563eb"/>
+        <line x1="1152" y1="111" x2="1182" y2="111" stroke="#cbd5e1" stroke-width="1"/>
+        <circle cx="1174" cy="111" r="2.5" fill="#2563eb"/>
+        <rect x="1152" y="126" width="14" height="9" rx="2" fill="#2563eb"/>
+        <rect x="1170" y="126" width="14" height="9" rx="2" fill="#ea580c"/>
+        <rect x="1152" y="144" width="20" height="9" rx="2" fill="#ffffff" stroke="#cbd5e1" stroke-width="1"/>
+        <rect x="1152" y="162" width="20" height="9" rx="2" fill="#2563eb"/>
+        <line x1="1152" y1="183" x2="1182" y2="183" stroke="#cbd5e1" stroke-width="1"/>
+        <circle cx="1160" cy="183" r="2.5" fill="#ea580c"/>
+      </g>
+    </g>
+
+    <!-- console panel -->
+    <g>
+      <rect x="710" y="238" width="486" height="30" rx="8" fill="#0f172a"/>
+      <text x="724" y="257" font-family="'JetBrains Mono', ui-monospace, 'SFMono-Regular', Menlo, monospace" font-size="9" fill="#93c5fd">&gt;&gt;&gt;</text>
+      <text x="746" y="257" font-family="'JetBrains Mono', ui-monospace, 'SFMono-Regular', Menlo, monospace" font-size="9" fill="#cbd5e1">api.add_graph("Signal", source="Demo/Sheet1", x="X", y="Y")</text>
+      <rect x="1164" y="247" width="2" height="11" fill="#fb923c"/>
+    </g>
+  </g>
+</svg>

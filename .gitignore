@@ -15,6 +15,12 @@ venv/
 .coverage
 htmlcov/
 
+# Documentation build output
+docs/_build/
+docs/auto_examples/
+docs/sg_execution_times.rst
+docs/notebooks/__marimo__/
+
 # Editors / OS
 .idea/
 .vscode/
@@ -26,7 +32,7 @@ htmlcov/
 /Graph.png
 
 # Session/agent artifacts
-.pi/tasks/
+.pi/
 examples/mcp_demo_out/
 agent_live.gm
 

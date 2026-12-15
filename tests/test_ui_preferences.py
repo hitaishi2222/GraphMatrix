@@ -140,6 +140,10 @@ def test_standard_shortcuts_are_present(window):
     for action_id, shortcut in literal.items():
         action = window.registry.action(action_id)
         assert action.shortcut() == key_sequence(shortcut), action_id
+    assert (
+        key_sequence("Ctrl+Shift+K")
+        in window.registry.action("help.shortcuts").shortcuts()
+    )
 
 
 def test_shortcuts_are_unique(window):
@@ -179,6 +183,46 @@ def test_shortcuts_dialog_lists_the_shortcuts(window):
         assert "Save Project" in shown
         assert all("save" in text.lower() for text in shown)
     finally:
+        dialog.close()
+
+
+def test_shortcuts_dialog_edits_and_resets_bindings(window):
+    from graphmatrix.ui.actions import ActionRegistry, ActionSpec
+    from graphmatrix.ui.shortcuts_dialog import ShortcutsDialog
+
+    dialog = ShortcutsDialog(window.registry, window)
+    try:
+        action = window.registry.action("export.graph")
+        original = key_sequence("Ctrl+E")
+        assert action.shortcut() == original
+
+        assert dialog._select_action("export.graph")
+        dialog.editor.setKeySequence(key_sequence("Ctrl+Alt+E"))
+        dialog._apply_shortcut()
+        assert action.shortcut() == key_sequence("Ctrl+Alt+E")
+
+        # A fresh registry picks the saved override up on the next launch.
+        fresh = ActionRegistry(window)
+        fresh.register(ActionSpec("export.graph", "Export Active Graph...", "Ctrl+E"))
+        assert fresh.action("export.graph").shortcut() == key_sequence("Ctrl+Alt+E")
+        fresh.reset_shortcut("export.graph")
+
+        # A conflicting binding is rejected and leaves the action untouched.
+        dialog.editor.setKeySequence(key_sequence("Ctrl+Shift+P"))
+        dialog._apply_shortcut()
+        assert action.shortcut() == key_sequence("Ctrl+Alt+E")
+        assert "already used" in dialog.status.text()
+
+        dialog._reset_shortcut()
+        assert action.shortcut() == original
+
+        # Worksheet-only rows stay read-only.
+        dialog.filter.setText("Copy the selected cells")
+        copy_item = dialog.tree.topLevelItem(0).child(0)
+        dialog.tree.setCurrentItem(copy_item)
+        assert not dialog.editor.isEnabled()
+    finally:
+        window.registry.reset_all_shortcuts()
         dialog.close()
 
 

@@ -74,7 +74,10 @@ inside the anchor span is an error naming the span — not an empty result.
 
 `live_run` executes arbitrary Python against the same live project when the
 high-level tools do not cover something. `live_open` replaces the project in
-the window; `live_delete_graph` removes a graph.
+the window; `live_delete_graph` removes a graph. To inspect or change keyboard
+shortcuts, use `live_list_shortcuts` (optionally with a query), then
+`live_set_shortcut` with an `action_id` and shortcut string such as
+`"Ctrl+Alt+E"`; `live_reset_shortcut` restores one or all defaults.
 
 ## Figure templates
 

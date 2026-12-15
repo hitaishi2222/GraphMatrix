@@ -10,6 +10,9 @@ pid) and answers newline-delimited JSON requests:
     {"op": "describe"}                              -> {"ok": true, "description": {...}}
     {"op": "save", "path": "..."}                   -> {"ok": true, "saved": path}
     {"op": "export", "out_dir": "...", ...}         -> {"ok": true, "files": [...]}
+    {"op": "shortcuts"}                             -> {"ok": true, "shortcuts": [...], "fixed": [...]}
+    {"op": "set_shortcut", "action_id": "...", "shortcut": "Ctrl+Alt+E"}
+    {"op": "reset_shortcut", "action_id": "..."}    -> resets one, or all when omitted
 
 ``run`` executes Python against the *live* window's project through the same
 GraphMatrixAPI / CommandStack the GUI console uses, so changes appear instantly
@@ -39,7 +42,19 @@ from graphmatrix.log import get_logger
 log = get_logger(__name__)
 
 #: Ops the bridge answers.
-_OPS = ("ping", "summary", "describe", "run", "open", "save", "export", "screenshot")
+_OPS = (
+    "ping",
+    "summary",
+    "describe",
+    "run",
+    "open",
+    "save",
+    "export",
+    "screenshot",
+    "shortcuts",
+    "set_shortcut",
+    "reset_shortcut",
+)
 
 #: Client-side default timeout in seconds.
 DEFAULT_TIMEOUT = 30.0
@@ -515,6 +530,83 @@ class IpcBridge(QObject):
         if not pm.save(str(out)):
             raise RuntimeError(f"failed to save screenshot to {out}")
         return {"path": str(out), "width": pm.width(), "height": pm.height()}
+
+    # -- keybindings ---------------------------------------------------------
+    def _shortcut_entry(self, spec) -> dict:
+        registry = self.window.registry
+        current = registry.shortcut_list(spec.id)
+        defaults = registry.default_shortcut_list(spec.id)
+        return {
+            "action_id": spec.id,
+            "label": spec.text,
+            "menu": spec.menu or "",
+            "shortcuts": current,
+            "defaults": defaults,
+            "customized": current != defaults,
+        }
+
+    def _shortcut_map(self) -> dict:
+        from PySide6.QtGui import QKeySequence
+
+        from graphmatrix.ui.actions import key_sequence
+        from graphmatrix.ui.shortcuts_dialog import WORKSHEET_SHORTCUTS
+
+        registry = self.window.registry
+        entries = [self._shortcut_entry(spec) for spec in registry.specs()]
+        fixed = []
+        for label, shortcut in WORKSHEET_SHORTCUTS:
+            sequence = key_sequence(shortcut)
+            text = (
+                sequence.toString(QKeySequence.SequenceFormat.NativeText)
+                if sequence is not None
+                else shortcut
+            )
+            fixed.append({"label": label, "shortcuts": [text], "editable": False})
+        return {"shortcuts": entries, "fixed": fixed}
+
+    def _op_shortcuts(self, req: dict) -> dict:
+        """List effective and default shortcuts for every registry action."""
+        return self._shortcut_map()
+
+    def _op_set_shortcut(self, req: dict) -> dict:
+        """Rebind one action (or clear it with an empty shortcut)."""
+        from graphmatrix.ui.actions import key_sequence
+
+        registry = self.window.registry
+        action_id = str(req.get("action_id", "")).strip()
+        if action_id not in {spec.id for spec in registry.specs()}:
+            raise ValueError(f"unknown action_id {action_id!r}")
+        raw = req.get("shortcut")
+        if raw is None:
+            raise ValueError("op 'set_shortcut' requires 'shortcut'")
+        text = str(raw).strip()
+        if text:
+            sequence = key_sequence(text)
+            if sequence is None or sequence.isEmpty():
+                raise ValueError(f"invalid shortcut {text!r}")
+            owner = registry.shortcut_owner(sequence, exclude=action_id)
+            if owner is not None:
+                raise ValueError(
+                    f"shortcut {text!r} is already used by {owner.id} ({owner.text})"
+                )
+            registry.set_shortcut(action_id, sequence)
+        else:
+            registry.set_shortcut(action_id, None)
+        spec = next(spec for spec in registry.specs() if spec.id == action_id)
+        return {"action": self._shortcut_entry(spec)}
+
+    def _op_reset_shortcut(self, req: dict) -> dict:
+        """Restore one action's default shortcut(s), or all when id is omitted."""
+        registry = self.window.registry
+        action_id = str(req.get("action_id", "")).strip()
+        if action_id:
+            if action_id not in {spec.id for spec in registry.specs()}:
+                raise ValueError(f"unknown action_id {action_id!r}")
+            registry.reset_shortcut(action_id)
+            spec = next(spec for spec in registry.specs() if spec.id == action_id)
+            return {"action": self._shortcut_entry(spec)}
+        registry.reset_all_shortcuts()
+        return self._shortcut_map()
 
 
 # -- client side (no Qt required) -------------------------------------------

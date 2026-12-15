@@ -13,8 +13,9 @@ project opened in the server's own process;
 *live tools* (``live_summary``, ``live_describe``, ``live_create_graph``,
 ``live_add_plot``, ``live_set_graph_type``, ``live_add_data``,
 ``live_set_property``, ``live_delete_graph``, ``live_save``, ``live_export``,
-``live_run``, ``live_open``, ``live_screenshot``, ``live_digitize``) act on the GraphMatrix
-window that is running on this machine. They are the intended path for an
+``live_run``, ``live_open``, ``live_screenshot``, ``live_digitize``,
+``live_list_shortcuts``, ``live_set_shortcut``, ``live_reset_shortcut``) act on
+the GraphMatrix window that is running on this machine. They are the intended path for an
 assistant that should drive the application the user is looking at: changes
 land in the open project, are undoable with Ctrl+Z, and are visible at once.
 """
@@ -679,6 +680,56 @@ def live_screenshot(path: str) -> dict[str, Any]:
     return request("screenshot", path=path)
 
 
+def live_list_shortcuts(query: str = "") -> dict[str, Any]:
+    """List the live window's keybindings, optionally filtered by ``query``.
+
+    Requires a running GraphMatrix window; there is no standalone fallback.
+    Each editable entry has ``action_id``, ``label``, ``menu``, current
+    ``shortcuts``, ``defaults`` and ``customized``. Worksheet-only shortcuts
+    are returned separately under ``fixed`` and cannot be rebound.
+    """
+    data = _gui("shortcuts")
+    text = query.strip().lower()
+    if not text:
+        return data
+
+    def matches(entry: dict[str, Any]) -> bool:
+        haystack = " ".join(
+            [
+                str(entry.get("action_id", "")),
+                str(entry.get("label", "")),
+                str(entry.get("menu", "")),
+                *[str(item) for item in entry.get("shortcuts", [])],
+            ]
+        ).lower()
+        return text in haystack
+
+    return {
+        "shortcuts": [entry for entry in data["shortcuts"] if matches(entry)],
+        "fixed": [entry for entry in data["fixed"] if matches(entry)],
+    }
+
+
+def live_set_shortcut(action_id: str, shortcut: str) -> dict[str, Any]:
+    """Rebind a menu/toolbar action in the running GUI.
+
+    ``action_id`` comes from :func:`live_list_shortcuts` (e.g.
+    ``export.graph``); ``shortcut`` is a portable combo like ``Ctrl+Alt+E``
+    (empty string clears the binding). Conflicts with another action are
+    refused. Requires a running GraphMatrix window; the change applies
+    immediately there and is saved for the next launch.
+    """
+    return _gui("set_shortcut", action_id=action_id, shortcut=shortcut)
+
+
+def live_reset_shortcut(action_id: str = "") -> dict[str, Any]:
+    """Restore one action's default shortcut, or all bindings if omitted.
+
+    Requires a running GraphMatrix window.
+    """
+    return _gui("reset_shortcut", action_id=action_id)
+
+
 mcp = _make_mcp() if FastMCP is not None else None
 
 if mcp is not None:
@@ -701,6 +752,9 @@ if mcp is not None:
     mcp.tool(live_open)
     mcp.tool(live_digitize)
     mcp.tool(live_screenshot)
+    mcp.tool(live_list_shortcuts)
+    mcp.tool(live_set_shortcut)
+    mcp.tool(live_reset_shortcut)
 
 
 def build_parser() -> argparse.ArgumentParser:

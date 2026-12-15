@@ -422,7 +422,7 @@ class WelcomePanel(QWidget):
             ("Ctrl+S", "Save project"),
             ("Ctrl+Z", "Undo"),
             ("Ctrl+Shift+P", "Command palette"),
-            ("F1", "All shortcuts"),
+            ("F1 / Ctrl+Shift+K", "All shortcuts"),
             ("F2", "Rename"),
             ("Ctrl+Alt+N / C", "Add row / column"),
         )

@@ -303,8 +303,65 @@ def test_mcp_server_exposes_the_live_graph_tools():
         "live_delete_graph",
         "live_save",
         "live_export",
+        "live_list_shortcuts",
+        "live_set_shortcut",
+        "live_reset_shortcut",
     ):
         assert callable(getattr(mcp_server, name)), name
+
+
+def test_live_shortcut_tools_delegate_to_the_live_window(monkeypatch):
+    from graphmatrix import mcp_server
+
+    calls: list[tuple[str, dict]] = []
+
+    def fake_gui(op, **payload):
+        calls.append((op, payload))
+        if op == "shortcuts":
+            return {
+                "shortcuts": [
+                    {
+                        "action_id": "export.graph",
+                        "label": "Export Active Graph...",
+                        "menu": "Export",
+                        "shortcuts": ["Ctrl+E"],
+                    },
+                    {
+                        "action_id": "tools.palette",
+                        "label": "Command Palette...",
+                        "menu": "Tools",
+                        "shortcuts": ["Ctrl+Shift+P"],
+                    },
+                ],
+                "fixed": [],
+            }
+        return {"action": {"action_id": payload.get("action_id")}}
+
+    monkeypatch.setattr(mcp_server, "_gui", fake_gui)
+    data = mcp_server.live_list_shortcuts("export")
+    assert [entry["action_id"] for entry in data["shortcuts"]] == ["export.graph"]
+    assert mcp_server.live_list_shortcuts("nomatch")["shortcuts"] == []
+    mcp_server.live_set_shortcut("export.graph", "Ctrl+Alt+E")
+    mcp_server.live_reset_shortcut("export.graph")
+    assert calls[-2:] == [
+        ("set_shortcut", {"action_id": "export.graph", "shortcut": "Ctrl+Alt+E"}),
+        ("reset_shortcut", {"action_id": "export.graph"}),
+    ]
+
+
+def test_live_shortcut_tools_require_a_running_window(monkeypatch):
+    from graphmatrix import mcp_server
+
+    def no_live_instance(op, **payload):
+        raise RuntimeError("no running GraphMatrix instance to talk to")
+
+    monkeypatch.setattr(mcp_server, "_gui", no_live_instance)
+    with pytest.raises(RuntimeError, match="no running GraphMatrix instance"):
+        mcp_server.live_list_shortcuts()
+    with pytest.raises(RuntimeError, match="no running GraphMatrix instance"):
+        mcp_server.live_set_shortcut("export.graph", "Ctrl+Alt+E")
+    with pytest.raises(RuntimeError, match="no running GraphMatrix instance"):
+        mcp_server.live_reset_shortcut()
 
 
 def test_live_call_embeds_arguments_as_python_literals(monkeypatch):

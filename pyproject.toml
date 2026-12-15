@@ -25,7 +25,15 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=7.4", "pyinstaller>=6.0", "ruff>=0.9", "mypy>=1.10"]
+dev = ["pytest>=7.4", "pyinstaller>=6.0", "ruff>=0.9", "ty>=0.0.93", "pre-commit>=3.5"]
+docs = [
+    "sphinx>=7",
+    "myst-parser>=3",
+    "sphinx-gallery>=0.18",
+    "pydata-sphinx-theme>=0.15",
+    "sphinx-design>=0.6",
+    "marimo>=0.20",
+]
 hdf5 = ["h5py>=3.8"]
 mcp = ["fastmcp>=2.0"]
 plot3d = ["pyvista>=0.44", "pyvistaqt>=0.12"]
@@ -48,13 +56,11 @@ testpaths = ["tests"]
 pythonpath = ["src"]
 addopts = "-q"
 
-[tool.mypy]
-python_version = "3.10"
-ignore_missing_imports = true
+[tool.ty.src]
 # A ratchet, not the whole tree: these modules are type-clean today and must
-# stay that way. Widen `files` as each package is brought to zero errors
-# (`mypy src/graphmatrix` still reports the rest).
-files = [
+# stay that way. Widen `include` as each package is brought to zero errors
+# (`ty check src/graphmatrix` still reports the rest).
+include = [
     "src/graphmatrix/log.py",
     "src/graphmatrix/core/model",
     "src/graphmatrix/core/commands.py",
@@ -78,5 +84,6 @@ ignore = [
 
 [tool.ruff.lint.per-file-ignores]
 "tests/*" = ["S101", "S104", "S102", "S110", "BLE001", "SIM105"]  # test helpers
+"docs/notebooks/*.py" = ["B018"]  # final cell expressions render marimo output
 "**/__init__.py" = ["F401"]  # re-exports
 "src/graphmatrix/mcp_server.py" = ["S104"]  # --host 0.0.0.0 is the user's choice

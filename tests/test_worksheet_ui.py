@@ -323,3 +323,44 @@ def test_fill_column_generates_a_range_with_an_expression(qapp, monkeypatch):
     commands.undo()
     assert column.float_data().tolist() == [10.0, 20.0, 30.0]
     view.deleteLater()
+
+
+def test_set_formula_dialog_shows_status_and_applies(qapp, monkeypatch):
+    """Set Formula reports valid/invalid input live, like the fill dialog."""
+    from graphmatrix.ui import worksheet_view
+
+    sheet, commands, view = make_view()
+    column = sheet.column("Y1")
+
+    dialog = worksheet_view.FormulaDialog(sheet, column)
+    dialog.expression.setText("2*X1+1")
+    assert dialog.preview.text() == "3 value(s): 1, 3, 5"
+    dialog.expression.setText("bogus")
+    assert "⚠" in dialog.preview.text() and "unknown name" in dialog.preview.text()
+    dialog.expression.setText("X1[99]")
+    assert "⚠" in dialog.preview.text()
+    dialog.expression.setText("3*X1")
+    assert dialog.preview.text() == "3 value(s): 0, 3, 6"
+
+    class Stub:
+        def __init__(self, *_args, **_kwargs) -> None:
+            class Expression:
+                def text(self) -> str:
+                    return "2*X1+1"
+
+            self.expression = Expression()
+
+        def exec(self) -> int:
+            return 1
+
+        def values(self) -> np.ndarray:
+            return np.array([1.0, 3.0, 5.0])
+
+    monkeypatch.setattr(worksheet_view, "FormulaDialog", Stub)
+    view._set_formula(column)
+    assert column.float_data().tolist() == [1.0, 3.0, 5.0]
+    assert column.formula == "2*X1+1"
+    commands.undo()
+    assert column.float_data().tolist() == [10.0, 20.0, 30.0]
+    assert column.formula == ""
+    view.deleteLater()

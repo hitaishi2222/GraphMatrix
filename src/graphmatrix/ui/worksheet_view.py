@@ -51,6 +51,7 @@ from graphmatrix.core.model import (
     ColumnType,
     FormulaError,
     Worksheet,
+    evaluate_column_formula,
     generate_values,
 )
 
@@ -806,26 +807,15 @@ class WorksheetView(QWidget):
             self.commands.push(SetColumnInfoCommand(self.sheet, column, decimal=value))
 
     def _set_formula(self, column: Column) -> None:
-        text, ok = QInputDialog.getText(
-            self,
-            "Apply Formula",
-            "Formula (column names, e.g. sin(X1)+2).\n"
-            "It is applied now and saved with the column, but not recalculated "
-            "automatically:",
-            text=column.formula,
-        )
-        if not ok:
+        dialog = FormulaDialog(self.sheet, column, self)
+        if not dialog.exec():
             return
+        text = dialog.expression.text()
         if not text.strip():
             self.commands.push(SetColumnInfoCommand(self.sheet, column, formula=""))
             return
         try:
-            values = np.asarray(
-                __import__(
-                    "graphmatrix.core.model.formula",
-                    fromlist=["evaluate_column_formula"],
-                ).evaluate_column_formula(self.sheet, text, max(self.sheet.num_rows, 1))
-            )
+            values = dialog.values()
         except FormulaError as exc:
             QMessageBox.warning(self, "Formula error", str(exc))
             return
@@ -933,12 +923,81 @@ class GenerateValuesDialog(QDialog):
         try:
             values = self.values()
         except FormulaError as exc:
-            self.preview.setText(f"⚠ {exc}")
-            self.preview.setStyleSheet("color: palette(placeholder-text);")
+            _show_status_error(self.preview, exc)
             return
-        shown = ", ".join(f"{v:g}" for v in values[:4])
-        more = f", … {values[-1]:g}" if values.size > 4 else ""
-        self.preview.setText(f"{values.size} value(s): {shown}{more}")
+        _show_values_status(self.preview, values)
+
+
+class FormulaDialog(QDialog):
+    """Apply a column formula with the same live status as the fill dialog."""
+
+    def __init__(self, sheet: Worksheet, column: Column, parent=None) -> None:
+        super().__init__(parent)
+        self.sheet = sheet
+        self.setWindowTitle(f"Set Formula — {column.name}")
+
+        self.expression = QLineEdit(column.formula)
+        self.expression.setPlaceholderText("e.g. sin(X1)+2")
+        self.expression.setToolTip("Formula using column names, e.g. sin(X1)+2")
+        self.preview = QLabel()
+        self.preview.setWordWrap(True)
+
+        form = QFormLayout()
+        form.addRow("Formula:", self.expression)
+        form.addRow(
+            QLabel(
+                "It is applied now and saved with the column, but not "
+                "recalculated automatically."
+            )
+        )
+        form.addRow(self.preview)
+
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
+        )
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout = QVBoxLayout(self)
+        layout.addLayout(form)
+        layout.addWidget(buttons)
+
+        self.expression.textChanged.connect(self._update_preview)
+        self._update_preview()
+
+    def values(self) -> np.ndarray:
+        """The formula's values; raises FormulaError with the reason."""
+        try:
+            return evaluate_column_formula(
+                self.sheet, self.expression.text(), max(self.sheet.num_rows, 1)
+            )
+        except FormulaError:
+            raise
+        except Exception as exc:  # any runtime failure is a formula error
+            raise FormulaError(str(exc)) from exc
+
+    def _update_preview(self) -> None:
+        if not self.expression.text().strip():
+            self.preview.setStyleSheet("")
+            self.preview.setText("Empty formula clears the stored formula.")
+            return
+        try:
+            values = self.values()
+        except FormulaError as exc:
+            _show_status_error(self.preview, exc)
+            return
+        _show_values_status(self.preview, values)
+
+
+def _show_values_status(label: QLabel, values: np.ndarray) -> None:
+    shown = ", ".join(f"{v:g}" for v in values[:4])
+    more = f", … {values[-1]:g}" if values.size > 4 else ""
+    label.setStyleSheet("")
+    label.setText(f"{values.size} value(s): {shown}{more}")
+
+
+def _show_status_error(label: QLabel, exc: Exception) -> None:
+    label.setStyleSheet("color: palette(placeholder-text);")
+    label.setText(f"⚠ {exc}")
 
 
 def _number_edit(value: float) -> QDoubleSpinBox:

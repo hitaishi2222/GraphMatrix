@@ -1,0 +1,210 @@
+# Scripting and plugin API
+
+GraphMatrix exposes a Qt-free core. The embedded Python console, macros, headless
+pipelines, MCP sessions, and plugins all use the same objects and commands.
+
+## Console namespace
+
+**Tools → Python Console** and **Tools → Run Script…** provide:
+
+| Name | Value |
+| --- | --- |
+| `api` | `GraphMatrixAPI` bound to the open project and command stack |
+| `project` | current `Project` |
+| `np`, `numpy`, `scipy`, `math` | scientific libraries |
+| `Project`, `Workbook`, `Worksheet`, `Column`, `ColumnType` | model classes |
+| `Graph`, `Layer`, `PlotSpec`, `PlotStyle`, `AxisScale` | graph model classes |
+| `ReferenceLine`, `Annotation`, `LINE_STYLES` | graph style helpers |
+
+Model changes made through the API and commands are undoable. The command stack
+keeps 500 steps by default.
+
+## GraphMatrixAPI
+
+| Method | Purpose |
+| --- | --- |
+| `new_project(name)` | Replace the current project. |
+| `add_workbook(name)` / `add_worksheet(book, name)` | Create workbooks and sheets. |
+| `add_column(source, name, type, data, units, comment, mask)` | Add a typed column. |
+| `import_data(path, book_name=None)` | Import a workbook from disk. |
+| `add_graph(name, source, x, y, ...)` | Create a graph and optional first plot. |
+| `create_graph(name, **kwargs)` | Create any graph template with full keyword options. |
+| `set_graph_type(graph, type, panels, rows, cols)` | Change a graph template. |
+| `set_property(graph, key, value, panel=1)` | Set a graph or panel property. |
+| `add_plot(graph, source, x, y, style, legend, z, cmap, panel, y_axis)` | Add a series. |
+| `sheet(source)` / `graph(name)` / `column(source, name)` | Resolve objects by name. |
+| `describe_project()` | Machine-readable map of data, graphs, and capabilities. |
+| `describe(source, column)` | Descriptive statistics for one column. |
+| `fit(model, source, x, y, yerr, p0, x_min, x_max)` | Nonlinear fit with lmfit. |
+| `linear_fit` / `polynomial_fit` | Regression with optional X window. |
+| `find_peaks(source, x, y, **kwargs)` | Peak detection with optional integration. |
+| `batch_stats()` | Summary statistics for every numeric column. |
+| `digitize(image_path, x_anchors, y_anchors, **kwargs)` | Digitize a curve into columns. |
+| `save(path)` / `load(path)` | Save or replace the current project. |
+
+Example:
+
+```python
+import numpy as np
+
+api.add_workbook("Demo")
+api.add_worksheet("Demo", "Sheet1")
+x = np.linspace(0, 2 * np.pi, 200)
+api.add_column("Demo/Sheet1", "X", "X", data=x, units="rad")
+api.add_column("Demo/Sheet1", "Y", "Y", data=np.sin(x))
+api.add_graph("Signal", source="Demo/Sheet1", x="X", y="Y", style="line")
+api.set_property("Signal", "y_label", "amplitude")
+```
+
+## Project model and versions
+
+`Project` stores workbooks, graphs, and named versions. Version methods:
+
+- `create_version(name, note="")` stores a snapshot without nested versions.
+- `restore_version(name)` replaces current project content with the snapshot.
+- `delete_version(name)` removes a snapshot.
+- `rename_version(old, new)` validates and renames a snapshot.
+
+`Project.save(path)` writes the atomic `.rsproj` archive and
+`Project.open(path)` validates format version and archive structure. `Project`
+also exposes `unique_name(name)`, workbook/graph lookup methods, and
+`to_dict`/`from_dict` serialization used by the file format and reports.
+
+## Graph templates and styles
+
+`GraphType`, `PlotStyle`, and `LINE_STYLES` mirror the UI:
+
+- Graph types: `simple`, `stack`, `stack-line`, `double-y`, `x-twin`, `grid`
+- Plot styles: `line`, `scatter`, `line+symbol`, `bar`, `area`, `step`,
+  `errorbar`, `color-mapped scatter`, `heatmap`, `contour`, `3d scatter`,
+  `3d surface`
+- Line styles: `solid`, `dash`, `dot`, `dashdot`, `longdash`
+
+`PlotSpec` also accepts `yerr`, `xerr`, `color`, `line_width`, `symbol`,
+`symbol_size`, `legend`, `y_axis`, `z`, and `cmap`. Annotations use axes-fraction
+coordinates (`x`, `y`, `color`, `size`). Reference lines store orientation
+(`h`/`v`), position, color, width, line style, and label.
+
+## Core analysis modules
+
+| Module | Functions |
+| --- | --- |
+| `analysis.descriptive` | `summarize`, `summarize_columns`, `batch_summary` |
+| `analysis.regression` | `linear_fit`, `polynomial_fit`, `multiple_regression` with `x_min`/`x_max` |
+| `analysis.fitting` | `fit_model`, `fit_custom`, `available_models`; models: Exponential Decay, Exponential Growth, Gaussian, Log-Normal, Lorentzian, Power Law, Sigmoid, Sinusoid, Step |
+| `analysis.peaks` | `find_peaks_result` with prominence, distance, optional integration |
+| `analysis.deconvolution` | `deconvolve`, `deconvolve_auto` for Gaussian or Lorentzian peaks |
+| `analysis.ranged` | `slope_between` with optional X bounds |
+| `analysis.signal` | Savitzky-Golay, moving average, Butterworth low/high-pass, FFT spectrum, derivative, integrate, interpolate; baseline correction: polynomial, linear, ALS, rolling ball, rubber band, median |
+| `analysis.statistics` | independent, paired, and one-sample t-tests; one-way ANOVA; Pearson and Spearman correlation; correlation matrix; histogram |
+| `analysis.digitize` | `digitize_curve`, `anchor_pairs` with linear or log axes, colour isolation, X range restriction |
+
+`AnalysisResult` carries `tables`, `summary`, `curves`, `notes`, and text output.
+Analysis dialogs can add curves back as columns or plot them on the active graph.
+
+## Recipes
+
+A recipe stores an operation and its parameters without data. Supported
+operations:
+
+- `descriptive`
+- `regression` (`mode`, `degree`, `x_min`, `x_max`)
+- `fit` (`model`, `x_min`, `x_max`)
+- `peaks` (`prominence`, `distance`, `integrate`)
+- `deconvolution` (`kind`, `centers`)
+- `signal` (`operation`, `window`, `order`, `cutoff`, `points`, `lam`, `baseline_method`)
+- `slope` (`x0`, `x1`)
+- `digitize` (`image_path`/`image`, anchors, threshold, color, tolerance, scales)
+
+```python
+from graphmatrix.core.recipes import Recipe, run_recipe, save_recipe
+
+recipe = Recipe("signal", {"operation": "Baseline (ALS)", "lam": 1e6})
+result = run_recipe(recipe, x, y)
+save_recipe(recipe, "baseline.json")
+```
+
+`graphmatrix.core.batch.process_files` runs a callback over imported files.
+`run_recipe_over_files` imports each file, runs a recipe, and writes a text
+report and figure.
+
+## Provenance and reports
+
+- `ProvenanceLog` subscribes to commands, records analysis results and notes, and
+  writes `methods.md` and JSON.
+- `graphmatrix.core.code_export.project_to_script(project)` generates a script
+  that rebuilds workbooks and graphs through the API.
+- `graphmatrix.core.report.export_analysis_bundle(project, provenance, out_dir)`
+  writes the project file, CSV data, `reproduce.py`, PDF/PNG figures, and optional
+  `methods.md` and `provenance.json`.
+
+## Graph style templates
+
+`graphmatrix.core.templates` provides:
+
+- `graph_to_template(graph)`
+- `apply_template(graph, template)` (changes style, not data or source)
+- `save_template(graph, path)` and `load_template(path)` for `.rstpl`/JSON files
+
+## Custom importers
+
+Plugins can register a sheet reader for one or more extensions:
+
+```python
+from graphmatrix.core.io.importer import register_importer
+
+register_importer([".xy"], my_reader)  # my_reader(path) -> Worksheet
+```
+
+Built-in extensions: `.csv`, `.tsv`, `.txt`, `.dat`, `.xlsx`, `.xlsm`,
+`.parquet`, `.h5`, `.hdf5`, `.nc`. Legacy `.xls` returns a message asking for
+`.xlsx`. Importers also support encoding choice, delimiter/header/skip-row
+options for text files, `Name (units)` headers, duplicate header uniquifying,
+and Latin-1 fallback when UTF-8 fails.
+
+## Plugins
+
+A plugin is any module under `graphmatrix.plugins` exposing `register(context)`.
+The loader discovers modules at startup and reports failures without stopping
+the application.
+
+`PluginContext` provides:
+
+- `window`: the `MainWindow`
+- `registry`: `ActionRegistry`
+- `commands`: `CommandStack`
+- `plugins_menu`: the **Plugins** menu
+
+The bundled `graphmatrix.plugins.hello` adds a **Say Hello** action. Copy it as a
+starting point:
+
+```python
+from graphmatrix.ui.actions import ActionSpec
+
+
+def register(context) -> None:
+    action = context.registry.register(
+        ActionSpec(id="plugin.example.hello", text="Say Hello"),
+        lambda: context.window.statusBar().showMessage("Hello", 3000),
+    )
+    context.plugins_menu.addAction(action)
+```
+
+Plugins should import PySide6 only in UI code and keep data operations in core
+modules. Module names starting with `_` and the loader itself are skipped.
+
+## Macros and command stack
+
+- **Tools → Record Macro** records model commands.
+- **Tools → Save Recorded Macro…** writes a runnable script.
+- **Tools → Run Script…** executes it against the active project.
+- `graphmatrix.core.scripting.record.MacroRecorder` exposes the same mechanism
+  programmatically.
+- `CommandStack` supports `push`, `undo`, `redo`, change listeners, and limit
+  configuration.
+
+## MCP and headless access
+
+The MCP `run` tool and `GraphMatrixAPI` session tools use the same API in a
+standalone process. Live tools use the running window's IPC bridge. See the
+[MCP guide](mcp.md) and [CLI reference](cli.md).
