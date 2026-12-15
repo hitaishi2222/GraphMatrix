@@ -16,7 +16,7 @@ pytest.importorskip("PySide6")
 from PySide6.QtGui import QKeySequence
 from PySide6.QtWidgets import QApplication
 
-from graphmatrix.ui.actions import key_sequence
+from graphmatrix.ui.actions import key_sequence, shortcut_text
 
 
 @pytest.fixture(scope="module")
@@ -320,7 +320,7 @@ def test_toolbar_exports_next_to_import(window):
     action = window.registry.action("export.graph")
     assert not action.icon().isNull()
     assert action.iconText() == "Export"
-    assert "Ctrl+E" in action.toolTip()
+    assert shortcut_text("Ctrl+E") in action.toolTip()
     assert not action.isEnabled()  # no graph open yet
     window._action_sample_data()
     window._action_add_graph()

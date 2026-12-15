@@ -238,6 +238,18 @@ _ACTION_SHORT_TEXT = {
     "analyze.fit": "Fit",
 }
 
+#: Secondary toolbar actions stay icon-only so the row fits a 1366-wide
+#: laptop on every platform; their tooltips carry the labels.
+_TOOLBAR_ICON_ONLY = {
+    "edit.undo",
+    "edit.redo",
+    "data.add_workbook",
+    "data.add_worksheet",
+    "data.add_graph",
+    "data.sample",
+    "analyze.fit",
+}
+
 
 def _normalized_export_path(path: str, default: str = "pdf") -> str:
     """Give ``path`` a supported export extension, defaulting to ``.pdf``.
@@ -798,6 +810,10 @@ class MainWindow(QMainWindow):
         version_button.setMenu(self._version_menu)
         toolbar.addWidget(version_button)
         self._version_button = version_button
+        for action_id in _TOOLBAR_ICON_ONLY:
+            button = toolbar.widgetForAction(self.registry.action(action_id))
+            if isinstance(button, QToolButton):
+                button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
         self.toolbar = toolbar
         view_menu = getattr(self, "_view_menu", None)
         if view_menu is not None:
