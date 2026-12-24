@@ -8,9 +8,10 @@ revisioned scene patching while dragging.
 
 from __future__ import annotations
 
+import math
 import os
 import sys
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -27,6 +28,7 @@ from graphmatrix.core.commands import (
     AddLayerCommand,
     AddPlotCommand,
     SetAttributesCommand,
+    SetCellValueCommand,
     SetGraphTypeCommand,
 )
 from graphmatrix.core.io.export import export_graph
@@ -37,8 +39,12 @@ from graphmatrix.core.model import (
     PlotSpec,
     PlotStyle,
 )
+from graphmatrix.core.plot_themes import APP_CANVAS_THEMES
 
+from .actions import ActionRegistry, default_registry
 from .analysis_ui import ANALYSIS_TOOLS
+from .chart_ux import ShapeKind
+from .command_palette import CommandPaletteState
 from .document import EditorState
 from .interactions import EditorController, InteractionOutcome
 from .layout import FigureLayout
@@ -72,13 +78,18 @@ class GraphMatrixGPUIApp(App):
         init=False, default_factory=dict, repr=False
     )
     _worksheet_view: Any = field(init=False, repr=False, default=None)
+    _worksheet_editor: Any = field(init=False, repr=False, default=None)
     _worksheet_scene: Any = field(init=False, repr=False, default=None)
     _worksheet_dirty: bool = field(init=False, default=False)
     _worksheet_message: str = field(init=False, default="")
+    _actions: ActionRegistry | None = field(init=False, repr=False, default=None)
+    _palette: CommandPaletteState | None = field(init=False, repr=False, default=None)
 
     def __post_init__(self) -> None:
         self.state.app_theme = self.app_theme
         self._controller = EditorController(self.state)
+        self._actions = default_registry()
+        self._palette = CommandPaletteState(self._actions)
         self.title = "GraphMatrix — GPUI"
         self.sidebar_title = "GraphMatrix"
         self.sidebar_subtitle = "GPUI WYSIWYG experiment"
@@ -118,6 +129,7 @@ class GraphMatrixGPUIApp(App):
                 ),
                 self._toolbar_node(),
                 ui.text(self.status_message, id="figure-status", tone="secondary"),
+                self._palette_container_node(),
                 ui.wrap(
                     [
                         self._canvas_node(),
@@ -156,11 +168,95 @@ class GraphMatrixGPUIApp(App):
                 ),
                 ui.button("H-line", id="toolbar-hline", action="ui.add_hline"),
                 ui.button("V-line", id="toolbar-vline", action="ui.add_vline"),
+                ui.button("Trend", id="toolbar-draw-trend", action="ui.draw.trendline"),
+                ui.button("Box", id="toolbar-draw-box", action="ui.draw.rectangle"),
+                ui.button(
+                    "Ellipse", id="toolbar-draw-ellipse", action="ui.draw.ellipse"
+                ),
+                ui.button("Text", id="toolbar-draw-text", action="ui.draw.text"),
+                ui.button("Arrow", id="toolbar-draw-arrow", action="ui.draw.arrow"),
+                ui.button(
+                    "Commands",
+                    id="toolbar-palette",
+                    action="ui.command_palette",
+                    selected=bool(self._palette and self._palette.is_open),
+                ),
                 ui.button("Save", id="toolbar-save", action="ui.save"),
                 ui.button("Export", id="toolbar-export", action="ui.export"),
             ],
             gap=6.0,
         )
+
+    def _palette_container_node(self) -> Any:
+        palette = self._palette
+        if palette is None or not palette.is_open:
+            return ui.text("", id="palette-content")
+        results: list[Any] = []
+        for index, spec in enumerate(palette.results[:10]):
+            shortcut = palette.registry.shortcut_for(spec.id)
+            label = f"{spec.label} ({shortcut})" if shortcut else spec.label
+            if index == palette.selected_index:
+                label = "▶ " + label
+            results.append(
+                ui.button(
+                    label,
+                    id=f"palette-result-{spec.id}",
+                    action="ui.palette_run",
+                    selected=index == palette.selected_index,
+                    disabled=not spec.enabled,
+                )
+            )
+        if not results:
+            results.append(ui.text("No matching commands.", tone="secondary"))
+        return ui.vstack(
+            [
+                ui.card(
+                    [
+                        ui.text_input(
+                            id="palette-query",
+                            label="Command",
+                            value=palette.query,
+                            placeholder="Type a command…",
+                            action="ui.palette_query",
+                            commit_action="ui.palette_confirm",
+                            help=(
+                                "Type to filter; Enter runs the selected result; "
+                                "click a result below."
+                            ),
+                        ),
+                        ui.vstack(results, id="palette-results", gap=4.0),
+                        ui.button(
+                            "Close", id="palette-close", action="ui.palette_close"
+                        ),
+                    ],
+                    title="Command Palette",
+                )
+            ],
+            id="palette-content",
+            gap=4.0,
+        )
+
+    def _palette_results_node(self) -> Any:
+        palette = self._palette
+        results: list[Any] = []
+        if palette is not None:
+            for index, spec in enumerate(palette.results[:10]):
+                shortcut = palette.registry.shortcut_for(spec.id)
+                label = f"{spec.label} ({shortcut})" if shortcut else spec.label
+                if index == palette.selected_index:
+                    label = "▶ " + label
+                results.append(
+                    ui.button(
+                        label,
+                        id=f"palette-result-{spec.id}",
+                        action="ui.palette_run",
+                        selected=index == palette.selected_index,
+                        disabled=not spec.enabled,
+                    )
+                )
+        if not results:
+            results.append(ui.text("No matching commands.", tone="secondary"))
+        return ui.vstack(results, id="palette-results", gap=4.0)
 
     def _canvas_node(self) -> Any:
         if self._scene is not None:
@@ -206,6 +302,9 @@ class GraphMatrixGPUIApp(App):
         hover = None
         if self.state.hover_enabled and self._controller is not None:
             hover = self._controller.last_hover
+        crosshair = None
+        if self.state.hover_enabled and self._controller is not None:
+            crosshair = self._controller.last_crosshair
         editing = None
         if self.state.editing_id:
             editing = {"id": self.state.editing_id, "text": self.state.edit_buffer}
@@ -213,6 +312,7 @@ class GraphMatrixGPUIApp(App):
             layout,
             revision=revision,
             hover=hover,
+            crosshair=crosshair,
             editing=editing,
             selection=self.state.selection,
         )
@@ -259,6 +359,16 @@ class GraphMatrixGPUIApp(App):
                     placeholder="blank = ./Graph1.png",
                     commit_action="ui.set_export_path",
                 ),
+                ui.select(
+                    id="app-theme",
+                    label="Theme",
+                    value=self.state.app_theme,
+                    options=[
+                        (preset_id, preset_id.replace("-", " ").title())
+                        for preset_id in sorted(APP_CANVAS_THEMES)
+                    ],
+                    action="ui.set_theme",
+                ),
                 ui.hstack(
                     [
                         ui.button("Save", id="project-save", action="ui.save"),
@@ -271,7 +381,8 @@ class GraphMatrixGPUIApp(App):
         )
 
     def _figure_card(self, graph: Graph) -> Any:
-        layer = graph.first_layer
+        layer = self._selected_layer() or graph.first_layer
+        layer_number = graph.layers.index(layer) + 1 if layer in graph.layers else 1
         return ui.card(
             [
                 ui.text_input(
@@ -296,26 +407,56 @@ class GraphMatrixGPUIApp(App):
                 ),
                 ui.text_input(
                     id="figure-xlabel",
-                    label="X label",
+                    label=f"X label (layer {layer_number})",
                     value=str(layer.x_label or ""),
                     commit_action="ui.set_x_label",
                 ),
                 ui.text_input(
                     id="figure-ylabel",
-                    label="Y label",
+                    label=f"Y label (layer {layer_number})",
                     value=str(layer.y_label or ""),
                     commit_action="ui.set_y_label",
                 ),
+                ui.text_input(
+                    id="figure-y2label",
+                    label=f"Y2 label (layer {layer_number})",
+                    value=str(layer.y2_label or ""),
+                    commit_action="ui.set_y2_label",
+                ),
+                ui.text_input(
+                    id="figure-xmin",
+                    label="X min (blank = auto)",
+                    value="" if layer.x_min is None else str(layer.x_min),
+                    commit_action="ui.set_x_min",
+                ),
+                ui.text_input(
+                    id="figure-xmax",
+                    label="X max (blank = auto)",
+                    value="" if layer.x_max is None else str(layer.x_max),
+                    commit_action="ui.set_x_max",
+                ),
+                ui.text_input(
+                    id="figure-ymin",
+                    label="Y min (blank = auto)",
+                    value="" if layer.y_min is None else str(layer.y_min),
+                    commit_action="ui.set_y_min",
+                ),
+                ui.text_input(
+                    id="figure-ymax",
+                    label="Y max (blank = auto)",
+                    value="" if layer.y_max is None else str(layer.y_max),
+                    commit_action="ui.set_y_max",
+                ),
                 ui.select(
                     id="figure-xscale",
-                    label="X scale (layer 1)",
+                    label=f"X scale (layer {layer_number})",
                     value=str(AxisScale(layer.x_scale).value),
                     options=[("linear", "Linear"), ("log", "Log")],
                     action="ui.set_x_scale",
                 ),
                 ui.select(
                     id="figure-yscale",
-                    label="Y scale (layer 1)",
+                    label=f"Y scale (layer {layer_number})",
                     value=str(AxisScale(layer.y_scale).value),
                     options=[("linear", "Linear"), ("log", "Log")],
                     action="ui.set_y_scale",
@@ -452,6 +593,64 @@ class GraphMatrixGPUIApp(App):
                             value=str(spec.line_width),
                             commit_action="ui.set_plot_width",
                         ),
+                        ui.select(
+                            id="plot-symbol",
+                            label="Symbol",
+                            value=str(spec.symbol or ""),
+                            options=[
+                                ("o", "Circle"),
+                                ("s", "Square"),
+                                ("^", "Triangle up"),
+                                ("v", "Triangle down"),
+                                ("d", "Diamond"),
+                                ("+", "Plus"),
+                                ("x", "Cross"),
+                                ("", "None"),
+                            ],
+                            action="ui.set_plot_symbol",
+                        ),
+                        ui.select(
+                            id="plot-yaxis",
+                            label="Y axis",
+                            value=str(getattr(spec, "y_axis", "left") or "left"),
+                            options=[
+                                ("left", "Left"),
+                                ("right", "Right (secondary)"),
+                            ],
+                            action="ui.set_plot_yaxis",
+                        ),
+                    ]
+                )
+        elif kind == "drawing" and element is not None:
+            shape_id = element.meta.get("shape_id") or element.id.split(":", 1)[-1]
+            shape = self.state.drawing(str(shape_id)) if shape_id else None
+            if shape is not None:
+                children.append(
+                    ui.text(f"Drawing: {shape.kind.value}", id="drawing-kind")
+                )
+                if shape.kind is ShapeKind.TEXT:
+                    children.append(
+                        ui.text_input(
+                            id="drawing-text",
+                            label="Text",
+                            value=shape.text,
+                            commit_action="ui.set_drawing_text",
+                        )
+                    )
+                children.extend(
+                    [
+                        ui.text_input(
+                            id="drawing-color",
+                            label="Colour (hex)",
+                            value=shape.color,
+                            commit_action="ui.set_drawing_color",
+                        ),
+                        ui.text_input(
+                            id="drawing-width",
+                            label="Line width",
+                            value=str(shape.line_width),
+                            commit_action="ui.set_drawing_width",
+                        ),
                     ]
                 )
         elif kind == "axis" and element is not None and element.layer_index is not None:
@@ -482,6 +681,7 @@ class GraphMatrixGPUIApp(App):
             "label",
             "plot",
             "axis",
+            "drawing",
         }:
             children.append(
                 ui.button("Delete", id="inspector-delete", action="ui.delete")
@@ -699,59 +899,65 @@ class GraphMatrixGPUIApp(App):
             )
         return ui.card(children, title="Result")
 
+    def _build_worksheet_scene(self) -> Any:
+        from .worksheet_scene import build_scene as build_worksheet_scene
+
+        view = self._worksheet_view
+        if view is None:
+            return None
+        scene = build_worksheet_scene(view, width=SCENE_WIDTH, height=SCENE_HEIGHT)
+        editor = self._worksheet_editor
+        if editor is not None and editor.edit_active:
+            overlay = editor.editing_overlay_nodes()
+            if overlay:
+                scene = replace(scene, nodes=(*scene.nodes, *overlay))
+        return scene
+
     def _ensure_worksheet_scene(self) -> Any:
         try:
+            from .worksheet_editor import WorksheetEditor
             from .worksheet_scene import WorksheetScene
-            from .worksheet_scene import build_scene as build_worksheet_scene
         except Exception:  # noqa: BLE001
             self._worksheet_view = None
+            self._worksheet_editor = None
             self._worksheet_scene = None
             return None
         sheet = self._current_sheet()
         if sheet is None:
             self._worksheet_view = None
+            self._worksheet_editor = None
             self._worksheet_scene = None
             return None
         if self._worksheet_view is not None and self._worksheet_view.worksheet is sheet:
-            if self._worksheet_scene is None:
-                self._worksheet_scene = build_worksheet_scene(
-                    self._worksheet_view,
-                    width=SCENE_WIDTH,
-                    height=SCENE_HEIGHT,
+            if self._worksheet_editor is None:
+                self._worksheet_editor = WorksheetEditor(
+                    self._worksheet_view, self.state.commands
                 )
+            if self._worksheet_scene is None:
+                self._worksheet_scene = self._build_worksheet_scene()
             return self._worksheet_scene
         self._worksheet_view = WorksheetScene(
             sheet, width=SCENE_WIDTH, height=SCENE_HEIGHT
         )
-        self._worksheet_scene = build_worksheet_scene(
-            self._worksheet_view,
-            width=SCENE_WIDTH,
-            height=SCENE_HEIGHT,
+        self._worksheet_editor = WorksheetEditor(
+            self._worksheet_view, self.state.commands
         )
+        self._worksheet_scene = self._build_worksheet_scene()
         self._worksheet_dirty = False
         return self._worksheet_scene
 
     def _worksheet_status_text(self) -> str:
-        view = self._worksheet_view
-        if view is None:
-            return self._worksheet_message
         parts: list[str] = []
-        if view.selected_cell is not None:
-            row, col = view.selected_cell
-            headers = [column.name for column in view.worksheet.columns]
-            name = headers[col] if 0 <= col < len(headers) else f"C{col + 1}"
+        editor = self._worksheet_editor
+        if editor is not None:
+            text = editor.status_text()
+            if text:
+                parts.append(text)
+        if not parts:
             parts.append(
-                f"Selected {name} · row {row + 1} = {view.display_text(row, col)}"
+                "Click a cell, header or row number; arrows/Tab/Enter navigate; "
+                "F2 or typing edits."
             )
-        elif view.selected_column is not None:
-            col = view.selected_column
-            headers = [column.name for column in view.worksheet.columns]
-            name = headers[col] if 0 <= col < len(headers) else f"C{col + 1}"
-            parts.append(f"Selected column {name}")
-        elif view.selected_row is not None:
-            parts.append(f"Selected row {view.selected_row + 1}")
-        else:
-            parts.append("Click a cell, header or row number; arrows navigate.")
         if self._worksheet_message:
             parts.append(self._worksheet_message)
         return " · ".join(parts)
@@ -761,7 +967,8 @@ class GraphMatrixGPUIApp(App):
         header = ui.section_header(
             "Worksheet",
             "Virtualized GPU worksheet grid (GPUI Scene2D). Click cells; "
-            "arrows/Tab/Enter navigate; F2 or typing starts editing (M2).",
+            "arrows/Tab/Enter navigate; F2, typing or double-click edits "
+            "inline (Enter commits, Esc cancels).",
         )
         if scene is None:
             return ui.vstack(
@@ -906,32 +1113,91 @@ class GraphMatrixGPUIApp(App):
         if self._hover_key() != self._last_hover_key:
             self._publish(context, request_id=event.id)
 
+    def _clear_worksheet_cell(self) -> bool:
+        view = self._worksheet_view
+        editor = self._worksheet_editor
+        if view is None or editor is None or view.selected_cell is None:
+            return False
+        row, col = view.selected_cell
+        column = view.worksheet.columns[col] if 0 <= col < view.num_columns else None
+        if column is None or row >= len(column):
+            return False
+        try:
+            blank = view.coerce_value(col, "")
+        except ValueError:
+            return False
+        current = column.get(row)
+        if isinstance(current, float) and math.isnan(current):
+            if isinstance(blank, float) and math.isnan(blank):
+                return False
+        elif current == blank:
+            return False
+        view.prepare_column_for_write(col)
+        self.state.commands.push(SetCellValueCommand(view.worksheet, row, col, blank))
+        view.selected_cell = (row, col)
+        self.state.dirty = True
+        self.state.mark_changed()
+        return True
+
     def _handle_worksheet_scene_event(self, event: Scene2DEvent, context: Any) -> None:
         user_input = event.input
-        view = self._worksheet_view
-        if view is None:
+        if self._worksheet_view is None:
             self._ensure_worksheet_scene()
-            view = self._worksheet_view
-        if view is None:
+        editor = self._worksheet_editor
+        view = self._worksheet_view
+        if editor is None or view is None:
             context.acknowledge(event)
             return
         action: str | None = None
         message = ""
+        was_editing = bool(editor.edit_active)
         try:
             if isinstance(user_input, Scene2DPointerInput):
-                if user_input.phase in ("down", "up"):
-                    action = view.on_pointer(
-                        user_input.phase,
-                        user_input.x,
-                        user_input.y,
-                        user_input.hit_id,
-                    )
+                timestamp = None
+                if user_input.timestamp_ns:
+                    timestamp = user_input.timestamp_ns / 1_000_000_000.0
+                action = editor.on_pointer(
+                    user_input.phase,
+                    user_input.x,
+                    user_input.y,
+                    user_input.hit_id,
+                    timestamp=timestamp,
+                )
             elif isinstance(user_input, Scene2DKeyInput):
                 if user_input.phase == "down":
-                    action = view.on_key(user_input.key, user_input.modifiers)
-                    if action in {"edit", "delete"}:
-                        message = "Cell editing arrives in M2; selection is live now."
+                    mods = {str(item).lower() for item in user_input.modifiers}
+                    primary = bool({"ctrl", "control", "meta", "cmd", "command"} & mods)
+                    shift = "shift" in mods
+                    key_name = str(user_input.key).lower()
+                    if not editor.edit_active and primary and key_name == "z":
+                        undone = self.state.redo() if shift else self.state.undo()
+                        action = "commit" if undone else None
+                        if not undone:
+                            message = (
+                                "Nothing to undo." if not shift else "Nothing to redo."
+                            )
+                    elif not editor.edit_active and primary and key_name == "y":
+                        redone = self.state.redo()
+                        action = "commit" if redone else None
+                        if not redone:
+                            message = "Nothing to redo."
+                    else:
+                        action = editor.on_key(user_input.key, user_input.modifiers)
+                    if (
+                        action is None
+                        and was_editing
+                        and editor.edit_active
+                        and user_input.key in ("Enter", "Tab", "Return")
+                    ):
+                        message = "Invalid number — edit is still active."
+                    if action == "delete":
+                        if self._clear_worksheet_cell():
+                            action = "commit"
+                        else:
+                            message = "Select a cell to clear its value."
             elif isinstance(user_input, Scene2DLifecycleInput):
+                if editor.edit_active:
+                    editor.cancel()
                 context.acknowledge(event)
                 return
         except Exception as exc:  # noqa: BLE001
@@ -940,17 +1206,17 @@ class GraphMatrixGPUIApp(App):
         context.acknowledge(event)
         if action is None and not message:
             return
-        if message:
-            self._worksheet_message = message
+        self._worksheet_message = message
+        if action == "commit":
+            self.state.dirty = True
+            self.state.mark_changed()
         from gpui_toolkit import patch_op
 
         old_scene = self._worksheet_scene
-        from .worksheet_scene import build_scene as build_worksheet_scene
-
-        new_scene = build_worksheet_scene(view, width=SCENE_WIDTH, height=SCENE_HEIGHT)
+        new_scene = self._build_worksheet_scene()
         self._worksheet_scene = new_scene
         ops: list[dict[str, Any]] = []
-        if old_scene is not None:
+        if old_scene is not None and new_scene is not None:
             ops.append(patch_op(old_scene, new_scene))
         ops.append(
             {
@@ -966,6 +1232,22 @@ class GraphMatrixGPUIApp(App):
 
     def on_action(self, event: Any, context: Any) -> None:
         action = event.action or ""
+        payload = dict(getattr(event, "payload", None) or {})
+        if action == "ui.palette_query":
+            context.acknowledge(event)
+            if self._palette is not None:
+                self._palette.set_query(str(_payload_value(payload, "value") or ""))
+            context.patch(
+                [
+                    {
+                        "op": "replace",
+                        "id": "palette-results",
+                        "node": self._palette_results_node().to_spec(),
+                    }
+                ],
+                request_id=getattr(event, "id", None),
+            )
+            return
         context.acknowledge(event)
         publish = self._dispatch_action(action, event)
         if publish:
@@ -1012,6 +1294,41 @@ class GraphMatrixGPUIApp(App):
             return state.add_reference_line("h") is not None
         if action == "ui.add_vline":
             return state.add_reference_line("v") is not None
+        if action.startswith("ui.draw."):
+            kind = action.split("ui.draw.", 1)[1]
+            added = state.add_drawing(kind)
+            if added is not None:
+                self.status_message = f"Added {added.kind.value} drawing"
+                return True
+            return False
+        if action in {
+            "ui.set_drawing_text",
+            "ui.set_drawing_color",
+            "ui.set_drawing_width",
+        }:
+            element_id = state.selection or ""
+            if not element_id.startswith("drawing:"):
+                return False
+            shape = state.drawing(element_id.split(":", 1)[1])
+            if shape is None:
+                return False
+            if action == "ui.set_drawing_text":
+                value = str(_payload_value(payload, "value") or "")
+                updated = replace(shape, text=value)
+            elif action == "ui.set_drawing_color":
+                value = str(_payload_value(payload, "value") or "").strip()
+                if not value:
+                    return False
+                updated = replace(shape, color=value)
+            else:
+                try:
+                    width = max(
+                        0.5, min(50.0, float(_payload_value(payload, "value", 1.5)))
+                    )
+                except (TypeError, ValueError):
+                    return False
+                updated = replace(shape, line_width=width)
+            return state.replace_drawing(updated)
         if action == "ui.delete":
             return state.delete_selection()
         if action == "ui.edit_inline":
@@ -1048,13 +1365,54 @@ class GraphMatrixGPUIApp(App):
                 state.dirty = True
                 state.mark_changed()
             return True
-        if action in {"ui.set_x_label", "ui.set_y_label"} and graph is not None:
+        if (
+            action in {"ui.set_x_label", "ui.set_y_label", "ui.set_y2_label"}
+            and graph is not None
+        ):
             value = str(_payload_value(payload, "value") or "")
-            attr = "x_label" if action == "ui.set_x_label" else "y_label"
-            layer = graph.first_layer
+            attr = {
+                "ui.set_x_label": "x_label",
+                "ui.set_y_label": "y_label",
+                "ui.set_y2_label": "y2_label",
+            }[action]
+            layer = self._selected_layer() or graph.first_layer
             if getattr(layer, attr) != value:
                 state.commands.push(
                     SetAttributesCommand(layer, "Edit Axis Label", **{attr: value})
+                )
+                state.dirty = True
+                state.mark_changed()
+            return True
+        if (
+            action
+            in {
+                "ui.set_x_min",
+                "ui.set_x_max",
+                "ui.set_y_min",
+                "ui.set_y_max",
+            }
+            and graph is not None
+        ):
+            layer = self._selected_layer() or graph.first_layer
+            attr = {
+                "ui.set_x_min": "x_min",
+                "ui.set_x_max": "x_max",
+                "ui.set_y_min": "y_min",
+                "ui.set_y_max": "y_max",
+            }[action]
+            raw = str(_payload_value(payload, "value") or "").strip()
+            if raw:
+                try:
+                    value: float | None = float(raw)
+                except ValueError:
+                    return True
+                if not math.isfinite(value):
+                    return True
+            else:
+                value = None
+            if getattr(layer, attr) != value:
+                state.commands.push(
+                    SetAttributesCommand(layer, "Edit Axis Limits", **{attr: value})
                 )
                 state.dirty = True
                 state.mark_changed()
@@ -1165,9 +1523,38 @@ class GraphMatrixGPUIApp(App):
             state.dirty = True
             state.mark_changed()
             return True
+        if action == "ui.set_theme":
+            value = str(_payload_value(payload, "value") or "")
+            if value in APP_CANVAS_THEMES and value != state.app_theme:
+                state.app_theme = value
+                state.mark_changed()
+                return True
+            return False
+        if action == "ui.set_plot_symbol":
+            spec = self._selected_plot_spec()
+            value = str(_payload_value(payload, "value"))
+            if spec is None or spec.symbol == value:
+                return False
+            state.commands.push(
+                SetAttributesCommand(spec, "Edit Plot Symbol", symbol=value)
+            )
+            state.dirty = True
+            state.mark_changed()
+            return True
+        if action == "ui.set_plot_yaxis":
+            spec = self._selected_plot_spec()
+            value = str(_payload_value(payload, "value") or "left")
+            if spec is None or value not in ("left", "right") or spec.y_axis == value:
+                return False
+            state.commands.push(
+                SetAttributesCommand(spec, "Edit Plot Y Axis", y_axis=value)
+            )
+            state.dirty = True
+            state.mark_changed()
+            return True
         if action == "ui.set_show_legend" and graph is not None:
             value = bool(_payload_value(payload, "value", True))
-            layer = graph.first_layer
+            layer = self._selected_layer() or graph.first_layer
             if bool(layer.show_legend) != value:
                 state.commands.push(
                     SetAttributesCommand(layer, "Toggle Legend", show_legend=value)
@@ -1241,8 +1628,37 @@ class GraphMatrixGPUIApp(App):
             return self._dispatch_action("ui.add_hline", event)
         if action == "open":
             return False
-        if action == "command_palette":
-            self.status_message = "Command palette is planned for M2"
+        if action in {"ui.command_palette", "command_palette", "tools.palette"}:
+            if self._palette is not None:
+                if self._palette.is_open:
+                    self._palette.close()
+                else:
+                    self._palette.open("")
+            return True
+        if action == "ui.palette_close":
+            if self._palette is not None:
+                self._palette.close()
+            return True
+        if action == "ui.palette_run" and self._palette is not None:
+            prefix = "palette-result-"
+            if node_id.startswith(prefix):
+                action_id = node_id[len(prefix) :]
+                spec = (
+                    self._actions.get(action_id) if self._actions is not None else None
+                )
+                if spec is not None:
+                    self._palette.close()
+                    self._dispatch_action(spec.action, event)
+            return True
+        if action == "ui.palette_confirm" and self._palette is not None:
+            value = payload.get("value") if "value" in payload else None
+            if value not in (None, ""):
+                self._palette.set_query(str(value))
+            spec = self._palette.confirm()
+            if spec is None:
+                return False
+            self._palette.close()
+            self._dispatch_action(spec.action, event)
             return True
         if action.startswith("miniapp_"):
             return False
@@ -1388,6 +1804,7 @@ class GraphMatrixGPUIApp(App):
         self._scene = None
         self._force_scene_replace = True
         self._worksheet_view = None
+        self._worksheet_editor = None
         self._worksheet_scene = None
         self._worksheet_dirty = True
         self._worksheet_message = ""
@@ -1396,11 +1813,23 @@ class GraphMatrixGPUIApp(App):
         return True
 
     # -- revisioned publication --------------------------------------------
-    def _hover_key(self) -> tuple[Any, ...] | None:
+    def _hover_key(self) -> tuple[Any, ...]:
         hover = self._controller.last_hover if self._controller is not None else None
-        if hover is None:
-            return None
-        return (hover.series_id, hover.row, round(hover.x, 6), round(hover.y, 6))
+        crosshair = (
+            self._controller.last_crosshair if self._controller is not None else None
+        )
+        return (
+            None
+            if hover is None
+            else (hover.series_id, hover.row, round(hover.x, 6), round(hover.y, 6)),
+            None
+            if crosshair is None
+            else (
+                crosshair.panel_index,
+                round(crosshair.x, 2),
+                round(crosshair.y, 2),
+            ),
+        )
 
     def _publish(self, context: Any, *, request_id: str | None = None) -> None:
         from gpui_toolkit import patch_op, replace_op
@@ -1452,10 +1881,25 @@ class GraphMatrixGPUIApp(App):
             self._worksheet_dirty = False
         ops.append(
             {
+                "op": "replace",
+                "id": "palette-content",
+                "node": self._palette_container_node().to_spec(),
+            }
+        )
+        ops.append(
+            {
                 "op": "set",
                 "id": "figure-status",
                 "property": "text",
                 "value": self.status_message,
+            }
+        )
+        ops.append(
+            {
+                "op": "set",
+                "id": "toolbar-palette",
+                "property": "selected",
+                "value": bool(self._palette and self._palette.is_open),
             }
         )
         graph = self.state.active_graph

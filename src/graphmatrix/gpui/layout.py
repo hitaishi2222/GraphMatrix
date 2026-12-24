@@ -36,6 +36,7 @@ from graphmatrix.core.plot_themes import (
 )
 from graphmatrix.core.plotting import auto_axis_labels, resolve_plot
 
+from .chart_ux import DataView, DrawingShape, ShapeKind, m4_indices
 from .geometry import (
     Rect,
     finite_range,
@@ -211,6 +212,11 @@ class SeriesLayout:
     z: np.ndarray | None = None
     panel_index: int = 0
     points: list[tuple[float, float]] = field(default_factory=list)
+    point_x: np.ndarray = field(default_factory=lambda: np.array([], dtype=float))
+    point_y: np.ndarray = field(default_factory=lambda: np.array([], dtype=float))
+    point_y_raw: np.ndarray | None = None
+    point_rows: np.ndarray = field(default_factory=lambda: np.array([], dtype=int))
+    point_z: np.ndarray | None = None
     rows: np.ndarray = field(default_factory=lambda: np.array([], dtype=int))
     visible: bool = True
     bbox: Rect | None = None
@@ -331,6 +337,7 @@ class FigureLayout:
     pan: tuple[float, float] = (0.0, 0.0)
     show_grid: bool = False
     hover_enabled: bool = True
+    drawings: dict[str, DrawingShape] = field(default_factory=dict)
 
     def element(self, element_id: str) -> Element | None:
         return self.elements.get(element_id)
@@ -580,6 +587,32 @@ def _decimate_indices(count: int, limit: int) -> np.ndarray:
     return np.unique(indices)
 
 
+def _m4_decimate(
+    x_arr: np.ndarray,
+    y_arr: np.ndarray,
+    *,
+    x_range: tuple[float, float],
+    columns: int,
+    max_points: int,
+) -> np.ndarray:
+    """Select source indices with pixel-column min/max decimation (M4)."""
+    n = min(x_arr.size, y_arr.size)
+    if n <= 0:
+        return np.array([], dtype=int)
+    indices = m4_indices(
+        x_arr[:n],
+        y_arr[:n],
+        x_range=x_range,
+        columns=max(8, int(columns)),
+    )
+    if not indices:
+        return np.array([], dtype=int)
+    if len(indices) > max_points:
+        positions = np.linspace(0, len(indices) - 1, max_points).astype(int)
+        indices = [indices[int(position)] for position in positions]
+    return np.asarray(indices, dtype=int)
+
+
 def _compute_panel_points(
     series: SeriesLayout,
     panel: PanelLayout,
@@ -590,37 +623,75 @@ def _compute_panel_points(
     y_arr = np.asarray(series.y_drawn, dtype=float)
     if x_arr.size == 0 or y_arr.size == 0:
         series.points = []
+        series.point_x = np.array([], dtype=float)
+        series.point_y = np.array([], dtype=float)
+        series.point_y_raw = None
+        series.point_rows = np.array([], dtype=int)
+        series.point_z = None
         series.bbox = None
         return
-    n = min(x_arr.size, y_arr.size)
-    indices = _decimate_indices(n, decimate)
-    x_s = x_arr[indices]
-    y_s = y_arr[indices]
     x_min = min(panel.x_axis.domain)
     x_max = max(panel.x_axis.domain)
     y_domain = panel.y2_axis.domain if series.y_axis == "right" else panel.y_axis.domain
     y_min, y_max = min(y_domain), max(y_domain)
     x_log = panel.x_axis.log
     y_log = panel.y_axis.log if series.y_axis != "right" else panel.y2_axis.log
+    columns = max(40, min(800, decimate))
+    max_points = max(400, columns * 4)
+    indices = _m4_decimate(
+        x_arr,
+        y_arr,
+        x_range=(x_min, x_max),
+        columns=columns,
+        max_points=max_points,
+    )
     points: list[tuple[float, float]] = []
+    point_x: list[float] = []
+    point_y: list[float] = []
+    point_y_raw: list[float] = []
+    point_rows: list[int] = []
+    point_z: list[float] = []
+    has_z = series.z is not None
     min_x = min_y = math.inf
     max_x = max_y = -math.inf
     rect = panel.plot_rect
-    for xv, yv in zip(x_s, y_s, strict=False):
-        if not (math.isfinite(float(xv)) and math.isfinite(float(yv))):
+    for source_index in indices:
+        index = int(source_index)
+        if index >= x_arr.size or index >= y_arr.size:
+            continue
+        xv = float(x_arr[index])
+        yv = float(y_arr[index])
+        if not (math.isfinite(xv) and math.isfinite(yv)):
             continue
         if x_log and xv <= 0:
             continue
         if y_log and yv <= 0:
             continue
-        px = map_scale(float(xv), (x_min, x_max), (rect.x0, rect.x1), log=x_log)
-        py = map_scale(float(yv), (y_min, y_max), (rect.y1, rect.y0), log=y_log)
+        px = map_scale(xv, (x_min, x_max), (rect.x0, rect.x1), log=x_log)
+        py = map_scale(yv, (y_min, y_max), (rect.y1, rect.y0), log=y_log)
         if not (math.isfinite(px) and math.isfinite(py)):
             continue
         points.append((px, py))
         min_x, max_x = min(min_x, px), max(max_x, px)
         min_y, max_y = min(min_y, py), max(max_y, py)
+        point_x.append(xv)
+        point_y.append(yv)
+        if series.y_raw is not None and index < series.y_raw.size:
+            point_y_raw.append(float(series.y_raw[index]))
+        else:
+            point_y_raw.append(yv)
+        if index < series.rows.size:
+            point_rows.append(int(series.rows[index]))
+        else:
+            point_rows.append(index)
+        if has_z and series.z is not None and index < series.z.size:
+            point_z.append(float(series.z[index]))
     series.points = points
+    series.point_x = np.asarray(point_x, dtype=float)
+    series.point_y = np.asarray(point_y, dtype=float)
+    series.point_y_raw = np.asarray(point_y_raw, dtype=float) if point_y_raw else None
+    series.point_rows = np.asarray(point_rows, dtype=int)
+    series.point_z = np.asarray(point_z, dtype=float) if point_z else None
     if points:
         pad = max(4.0, series.symbol_size * 0.8)
         series.bbox = Rect(
@@ -631,6 +702,70 @@ def _compute_panel_points(
         )
     else:
         series.bbox = None
+
+
+def _apply_view_domain(
+    domain: tuple[float, float],
+    pan_px: float,
+    extent: float,
+    zoom: float,
+    log: bool,
+) -> tuple[float, float]:
+    """Apply zoom and pixel pan to a data domain; ``zoom=1, pan=0`` is identity."""
+    if zoom == 1.0 and abs(pan_px) < 1e-9:
+        return domain
+    if extent <= 0:
+        return domain
+    low, high = float(domain[0]), float(domain[1])
+    if log:
+        if low <= 0 or high <= 0:
+            return domain
+        low, high = math.log10(low), math.log10(high)
+    span = high - low
+    if span <= 0 or not math.isfinite(span):
+        return domain
+    visible = span / max(0.05, float(zoom))
+    center = (low + high) / 2.0 - (pan_px / extent) * visible
+    new_low = center - visible / 2.0
+    new_high = center + visible / 2.0
+    if log:
+        return 10.0**new_low, 10.0**new_high
+    return new_low, new_high
+
+
+def _drawing_screen_rect(shape: DrawingShape, view: DataView) -> Rect | None:
+    plot = view.plot_rect
+    if shape.kind is ShapeKind.HLINE:
+        _x, y = view.to_view(shape.x1, shape.y1)
+        if not math.isfinite(y):
+            return None
+        return Rect(plot.x0, y - 5.0, plot.width, 10.0)
+    if shape.kind is ShapeKind.VLINE:
+        x, _y = view.to_view(shape.x1, shape.y1)
+        if not math.isfinite(x):
+            return None
+        return Rect(x - 5.0, plot.y0, 10.0, plot.height)
+    if shape.kind is ShapeKind.TEXT:
+        x, y = view.to_view(shape.x1, shape.y1)
+        if not (math.isfinite(x) and math.isfinite(y)):
+            return None
+        width, height = text_size(shape.text or " ", shape.font_size)
+        return Rect(x, y, width, height)
+    x1, y1 = view.to_view(shape.x1, shape.y1)
+    x2 = x1 if shape.x2 is None else shape.x2
+    y2 = y1 if shape.y2 is None else shape.y2
+    x2, y2 = view.to_view(x2, y2)
+    if not all(math.isfinite(value) for value in (x1, y1, x2, y2)):
+        return None
+    left, right = min(x1, x2), max(x1, x2)
+    top, bottom = min(y1, y2), max(y1, y2)
+    pad = max(6.0, shape.line_width * 2.0)
+    return Rect(
+        left - pad,
+        top - pad,
+        max(12.0, right - left + 2 * pad),
+        max(12.0, bottom - top + 2 * pad),
+    )
 
 
 def compute_layout(
@@ -839,19 +974,26 @@ def compute_layout(
             else:
                 y_log = False
 
-        x_ticks_values = nice_ticks(*x_domain, target=5, log=x_log)
-        y_ticks_values = nice_ticks(*y_domain, target=5, log=y_log)
         y2_log = False
         if y2_values:
             y2_pos = [v for v in y2_values if v > 0]
             if AxisScale(layer.y_scale) == AxisScale.LOG and y2_pos:
                 y2_domain = finite_range(y2_pos, fallback=(1.0, 10.0))
                 y2_log = True
-            if has_right:
+            if has_right and not y2_log:
                 span = y2_domain[1] - y2_domain[0]
-                # Don't add padding when the right domain was explicitly given;
-                # the model has only one y_min/y_max pair, so auto-pad here.
                 y2_domain = (y2_domain[0] - span * 0.05, y2_domain[1] + span * 0.05)
+
+        # Apply the view zoom/pan transform (anchored at the panel centre) to
+        # every axis domain before ticks and screen polylines are generated.
+        x_domain = _apply_view_domain(x_domain, pan[0], plot_rect.width, zoom, x_log)
+        y_domain = _apply_view_domain(y_domain, pan[1], plot_rect.height, zoom, y_log)
+        y2_domain = _apply_view_domain(
+            y2_domain, pan[1], plot_rect.height, zoom, y2_log
+        )
+
+        x_ticks_values = nice_ticks(*x_domain, target=5, log=x_log)
+        y_ticks_values = nice_ticks(*y_domain, target=5, log=y_log)
         y2_ticks_values = nice_ticks(*y2_domain, target=5, log=y2_log)
 
         # Build axis objects (positions populated after panel is constructed).
@@ -1010,9 +1152,17 @@ def compute_layout(
 
     # X-Twin shared Y range: assign to every panel and rebuild their Y ticks.
     if gtype == GraphType.X_TWIN and x_twin_shared is not None:
+        shared_height = panels[0].plot_rect.height if panels else 1.0
+        shared_domain = _apply_view_domain(
+            x_twin_shared,
+            pan[1],
+            shared_height,
+            zoom,
+            bool(panels and panels[0].y_axis.log),
+        )
         for panel in panels:
-            panel.y_axis.domain = x_twin_shared
-            y_values = nice_ticks(*x_twin_shared, target=5, log=panel.y_axis.log)
+            panel.y_axis.domain = shared_domain
+            y_values = nice_ticks(*shared_domain, target=5, log=panel.y_axis.log)
             panel.y_axis.ticks = [
                 Tick(
                     value=float(value),
@@ -1020,7 +1170,7 @@ def compute_layout(
                         panel.plot_rect.x0,
                         _y_pos(
                             value,
-                            x_twin_shared,
+                            shared_domain,
                             panel.plot_rect,
                             panel.y_axis.log,
                         ),
@@ -1032,7 +1182,8 @@ def compute_layout(
                 )
                 for value in y_values
             ]
-            if getattr(layer, "minor_ticks", True) is False:
+            panel_layer = graph.layers[min(panel.layer_index, len(graph.layers) - 1)]
+            if getattr(panel_layer, "minor_ticks", True) is False:
                 panel.y_axis.minor_ticks = []
             else:
                 panel.y_axis.minor_ticks = [
@@ -1042,7 +1193,7 @@ def compute_layout(
                             panel.plot_rect.x0,
                             _y_pos(
                                 value,
-                                x_twin_shared,
+                                shared_domain,
                                 panel.plot_rect,
                                 panel.y_axis.log,
                             ),
@@ -1196,6 +1347,7 @@ def compute_layout(
                 gtype=gtype,
                 stack_line=stack_line,
                 panel_index=layer_index,
+                y_delta=float(getattr(graph, "y_delta", 0.0) or 0.0),
             )
             elements[f"refline:{layer_index}:{ref_index}"] = Element(
                 id=f"refline:{layer_index}:{ref_index}",
@@ -1206,6 +1358,44 @@ def compute_layout(
                 layer_index=layer_index,
                 ref_index=ref_index,
                 meta={"orientation": ref.orientation, "position": ref.position},
+            )
+
+    # Data-anchored drawing shapes (drawn on the first panel for now).
+    drawing_shapes: dict[str, DrawingShape] = {}
+    raw_layout = getattr(graph, "layout", None)
+    raw_drawings = raw_layout.get("drawings") if isinstance(raw_layout, dict) else None
+    if isinstance(raw_drawings, list) and panels:
+        drawing_view = DataView(
+            panels[0].plot_rect,
+            panels[0].x_axis.domain,
+            panels[0].y_axis.domain,
+            panels[0].x_axis.log,
+            panels[0].y_axis.log,
+        )
+        for entry in raw_drawings:
+            try:
+                shape = DrawingShape.from_dict(entry)
+            except (TypeError, ValueError, KeyError):
+                continue
+            if not shape.visible:
+                continue
+            rect = _drawing_screen_rect(shape, drawing_view)
+            if rect is None:
+                continue
+            drawing_shapes[shape.id] = shape
+            elements[f"drawing:{shape.id}"] = Element(
+                id=f"drawing:{shape.id}",
+                kind="drawing",
+                rect=rect,
+                text=shape.text,
+                font_size=shape.font_size,
+                color=shape.color,
+                editable=shape.kind is ShapeKind.TEXT,
+                resizable=not shape.locked,
+                meta={
+                    "shape_id": shape.id,
+                    "shape_kind": shape.kind.value,
+                },
             )
 
     series_map = {series.id: series for panel in panels for series in panel.series}
@@ -1227,6 +1417,7 @@ def compute_layout(
             getattr(graph, "show_grid", False) if show_grid is None else show_grid
         ),
         hover_enabled=hover_enabled,
+        drawings=drawing_shapes,
     )
 
 
@@ -1363,6 +1554,7 @@ def _ref_line_rect(
     gtype: GraphType,
     stack_line: bool,
     panel_index: int,
+    y_delta: float = 0.0,
 ) -> Rect:
     plot = panel.plot_rect
     domain_x = panel.x_axis.domain
@@ -1373,7 +1565,7 @@ def _ref_line_rect(
         and panel_index
         and ref.orientation == "h"
     ):
-        position += panel_index * float(getattr(panel, "_y_delta", 0.0) or 0.0)
+        position += panel_index * y_delta
     if ref.orientation == "h":
         y = map_scale(position, domain_y, (plot.y1, plot.y0), log=panel.y_axis.log)
         if not math.isfinite(y):

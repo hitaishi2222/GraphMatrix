@@ -16,7 +16,8 @@ from typing import Any
 
 import numpy as np
 
-from .geometry import Rect, format_tick, map_scale
+from .chart_ux import DataView, ShapeKind
+from .geometry import Rect, clamp, format_tick, map_scale
 from .layout import (
     AxisLayout,
     Element,
@@ -53,6 +54,19 @@ class HoverInfo:
     screen_x: float
     screen_y: float
     raw_y: float | None = None
+
+
+@dataclass
+class Crosshair:
+    """Pointer guides anchored to one panel's data coordinates."""
+
+    panel_index: int
+    x: float
+    y: float
+    x_value: float
+    y_value: float
+    x_label: str
+    y_label: str
 
 
 def _sdk():
@@ -937,7 +951,7 @@ def _draw_color_scatter(
     points = series.points
     if not points:
         return
-    z = series.z
+    z = series.point_z if series.point_z is not None else series.z
     if z is not None and z.size:
         finite = z[np.isfinite(z)]
         low, high = (
@@ -983,7 +997,7 @@ def _draw_heatmap(
     points = series.points
     if not points:
         return
-    z = series.z
+    z = series.point_z if series.point_z is not None else series.z
     if z is not None and z.size:
         finite = z[np.isfinite(z)]
         low, high = (
@@ -1201,6 +1215,189 @@ def _draw_legend(
         )
 
 
+def _drawing_view(layout: FigureLayout) -> DataView | None:
+    if not layout.panels:
+        return None
+    panel = layout.panels[0]
+    return DataView(
+        panel.plot_rect,
+        panel.x_axis.domain,
+        panel.y_axis.domain,
+        panel.x_axis.log,
+        panel.y_axis.log,
+    )
+
+
+def _ray_endpoint(
+    start: tuple[float, float],
+    through: tuple[float, float],
+    plot: Rect,
+) -> tuple[float, float]:
+    x1, y1 = start
+    x2, y2 = through
+    dx, dy = x2 - x1, y2 - y1
+    if abs(dx) < 1e-9 and abs(dy) < 1e-9:
+        return through
+    candidates: list[float] = []
+    if abs(dx) > 1e-9:
+        for bound in (plot.x0, plot.x1):
+            t = (bound - x1) / dx
+            if t > 1.0:
+                candidates.append(t)
+    if abs(dy) > 1e-9:
+        for bound in (plot.y0, plot.y1):
+            t = (bound - y1) / dy
+            if t > 1.0:
+                candidates.append(t)
+    if not candidates:
+        return through
+    t = min(candidates)
+    return (x1 + dx * t, y1 + dy * t)
+
+
+def _draw_drawings(sdk: Any, nodes: list[Any], layout: FigureLayout) -> None:
+    view = _drawing_view(layout)
+    if view is None:
+        return
+    plot = view.plot_rect
+    clip = sdk.Scene2DClip(
+        float(plot.x), float(plot.y), float(plot.width), float(plot.height)
+    )
+    for shape in layout.drawings.values():
+        if not shape.visible:
+            continue
+        hit_id = f"drawing:{shape.id}"
+        stroke = sdk.Stroke(
+            shape.color or layout.theme.accent, max(0.5, shape.line_width)
+        )
+        children: list[Any] = []
+        if shape.kind in (ShapeKind.HLINE, ShapeKind.VLINE):
+            x, y = view.to_view(shape.x1, shape.y1)
+            if not (math.isfinite(x) and math.isfinite(y)):
+                continue
+            if shape.kind is ShapeKind.HLINE:
+                children.append(
+                    sdk.SceneLine(
+                        f"drawing-{shape.id}-line",
+                        (plot.x0, y),
+                        (plot.x1, y),
+                        stroke,
+                        hit_id=hit_id,
+                    )
+                )
+            else:
+                children.append(
+                    sdk.SceneLine(
+                        f"drawing-{shape.id}-line",
+                        (x, plot.y0),
+                        (x, plot.y1),
+                        stroke,
+                        hit_id=hit_id,
+                    )
+                )
+        elif shape.kind is ShapeKind.TEXT:
+            x, y = view.to_view(shape.x1, shape.y1)
+            if not (math.isfinite(x) and math.isfinite(y)):
+                continue
+            children.append(
+                sdk.SceneText(
+                    f"drawing-{shape.id}-text",
+                    float(x),
+                    float(y),
+                    shape.text or " ",
+                    max(1.0, shape.font_size),
+                    shape.color or layout.theme.foreground,
+                    hit_id=hit_id,
+                )
+            )
+        else:
+            x1, y1 = view.to_view(shape.x1, shape.y1)
+            x2 = x1 if shape.x2 is None else shape.x2
+            y2 = y1 if shape.y2 is None else shape.y2
+            x2, y2 = view.to_view(x2, y2)
+            if not all(math.isfinite(value) for value in (x1, y1, x2, y2)):
+                continue
+            if shape.kind is ShapeKind.RECTANGLE:
+                left, right = min(x1, x2), max(x1, x2)
+                top, bottom = min(y1, y2), max(y1, y2)
+                fill = hex_alpha(shape.fill, 0.22) if shape.fill else None
+                children.append(
+                    sdk.SceneRect(
+                        f"drawing-{shape.id}-rect",
+                        float(left),
+                        float(top),
+                        float(max(1.0, right - left)),
+                        float(max(1.0, bottom - top)),
+                        fill=fill,
+                        stroke=stroke,
+                        hit_id=hit_id,
+                    )
+                )
+            elif shape.kind is ShapeKind.ELLIPSE:
+                left, right = min(x1, x2), max(x1, x2)
+                top, bottom = min(y1, y2), max(y1, y2)
+                cx, cy = (left + right) / 2.0, (top + bottom) / 2.0
+                rx, ry = max(0.5, (right - left) / 2.0), max(0.5, (bottom - top) / 2.0)
+                points = []
+                for step in range(32):
+                    angle = 2.0 * math.pi * step / 32.0
+                    points.append(
+                        (cx + rx * math.cos(angle), cy + ry * math.sin(angle))
+                    )
+                commands = [sdk.PathCommand("move_to", (points[0],))]
+                commands.extend(sdk.PathCommand("line_to", (p,)) for p in points[1:])
+                commands.append(sdk.PathCommand("close", ()))
+                children.append(
+                    sdk.ScenePath(
+                        f"drawing-{shape.id}-ellipse",
+                        commands,
+                        fill=hex_alpha(shape.fill, 0.22) if shape.fill else None,
+                        stroke=stroke,
+                        hit_id=hit_id,
+                    )
+                )
+            else:
+                p2 = (x2, y2)
+                if shape.kind is ShapeKind.RAY:
+                    p2 = _ray_endpoint((x1, y1), (x2, y2), plot)
+                children.append(
+                    sdk.SceneLine(
+                        f"drawing-{shape.id}-line",
+                        (float(x1), float(y1)),
+                        (float(p2[0]), float(p2[1])),
+                        stroke,
+                        hit_id=hit_id,
+                    )
+                )
+                if shape.kind is ShapeKind.ARROW:
+                    ex, ey = p2
+                    vx, vy = ex - x1, ey - y1
+                    length = math.hypot(vx, vy) or 1.0
+                    ux, uy = vx / length, vy / length
+                    head = max(8.0, shape.line_width * 4.0)
+                    for sign, suffix in ((1.0, "a"), (-1.0, "b")):
+                        hx = ex - ux * head + sign * -uy * head * 0.45
+                        hy = ey - uy * head + sign * ux * head * 0.45
+                        children.append(
+                            sdk.SceneLine(
+                                f"drawing-{shape.id}-head-{suffix}",
+                                (float(ex), float(ey)),
+                                (float(hx), float(hy)),
+                                stroke,
+                                hit_id=hit_id,
+                            )
+                        )
+        if children:
+            nodes.append(
+                sdk.Scene2DGroup(
+                    f"drawing-group-{shape.id}",
+                    children,
+                    clip=clip,
+                    hit_id=None,
+                )
+            )
+
+
 def _draw_selection(
     sdk: Any,
     nodes: list[Any],
@@ -1208,6 +1405,7 @@ def _draw_selection(
     *,
     selection_color: str,
     handle_fill: str,
+    drawing_handles: dict[str, tuple[float, float]] | None = None,
 ) -> None:
     rect = element.rect.expanded(4.0)
     nodes.append(
@@ -1222,6 +1420,23 @@ def _draw_selection(
             hit_id=None,
         )
     )
+    if drawing_handles is not None:
+        for name, (x, y) in drawing_handles.items():
+            if not (math.isfinite(x) and math.isfinite(y)):
+                continue
+            nodes.append(
+                sdk.SceneRect(
+                    f"handle-{name}-{element.id}",
+                    float(x - 4.5),
+                    float(y - 4.5),
+                    9.0,
+                    9.0,
+                    fill=handle_fill,
+                    stroke=sdk.Stroke(selection_color, 1.5),
+                    hit_id=f"handle:{name}",
+                )
+            )
+        return
     if element.kind not in _SELECTION_KINDS:
         return
     for name, (x, y) in handle_positions(rect).items():
@@ -1237,6 +1452,106 @@ def _draw_selection(
                 hit_id=f"handle:{name}",
             )
         )
+
+
+def _draw_crosshair(
+    sdk: Any,
+    nodes: list[Any],
+    crosshair: Crosshair,
+    layout: FigureLayout,
+) -> None:
+    panel = next(
+        (p for p in layout.panels if p.index == crosshair.panel_index),
+        None,
+    )
+    if panel is None:
+        return
+    plot = panel.plot_rect
+    theme = layout.theme
+    guide_color = hex_alpha(theme.foreground, 0.38)
+    pattern = (3.0, 4.0)
+    for suffix, points in (
+        ("v", [(crosshair.x, plot.y0), (crosshair.x, plot.y1)]),
+        ("h", [(plot.x0, crosshair.y), (plot.x1, crosshair.y)]),
+    ):
+        for index, sub in enumerate(_dashed_subpaths(points, pattern)):
+            node = _path_from_subpaths(
+                sdk,
+                f"crosshair-{suffix}-{index}",
+                [sub],
+                sdk.Stroke(guide_color, 1.0),
+                hit_id=None,
+            )
+            if node is not None:
+                nodes.append(node)
+    badge_fill = hex_alpha("#111827", 0.94)
+    badge_text = "#f8fafc"
+    x_width = max(46.0, len(crosshair.x_label) * 6.4 + 14.0)
+    x_height = 17.0
+    x_rect = Rect(
+        clamp(crosshair.x - x_width / 2.0, plot.x0 + 2.0, plot.x1 - x_width - 2.0),
+        plot.y1 - x_height - 6.0,
+        x_width,
+        x_height,
+    )
+    nodes.append(
+        sdk.SceneRoundedRect(
+            "crosshair-badge-x",
+            float(x_rect.x),
+            float(x_rect.y),
+            float(x_rect.width),
+            float(x_rect.height),
+            fill=badge_fill,
+            stroke=sdk.Stroke(hex_alpha(theme.accent, 0.85), 1.0),
+            radius=4.0,
+            hit_id=None,
+        )
+    )
+    nodes.append(
+        sdk.SceneText(
+            "crosshair-badge-x-text",
+            float(x_rect.cx),
+            float(x_rect.y + 2.0),
+            crosshair.x_label,
+            10.5,
+            badge_text,
+            align="center",
+            hit_id=None,
+        )
+    )
+    y_width = max(44.0, len(crosshair.y_label) * 6.4 + 14.0)
+    y_height = 17.0
+    y_rect = Rect(
+        plot.x0 + 6.0,
+        clamp(crosshair.y - y_height / 2.0, plot.y0 + 2.0, plot.y1 - y_height - 2.0),
+        y_width,
+        y_height,
+    )
+    nodes.append(
+        sdk.SceneRoundedRect(
+            "crosshair-badge-y",
+            float(y_rect.x),
+            float(y_rect.y),
+            float(y_rect.width),
+            float(y_rect.height),
+            fill=badge_fill,
+            stroke=sdk.Stroke(hex_alpha(theme.accent, 0.85), 1.0),
+            radius=4.0,
+            hit_id=None,
+        )
+    )
+    nodes.append(
+        sdk.SceneText(
+            "crosshair-badge-y-text",
+            float(y_rect.cx),
+            float(y_rect.y + 2.0),
+            crosshair.y_label,
+            10.5,
+            badge_text,
+            align="center",
+            hit_id=None,
+        )
+    )
 
 
 def _draw_hover(
@@ -1310,6 +1625,7 @@ def build_scene(
     *,
     revision: int = 1,
     hover: HoverInfo | None = None,
+    crosshair: Crosshair | None = None,
     editing: dict[str, Any] | None = None,
     selection: str | None = None,
 ) -> Any:
@@ -1367,7 +1683,14 @@ def build_scene(
             _draw_panel_grid(sdk, nodes, panel, theme)
         _draw_axes(sdk, nodes, panel, theme)
         _draw_reference_lines(sdk, nodes, layout, panel)
+        plot_clip = sdk.Scene2DClip(
+            float(panel.plot_rect.x),
+            float(panel.plot_rect.y),
+            float(panel.plot_rect.width),
+            float(panel.plot_rect.height),
+        )
         for series in panel.series:
+            start = len(nodes)
             _draw_series(
                 sdk,
                 nodes,
@@ -1375,6 +1698,18 @@ def build_scene(
                 panel,
                 theme,
                 selection=selection,
+            )
+            children = nodes[start:]
+            if not children:
+                continue
+            del nodes[start:]
+            nodes.append(
+                sdk.Scene2DGroup(
+                    f"series-clip-{series.id}",
+                    children,
+                    clip=plot_clip,
+                    hit_id=None,
+                )
             )
         if panel.legend is not None:
             _draw_legend(sdk, nodes, panel.legend, layout)
@@ -1414,6 +1749,11 @@ def build_scene(
             # Already drawn above from panel.legend; fallback if detached.
             _draw_legend(sdk, nodes, element, layout)
 
+    # Data-anchored drawing tools sit above series/labels, below selection.
+    _draw_drawings(sdk, nodes, layout)
+    # Crosshair guides sit above the data, below selection chrome and hover.
+    if crosshair is not None and layout.hover_enabled:
+        _draw_crosshair(sdk, nodes, crosshair, layout)
     # Selection chrome and hover readout are drawn last.
     selected_element = layout.elements.get(selection) if selection else None
     if selected_element is not None:
@@ -1437,12 +1777,20 @@ def build_scene(
                 resizable=selected_element.resizable,
                 meta=selected_element.meta,
             )
+        drawing_handles = None
+        if display_element.kind == "drawing":
+            shape_id = display_element.meta.get("shape_id")
+            shape = layout.drawings.get(shape_id) if shape_id else None
+            view = _drawing_view(layout)
+            if shape is not None and view is not None:
+                drawing_handles = shape.handles(view)
         _draw_selection(
             sdk,
             nodes,
             display_element,
             selection_color=theme.selection,
             handle_fill=theme.handle_fill,
+            drawing_handles=drawing_handles,
         )
     if hover is not None and layout.hover_enabled:
         _draw_hover(sdk, nodes, hover, layout)
@@ -1482,4 +1830,4 @@ def _with_id(node: Any, new_id: str) -> Any:
     return replace(node, id=new_id)
 
 
-__all__ = ["HoverInfo", "build_scene", "handle_positions", "hex_alpha"]
+__all__ = ["Crosshair", "HoverInfo", "build_scene", "handle_positions", "hex_alpha"]

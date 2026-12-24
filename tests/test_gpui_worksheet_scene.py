@@ -436,6 +436,35 @@ def test_set_value_types_formatting_and_row_growth():
     assert numeric_scene.cell_value(1, 0) == "2"
 
 
+def test_coerce_value_and_prepare_column_for_write():
+    sheet = Worksheet("Helpers")
+    sheet.add_column("Y", ColumnType.Y, [1, 2])
+    sheet.add_column("Note", ColumnType.TEXT, ["a", "b"])
+    scene = WorksheetScene(sheet)
+
+    assert scene.coerce_value(0, "2.5") == 2.5
+    assert math.isnan(scene.coerce_value(0, "   "))
+    assert scene.coerce_value(1, 123) == "123"
+    with pytest.raises(ValueError):
+        scene.coerce_value(0, "not a number")
+    with pytest.raises(IndexError):
+        scene.coerce_value(9, "1")
+    with pytest.raises(IndexError):
+        scene.prepare_column_for_write(9)
+
+    assert sheet.columns[0].dtype.kind == "i"
+    assert sheet.columns[1].dtype.kind in ("U", "S")
+    scene.prepare_column_for_write(0)
+    scene.prepare_column_for_write(1)
+    assert sheet.columns[0].dtype.kind == "f"
+    assert sheet.columns[1].dtype.kind == "O"
+    # Already-promoted columns are left unchanged.
+    scene.prepare_column_for_write(0)
+    scene.prepare_column_for_write(1)
+    assert sheet.columns[0].get(0) == 1.0
+    assert sheet.columns[1].get(0) == "a"
+
+
 def test_cell_rects_bounds_and_scroll_offsets():
     sheet = _sheet(rows=10, cols=3)
     scene = WorksheetScene(

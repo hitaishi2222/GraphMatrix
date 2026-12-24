@@ -7,6 +7,7 @@ the *same* resolved series (``core.plotting``) with the same style mapping.
 
 from __future__ import annotations
 
+import math
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -16,6 +17,12 @@ import numpy as np
 from graphmatrix.log import get_logger
 
 from ..bands import band_baselines, layer_band_transform, layer_is_normalized
+from ..gpui_layout_export import (
+    MIN_FONT_SIZE,
+    LayoutOverride,
+    figure_delta,
+    wysiwyg_overrides,
+)
 from ..journals import export_rcparams, figure_size
 from ..model import Z_STYLES, AxisScale, Graph, PlotStyle, Project, is_3d_style
 from ..plot_themes import resolve_theme, series_color
@@ -298,6 +305,18 @@ def _render_figure(
     offset_panels = graph_type in ("stack", "x-twin")
     y_delta = float(getattr(graph, "y_delta", 0.0) or 0.0)
     stack_line = graph_type == "stack-line"
+    overrides = wysiwyg_overrides(graph)
+    fig_width_in, fig_height_in = (0.0, 0.0)
+    if overrides:
+        try:
+            size_inches = fig.get_size_inches()
+            fig_width_in, fig_height_in = (
+                float(size_inches[0]),
+                float(size_inches[1]),
+            )
+        except Exception as exc:  # noqa: BLE001 - mocked/old figures
+            log.debug("figure size unavailable for layout overrides: %s", exc)
+            fig_width_in, fig_height_in = 6.4, 4.8
 
     # A stacked-line figure draws every layer as a band of the one panel.
     resolved_layers = [resolve_layer(project, layer) for layer in graph.layers]
@@ -515,6 +534,23 @@ def _render_figure(
                 legend = ax_left.legend(handles, labels, loc="best", frameon=False)
                 for text in legend.get_texts():
                     text.set_color(fg)
+                legend_override = _pick_override(
+                    overrides,
+                    (
+                        ("legend:0", f"legend:{panel_index}")
+                        if single_panel
+                        else (f"legend:{panel_index}",)
+                    ),
+                )
+                if not legend_override.is_empty:
+                    _apply_legend_override(
+                        legend,
+                        fig,
+                        legend_override,
+                        fig_width_in,
+                        fig_height_in,
+                        factor,
+                    )
 
     if stack_line and axes:
         # One legend for the whole figure: every band is in the same panel.
@@ -524,6 +560,30 @@ def _render_figure(
             legend = ax_left.legend(handles, labels, loc="best", frameon=False)
             for text in legend.get_texts():
                 text.set_color(fg)
+            legend_override = _pick_override(
+                overrides,
+                ("legend:0", f"legend:{max(0, len(graph.layers) - 1)}"),
+            )
+            if not legend_override.is_empty:
+                _apply_legend_override(
+                    legend,
+                    fig,
+                    legend_override,
+                    fig_width_in,
+                    fig_height_in,
+                    factor,
+                )
+
+    _apply_panel_overrides(
+        axes,
+        right_axes,
+        graph,
+        overrides,
+        fig_width_in,
+        fig_height_in,
+        factor,
+        single_panel=single_panel,
+    )
 
     for annotation in getattr(graph, "annotations", []):
         axes[0].text(
@@ -541,14 +601,27 @@ def _render_figure(
         title_kwargs = {}
         if getattr(graph, "title_font_family", ""):
             title_kwargs["fontfamily"] = graph.title_font_family
-        title_kwargs["fontsize"] = (
-            getattr(graph, "title_font_size", 14.0) or 14.0
-        ) * factor
+        title_override = overrides.get("title") or LayoutOverride()
+        if title_override.size is not None:
+            title_kwargs["fontsize"] = max(MIN_FONT_SIZE, title_override.size) * factor
+        else:
+            title_kwargs["fontsize"] = (
+                getattr(graph, "title_font_size", 14.0) or 14.0
+            ) * factor
         if getattr(graph, "title_color", ""):
             title_kwargs["color"] = graph.title_color
         else:
             title_kwargs["color"] = fg
-        fig.suptitle(graph.title, **title_kwargs)
+        if title_override.has_offset:
+            dx_fig, dy_fig = figure_delta(title_override)
+            fig.suptitle(
+                graph.title,
+                x=0.5 + dx_fig,
+                y=0.98 + dy_fig,
+                **title_kwargs,
+            )
+        else:
+            fig.suptitle(graph.title, **title_kwargs)
 
     # The panels are laid out by matplotlib's constrained layout engine: it
     # reserves room for tick labels, axis labels and the title, so a small
@@ -557,6 +630,264 @@ def _render_figure(
     # gaps, so the preview and the file agree.
     if len(axes) > 1:
         _share_y_for_twins(fig, axes, graph)
+
+
+def _pick_override(
+    overrides: dict[str, LayoutOverride], element_ids: tuple[str, ...]
+) -> LayoutOverride:
+    for element_id in element_ids:
+        entry = overrides.get(element_id)
+        if entry is not None and not entry.is_empty:
+            return entry
+    return LayoutOverride()
+
+
+def _axis_labelpad(axis_obj: Any) -> float:
+    value = getattr(axis_obj, "labelpad", 4.0)
+    try:
+        pad = float(value)
+    except (TypeError, ValueError):
+        return 4.0
+    return pad if math.isfinite(pad) else 4.0
+
+
+def _apply_panel_overrides(
+    axes: list[Any],
+    right_axes: dict[int, Any],
+    graph: Graph,
+    overrides: dict[str, LayoutOverride],
+    fig_width_in: float,
+    fig_height_in: float,
+    factor: float,
+    *,
+    single_panel: bool,
+) -> None:
+    """Apply GPUI axis and axis-label overrides to the matplotlib panels."""
+    if not overrides or not axes:
+        return
+    layer_count = len(getattr(graph, "layers", []) or [])
+    if layer_count <= 0:
+        return
+    used_axes = len(axes) if layer_count >= len(axes) else layer_count
+    for axis_index in range(used_axes):
+        panel_layer = 0 if single_panel else min(axis_index, layer_count - 1)
+        last_layer = layer_count - 1
+        ax_left = axes[axis_index]
+        ax_right = right_axes.get(axis_index)
+
+        for orientation in ("x", "y"):
+            label_ids = [f"label:{panel_layer}:{orientation}"]
+            axis_ids = [f"axis:{panel_layer}:{orientation}"]
+            if single_panel and last_layer != panel_layer:
+                label_ids.append(f"label:{last_layer}:{orientation}")
+                axis_ids.append(f"axis:{last_layer}:{orientation}")
+            _apply_axis_label_override(
+                ax_left,
+                orientation,
+                _pick_override(overrides, tuple(label_ids)),
+                fig_width_in,
+                fig_height_in,
+                factor,
+            )
+            _apply_axis_spine_override(
+                ax_left,
+                orientation,
+                _pick_override(overrides, tuple(axis_ids)),
+                fig_width_in,
+                fig_height_in,
+            )
+
+        if ax_right is not None:
+            label_ids = [f"label:{panel_layer}:y2"]
+            axis_ids = [f"axis:{panel_layer}:y2"]
+            if single_panel and last_layer != panel_layer:
+                label_ids.append(f"label:{last_layer}:y2")
+                axis_ids.append(f"axis:{last_layer}:y2")
+            _apply_axis_label_override(
+                ax_right,
+                "y2",
+                _pick_override(overrides, tuple(label_ids)),
+                fig_width_in,
+                fig_height_in,
+                factor,
+            )
+            _apply_axis_spine_override(
+                ax_right,
+                "y2",
+                _pick_override(overrides, tuple(axis_ids)),
+                fig_width_in,
+                fig_height_in,
+            )
+
+
+def _apply_axis_label_override(
+    ax: Any,
+    orientation: str,
+    override: LayoutOverride,
+    fig_width_in: float,
+    fig_height_in: float,
+    factor: float,
+) -> None:
+    """Shift or resize one axis label using a GPUI label override.
+
+    GPUI stores offsets as page fractions with y growing down.  For the
+    horizontal x label we move its horizontal axes coordinate and convert the
+    vertical component into a ``labelpad`` adjustment (the x label is placed
+    below the ticks by matplotlib).  For left/right y labels the horizontal
+    component changes their ``labelpad`` and the vertical component moves the
+    label's axes y coordinate.  This preserves matplotlib's automatic tick
+    label spacing while applying the requested 2D offset.
+    """
+    if override.is_empty:
+        return
+    axis_obj = ax.yaxis if orientation in ("y", "y2") else ax.xaxis
+    label = getattr(axis_obj, "label", None)
+    if label is None:
+        return
+    try:
+        if not label.get_visible() or not str(label.get_text() or ""):
+            return
+        if override.size is not None:
+            label.set_fontsize(max(MIN_FONT_SIZE, override.size) * factor)
+        if not override.has_offset:
+            return
+        dx_in, dy_in = figure_delta(
+            override, fig_width=fig_width_in, fig_height=fig_height_in
+        )
+        bbox = ax.get_position()
+        if orientation == "x":
+            if override.dx:
+                width_in = max(1e-9, float(bbox.width) * fig_width_in)
+                base_x = float(label.get_position()[0])
+                if not math.isfinite(base_x):
+                    base_x = 0.5
+                label.set_x(base_x + dx_in / width_in)
+            if override.dy:
+                # Increasing labelpad pushes the x label down (GPUI +dy).
+                axis_obj.labelpad = _axis_labelpad(axis_obj) - dy_in * 72.0
+        else:
+            if override.dx:
+                base_pad = _axis_labelpad(axis_obj)
+                if orientation == "y2":
+                    # Right-hand label sits to the right of the right spine.
+                    axis_obj.labelpad = base_pad + dx_in * 72.0
+                else:
+                    # Left-hand label sits to the left of the left spine.
+                    axis_obj.labelpad = base_pad - dx_in * 72.0
+            if override.dy:
+                height_in = max(1e-9, float(bbox.height) * fig_height_in)
+                base_y = float(label.get_position()[1])
+                if not math.isfinite(base_y):
+                    base_y = 0.5
+                label.set_y(base_y + dy_in / height_in)
+    except Exception as exc:  # noqa: BLE001 - exotic axes keep rendering
+        log.debug("ignored %s axis label override: %s", orientation, exc)
+
+
+def _apply_axis_spine_override(
+    ax: Any,
+    orientation: str,
+    override: LayoutOverride,
+    fig_width_in: float,
+    fig_height_in: float,
+) -> None:
+    """Move an axis spine (with its ticks/labels) by an axis override.
+
+    The spine is moved perpendicular to its orientation: x-axis drags change
+    ``dy`` and y/y2-axis drags change ``dx``.  The parallel component (an x
+    axis moved horizontally or a y axis moved vertically) is ignored because
+    matplotlib spines are positioned by a single coordinate; the GPUI drag
+    reducer likewise only changes the perpendicular offset.  Matplotlib keeps
+    tick marks and tick labels attached to the moved spine.
+    """
+    if override.is_empty:
+        return
+    try:
+        if orientation == "x":
+            if not override.dy:
+                return
+            spine = ax.spines.get("bottom")
+            if spine is None or not spine.get_visible():
+                return
+            _dx_in, dy_in = figure_delta(
+                override, fig_width=fig_width_in, fig_height=fig_height_in
+            )
+            height_in = max(1e-9, float(ax.get_position().height) * fig_height_in)
+            spine.set_position(("axes", dy_in / height_in))
+            return
+        if not override.dx:
+            return
+        name = "right" if orientation == "y2" else "left"
+        spine = ax.spines.get(name)
+        if spine is None or not spine.get_visible():
+            return
+        dx_in, _dy_in = figure_delta(
+            override, fig_width=fig_width_in, fig_height=fig_height_in
+        )
+        width_in = max(1e-9, float(ax.get_position().width) * fig_width_in)
+        base = 1.0 if orientation == "y2" else 0.0
+        spine.set_position(("axes", base + dx_in / width_in))
+    except Exception as exc:  # noqa: BLE001 - exotic axes keep rendering
+        log.debug("ignored %s axis spine override: %s", orientation, exc)
+
+
+def _apply_legend_override(
+    legend: Any,
+    fig: Any,
+    override: LayoutOverride,
+    fig_width_in: float,
+    fig_height_in: float,
+    factor: float,
+) -> None:
+    """Apply GPUI legend offsets/size while keeping the default best loc."""
+    if legend is None or override.is_empty:
+        return
+    try:
+        if override.size is not None:
+            size = max(MIN_FONT_SIZE, override.size) * factor
+            for text in legend.get_texts():
+                text.set_fontsize(size)
+        if not override.has_offset:
+            return
+        dx_fig, dy_fig = figure_delta(override)
+        try:
+            base_find = legend._findoffset
+            box = legend._legend_box
+
+            def _shifted_offset(
+                width,
+                height,
+                xdescent,
+                ydescent,
+                renderer,
+                _base=base_find,
+                _dx=dx_fig,
+                _dy=dy_fig,
+                _fig=fig,
+            ):
+                x, y = _base(width, height, xdescent, ydescent, renderer)
+                # Use renderer pixels so the shift stays a constant fraction
+                # of the page at whatever DPI the figure is saved with.
+                width_px = getattr(renderer, "width", 0) or _fig.bbox.width
+                height_px = getattr(renderer, "height", 0) or _fig.bbox.height
+                return x + _dx * width_px, y + _dy * height_px
+
+            box.set_offset(_shifted_offset)
+            # A moved legend is an explicit placement: do not let constrained
+            # layout resize the panels around it.
+            legend.set_in_layout(False)
+        except Exception as exc:  # noqa: BLE001 - fallback for other mpl versions
+            log.debug("legend offset transform unavailable: %s", exc)
+            try:
+                anchor = legend.get_bbox_to_anchor()
+                shifted = anchor.translated(
+                    dx_fig * fig.bbox.width, dy_fig * fig.bbox.height
+                )
+                legend.set_bbox_to_anchor(shifted)
+            except Exception as inner:  # noqa: BLE001 - keep exporting
+                log.debug("legend anchor offset unavailable: %s", inner)
+    except Exception as exc:  # noqa: BLE001 - legend remains usable
+        log.debug("ignored legend override: %s", exc)
 
 
 def _draw(

@@ -37,6 +37,7 @@ from graphmatrix.core.model import (
 )
 from graphmatrix.core.model.graph import next_annotation_position
 
+from .chart_ux import DrawingShape, ShapeKind
 from .layout import FigureLayout, compute_layout
 
 
@@ -498,6 +499,177 @@ class EditorState:
         self.mark_changed()
         return True
 
+    # -- drawings (data-anchored shapes stored in Graph.layout["drawings"]) ---
+    def drawings(self) -> list[DrawingShape]:
+        graph = self.active_graph
+        if graph is None:
+            return []
+        raw = getattr(graph, "layout", None)
+        if not isinstance(raw, dict):
+            return []
+        entries = raw.get("drawings")
+        if not isinstance(entries, list):
+            return []
+        shapes: list[DrawingShape] = []
+        for entry in entries:
+            try:
+                shapes.append(DrawingShape.from_dict(entry))
+            except (TypeError, ValueError, KeyError):
+                continue
+        return shapes
+
+    def drawing(self, shape_id: str) -> DrawingShape | None:
+        for shape in self.drawings():
+            if shape.id == shape_id:
+                return shape
+        return None
+
+    def _layout_with_drawings(self, shapes: list[DrawingShape]) -> dict[str, Any]:
+        graph = self.active_graph
+        layout = copy.deepcopy(graph.layout) if graph is not None else {}
+        layout["drawings"] = [shape.to_dict() for shape in shapes]
+        return layout
+
+    def add_drawing(self, kind: str | ShapeKind) -> DrawingShape | None:
+        graph = self.active_graph
+        if graph is None:
+            return None
+        try:
+            shape_kind = ShapeKind(kind)
+        except ValueError:
+            return None
+        try:
+            layout = self.layout()
+            panel = layout.panels[0] if layout.panels else None
+        except Exception:  # noqa: BLE001
+            panel = None
+        x_low, x_high = panel.x_axis.domain if panel is not None else (0.0, 10.0)
+        y_low, y_high = panel.y_axis.domain if panel is not None else (0.0, 10.0)
+        x_span = x_high - x_low or 1.0
+        y_span = y_high - y_low or 1.0
+        existing = {shape.id for shape in self.drawings()}
+        index = 1
+        while f"drawing-{index}" in existing:
+            index += 1
+        shape_id = f"drawing-{index}"
+        if shape_kind in (ShapeKind.HLINE, ShapeKind.VLINE):
+            shape = DrawingShape(
+                id=shape_id,
+                kind=shape_kind,
+                x1=x_low + 0.5 * x_span,
+                y1=y_low + 0.5 * y_span,
+            )
+        elif shape_kind is ShapeKind.TEXT:
+            shape = DrawingShape(
+                id=shape_id,
+                kind=shape_kind,
+                x1=x_low + 0.15 * x_span,
+                y1=y_low + 0.85 * y_span,
+                text="Text",
+                color="#4c8dff",
+            )
+        elif shape_kind in (ShapeKind.RECTANGLE, ShapeKind.ELLIPSE):
+            shape = DrawingShape(
+                id=shape_id,
+                kind=shape_kind,
+                x1=x_low + 0.25 * x_span,
+                y1=y_low + 0.7 * y_span,
+                x2=x_low + 0.7 * x_span,
+                y2=y_low + 0.3 * y_span,
+                color="#4c8dff",
+                fill=None,
+            )
+        else:
+            shape = DrawingShape(
+                id=shape_id,
+                kind=shape_kind,
+                x1=x_low + 0.25 * x_span,
+                y1=y_low + 0.75 * y_span,
+                x2=x_low + 0.7 * x_span,
+                y2=y_low + 0.3 * y_span,
+                color="#4c8dff",
+            )
+        shapes = [*self.drawings(), shape]
+        old_layout = copy.deepcopy(graph.layout)
+        new_layout = self._layout_with_drawings(shapes)
+        self.commands.push(
+            MultiAttributeCommand(
+                graph,
+                {"layout": new_layout},
+                label=f"Add {shape_kind.value.title()}",
+                old_fields={"layout": old_layout},
+            )
+        )
+        self.dirty = True
+        self.selection = f"drawing:{shape.id}"
+        self.mark_changed()
+        return shape
+
+    def replace_drawing(
+        self,
+        shape: DrawingShape,
+        *,
+        live: bool = False,
+        old_layout: dict[str, Any] | None = None,
+        label: str = "Edit Drawing",
+    ) -> bool:
+        graph = self.active_graph
+        if graph is None:
+            return False
+        shapes = []
+        replaced = False
+        for existing in self.drawings():
+            if existing.id == shape.id:
+                shapes.append(shape)
+                replaced = True
+            else:
+                shapes.append(existing)
+        if not replaced:
+            return False
+        new_layout = self._layout_with_drawings(shapes)
+        self.dirty = True
+        if live:
+            graph.layout = new_layout
+            self.mark_changed()
+            return True
+        before = (
+            copy.deepcopy(old_layout)
+            if old_layout is not None
+            else copy.deepcopy(graph.layout)
+        )
+        self.commands.push(
+            MultiAttributeCommand(
+                graph,
+                {"layout": new_layout},
+                label=label,
+                old_fields={"layout": before},
+                already_applied=old_layout is not None,
+            )
+        )
+        self.mark_changed()
+        return True
+
+    def remove_drawing(self, shape_id: str) -> bool:
+        graph = self.active_graph
+        if graph is None:
+            return False
+        shapes = [shape for shape in self.drawings() if shape.id != shape_id]
+        if len(shapes) == len(self.drawings()):
+            return False
+        old_layout = copy.deepcopy(graph.layout)
+        new_layout = self._layout_with_drawings(shapes)
+        self.commands.push(
+            MultiAttributeCommand(
+                graph,
+                {"layout": new_layout},
+                label="Delete Drawing",
+                old_fields={"layout": old_layout},
+            )
+        )
+        self.dirty = True
+        self.mark_changed()
+        return True
+
     # -- structural actions -------------------------------------------------
     def add_annotation(self, text: str = "New text") -> Annotation | None:
         graph = self.active_graph
@@ -556,6 +728,12 @@ class EditorState:
         if element_id == "title":
             if graph.title:
                 command = SetAttributesCommand(graph, "Clear Title", title="")
+        elif parts[0] == "drawing" and len(parts) >= 2:
+            shape_id = element_id.split(":", 1)[1]
+            if self.remove_drawing(shape_id):
+                self.selection = None
+                return True
+            return False
         elif parts[0] == "annotation" and len(parts) == 2 and parts[1].isdigit():
             annotation = self.annotation(int(parts[1]))
             if annotation is not None:

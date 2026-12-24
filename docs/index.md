@@ -121,4 +121,5 @@ cli
 troubleshooting
 PACKAGING
 GPUI
+TRADING_PLOTTING_RESEARCH
 ```

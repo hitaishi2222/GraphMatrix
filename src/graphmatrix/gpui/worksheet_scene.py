@@ -518,6 +518,35 @@ class WorksheetScene:
         value = column.get(row)
         return _single_line(format_value(value, decimal=column.decimal))
 
+    def coerce_value(self, col: int, value: Any) -> Any:
+        """Coerce ``value`` for column ``col`` using :meth:`set_value` rules.
+
+        Numeric columns parse numbers/blanks to floats, datetime columns to
+        ``np.datetime64`` (blank -> ``NaT``), and text columns to strings.
+        """
+        if not 0 <= col < self.num_columns:
+            raise IndexError(
+                f"column {col} out of range for worksheet {self.worksheet.name!r}"
+            )
+        return _coerce_value(self.worksheet.columns[col], value)
+
+    def prepare_column_for_write(self, col: int) -> None:
+        """Promote column ``col``'s storage when a typed write needs it.
+
+        Integer numeric columns are promoted to floats so blanks/NaNs are
+        representable, and fixed-width/string text columns to object storage
+        so edits are never truncated.
+        """
+        if not 0 <= col < self.num_columns:
+            raise IndexError(
+                f"column {col} out of range for worksheet {self.worksheet.name!r}"
+            )
+        column = self.worksheet.columns[col]
+        if _column_kind(column) == "numeric":
+            _promote_numeric_column(column)
+        elif _column_kind(column) == "text":
+            _promote_text_column(column)
+
     def set_value(self, row: int, col: int, value: Any) -> None:
         """Write a typed value through ``Worksheet``/``Column``.
 
@@ -532,12 +561,8 @@ class WorksheetScene:
         row = int(row)
         if row < 0:
             raise IndexError("row must be non-negative")
-        column = self.worksheet.columns[col]
-        parsed = _coerce_value(column, value)
-        if _column_kind(column) == "numeric":
-            _promote_numeric_column(column)
-        elif _column_kind(column) == "text":
-            _promote_text_column(column)
+        parsed = self.coerce_value(col, value)
+        self.prepare_column_for_write(col)
         self.worksheet.set_value(row, col, parsed)
 
     # -- scrolling and virtualization ----------------------------------------

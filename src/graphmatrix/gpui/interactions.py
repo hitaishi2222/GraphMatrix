@@ -7,12 +7,21 @@ import time
 from dataclasses import dataclass
 from typing import Any
 
+from .chart_ux import DataView, DrawingShape
 from .document import DragState, EditorState, MultiAttributeCommand
-from .geometry import clamp, map_scale, unmap_scale
+from .geometry import clamp, format_tick, map_scale, unmap_scale
 from .layout import Element, FigureLayout
-from .scene import HoverInfo
+from .scene import Crosshair, HoverInfo
 
-_DRAGGABLE_KINDS = {"title", "label", "annotation", "legend", "axis", "refline"}
+_DRAGGABLE_KINDS = {
+    "title",
+    "label",
+    "annotation",
+    "legend",
+    "axis",
+    "refline",
+    "drawing",
+}
 _RESIZABLE_KINDS = {"title", "label", "annotation", "legend"}
 _DOUBLE_CLICK_SECONDS = 0.45
 
@@ -29,8 +38,9 @@ class EditorController:
 
     def __init__(self, state: EditorState) -> None:
         self.state = state
-        self._last_down: tuple[str, float] | None = None
+        self._last_down: tuple[str | None, float] | None = None
         self.last_hover: HoverInfo | None = None
+        self.last_crosshair: Crosshair | None = None
 
     # -- helpers ------------------------------------------------------------
     def _layout(self, layout: FigureLayout | None) -> FigureLayout:
@@ -123,10 +133,20 @@ class EditorController:
             return InteractionOutcome(changed=False)
 
         if resolved is None:
+            is_double_empty = (
+                self._last_down is not None
+                and self._last_down[0] is None
+                and now - self._last_down[1] <= _DOUBLE_CLICK_SECONDS
+            )
+            self._last_down = (None, now)
             changed = self.state.selection is not None
             if self.state.selection is not None:
                 self.state.clear_selection()
-            self._last_down = (None, now)
+            if is_double_empty and (
+                self.state.zoom != 1.0 or self.state.pan != (0.0, 0.0)
+            ):
+                self.fit()
+                changed = True
             return InteractionOutcome(changed=changed)
 
         element = layout.element(resolved)
@@ -142,9 +162,9 @@ class EditorController:
             and now - self._last_down[1] <= _DOUBLE_CLICK_SECONDS
         )
         self._last_down = (resolved, now)
-        if is_double and element.editable:
+        if is_double and element.editable and self.state.begin_edit(resolved):
+            self._last_down = (resolved, now)
             self.state.select(resolved)
-            self.state.begin_edit(resolved)
             self.state.drag = None
             return InteractionOutcome(changed=True, edit_requested=True)
 
@@ -192,6 +212,20 @@ class EditorController:
             snapshot["y_domain"] = panel.y_axis.domain
             snapshot["x_log"] = panel.x_axis.log
             snapshot["y_log"] = panel.y_axis.log
+            snapshot["view"] = DataView(
+                panel.plot_rect,
+                panel.x_axis.domain,
+                panel.y_axis.domain,
+                panel.x_axis.log,
+                panel.y_axis.log,
+            )
+        if element.kind == "drawing":
+            snapshot["shape_id"] = (
+                element.meta.get("shape_id") or element.id.split(":", 1)[-1]
+            )
+            shape_id = snapshot["shape_id"]
+            shape = state.drawing(str(shape_id)) if shape_id else None
+            snapshot["shape_start"] = shape
         if element.kind == "annotation" and element.annotation_index is not None:
             annotation = state.annotation(element.annotation_index)
             if annotation is not None:
@@ -234,7 +268,9 @@ class EditorController:
         drag = self.state.drag
         if drag is None:
             self.last_hover = self._hover_at(layout, x, y)
+            self.last_crosshair = self._crosshair_at(layout, x, y)
             return InteractionOutcome(changed=False)
+        self.last_crosshair = None
 
         dx_screen = float(x) - drag.start_x
         dy_screen = float(y) - drag.start_y
@@ -254,6 +290,17 @@ class EditorController:
             return InteractionOutcome(changed=True)
 
         if drag.handle:
+            if kind == "drawing":
+                shape_start = snapshot.get("shape_start")
+                view = snapshot.get("view")
+                if not isinstance(shape_start, DrawingShape) or not isinstance(
+                    view, DataView
+                ):
+                    return InteractionOutcome(changed=False)
+                new_shape = shape_start.with_handle_at_view(drag.handle, x, y, view)
+                state.replace_drawing(new_shape, live=True)
+                drag.changed = True
+                return InteractionOutcome(changed=True)
             if kind not in _RESIZABLE_KINDS:
                 return InteractionOutcome(changed=False)
             delta = _resize_delta(drag.handle, dx_screen, dy_screen)
@@ -363,6 +410,18 @@ class EditorController:
             drag.changed = True
             return InteractionOutcome(changed=True)
 
+        if kind == "drawing":
+            shape_start = snapshot.get("shape_start")
+            view = snapshot.get("view")
+            if not isinstance(shape_start, DrawingShape) or not isinstance(
+                view, DataView
+            ):
+                return InteractionOutcome(changed=False)
+            new_shape = shape_start.move_view(dx_screen, dy_screen, view)
+            state.replace_drawing(new_shape, live=True)
+            drag.changed = True
+            return InteractionOutcome(changed=True)
+
         return InteractionOutcome(changed=False)
 
     def on_pointer_up(
@@ -435,7 +494,7 @@ class EditorController:
         kind = snapshot.get("kind")
         if kind == "pan":
             return
-        if kind in ("title", "label", "legend", "axis"):
+        if kind in ("title", "label", "legend", "axis", "drawing"):
             old_layout = snapshot.get("old_layout", {})
             new_layout = copy.deepcopy(graph.layout)
             if old_layout != new_layout:
@@ -493,6 +552,38 @@ class EditorController:
                     )
                 )
 
+    def _crosshair_at(
+        self, layout: FigureLayout, x: float, y: float
+    ) -> Crosshair | None:
+        for panel in layout.panels:
+            plot = panel.plot_rect
+            if not plot.contains(x, y):
+                continue
+            x_value = unmap_scale(
+                x,
+                panel.x_axis.domain,
+                (plot.x0, plot.x1),
+                log=panel.x_axis.log,
+            )
+            y_value = unmap_scale(
+                y,
+                panel.y_axis.domain,
+                (plot.y1, plot.y0),
+                log=panel.y_axis.log,
+            )
+            if not (_finite(x_value) and _finite(y_value)):
+                return None
+            return Crosshair(
+                panel_index=panel.index,
+                x=float(x),
+                y=float(y),
+                x_value=float(x_value),
+                y_value=float(y_value),
+                x_label=format_tick(float(x_value)),
+                y_label=format_tick(float(y_value)),
+            )
+        return None
+
     def _hover_at(self, layout: FigureLayout, x: float, y: float) -> HoverInfo | None:
         if not layout.hover_enabled:
             return None
@@ -511,14 +602,14 @@ class EditorController:
             return None
         _distance, index, px, py, series_id = best
         series = layout.series[series_id]
-        if index >= len(series.x) or index >= len(series.y_drawn):
+        if index >= len(series.point_x) or index >= len(series.point_y):
             return None
-        x_val = float(series.x[index])
-        y_drawn = float(series.y_drawn[index])
+        x_val = float(series.point_x[index])
+        y_drawn = float(series.point_y[index])
         raw_y = None
-        if series.y_raw is not None and index < len(series.y_raw):
-            raw_y = float(series.y_raw[index])
-        row = int(series.rows[index]) if index < len(series.rows) else index
+        if series.point_y_raw is not None and index < len(series.point_y_raw):
+            raw_y = float(series.point_y_raw[index])
+        row = int(series.point_rows[index]) if index < len(series.point_rows) else index
         return HoverInfo(
             series_id=series_id,
             layer_index=series.layer_index,
@@ -718,6 +809,21 @@ class EditorController:
                 label="Nudge Element",
             )
             return True
+        if element.kind == "drawing":
+            shape_id = element.meta.get("shape_id") or element.id.split(":", 1)[-1]
+            shape = state.drawing(str(shape_id)) if shape_id else None
+            if shape is None or not layout.panels:
+                return False
+            panel = layout.panels[0]
+            view = DataView(
+                panel.plot_rect,
+                panel.x_axis.domain,
+                panel.y_axis.domain,
+                panel.x_axis.log,
+                panel.y_axis.log,
+            )
+            moved = shape.move_view(dx, dy, view)
+            return state.replace_drawing(moved, label="Nudge Drawing")
         if element.kind == "plot":
             state.pan = (state.pan[0] + dx, state.pan[1] + dy)
             state.mark_changed()
@@ -769,6 +875,7 @@ def _drag_label(kind: str) -> str:
         "label": "Move Axis Label",
         "legend": "Move Legend",
         "axis": "Move Axis",
+        "drawing": "Move Drawing",
     }.get(kind, "Move Element")
 
 

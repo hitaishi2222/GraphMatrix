@@ -53,10 +53,26 @@ The canvas is a retained vector scene in which figures are edited directly:
   Delete for the selected annotation, reference line, plot, or layer, undo/redo
   (Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z or Ctrl+Y), F2/Enter to edit text, Escape to
   deselect/cancel, and fit/zoom controls (Ctrl/Cmd+0, Ctrl/Cmd+=, Ctrl/Cmd+-).
-- **Hover** is specified to show a nearest data point readout and point
-  highlight.
+- **Hover** shows a nearest data point readout and a trading-chart-style
+  crosshair with dotted guides and axis value badges in data coordinates.
 - **Scene updates** send incremental Scene2D patches between revisions while
   dragging, with full replacement on graph switch or project load.
+- **Zoom/pan** (mouse drag on a zoomed plot, Fit/+/− buttons, Ctrl/Cmd+0/=/−)
+  transforms visible domains; series are clipped to their panel's plot rect.
+- **Themes** can be switched from the inspector (classic/modern/shadcn dark/light)
+  and the WYSIWYG canvas, grid and badges follow the shared core theme tables.
+- **Command palette** (`Commands` toolbar button or Ctrl/Cmd+P) exposes the
+  GPUI action registry with fuzzy search, shortcuts and per-action execution.
+- **Worksheet inline editing** uses F2, typing or double-click to edit a cell;
+  Enter/Tab commits via `SetCellValueCommand` (undoable), Escape cancels,
+  Delete clears the cell, Ctrl/Cmd+Z/Y undo/redo commits, and the active edit
+  cell is rendered as a Scene2D overlay.
+- **Drawing tools** (Trend, Box, Ellipse, Text, Arrow) anchored in data
+  coordinates: selectable, draggable, resizable via endpoint/corner handles,
+  arrow-key nudge, undoable, and persisted in `Graph.layout["drawings"]`.
+  Colours/widths (and text for text shapes) are editable in the inspector.
+- **Line decimation** uses pixel-column min/max (M4) rather than uniform stride
+  so narrow peaks survive zoomed-out rendering.
 
 Layout overrides from drags and resizes are stored as fractional coordinates
 in `Graph.layout["wysiwyg"]`; annotation moves mutate `Annotation.x/y` through
@@ -99,18 +115,22 @@ except the existing IPC bridge wrapper.
   labels/scales, plot style/line style/legend/colour/width, plot list and layers.
   An Analysis section embeds the core analysis forms and renders result tables;
   a Worksheet section renders the virtualized Scene2D worksheet grid with
-  selection and keyboard navigation.
-- **M2–M5:** in progress/planned. Remaining work: worksheet cell editing,
-  full multi-panel layout parity, 3D/digitizer overlays, file chooser dialogs,
-  preferences/shortcuts/command palette, timeline/live/MCP parity, matplotlib
-  export honouring WYSIWYG overrides, packaging/CI and parity gate.
+  inline editable cells and undo/redo. The command palette and action registry
+  are available for keyboard/menu-style dispatch. Publication export honours
+  WYSIWYG title/label/legend/axis overrides. M4 min/max decimation and
+  data-anchored drawing tools are implemented.
+- **M2–M5:** in progress/planned. Remaining work: full multi-panel layout
+  parity, 3D/digitizer overlays, file chooser dialogs, preferences/shortcuts
+  editing, timeline/live/MCP parity, exporting drawing shapes, packaging/CI and
+  parity gate.
 
 ## Limitations
 
 - The GPUI frontend is experimental and incomplete. Qt remains the shipping
   UI, and feature parity is required before any merge to `main`.
-- Worksheet editing, file-browser dialogs, themes/shortcuts preferences,
-  multi-select, clipping text, 3D overlays and MCP/IPC parity are still M2+.
+- Worksheet multi-cell editing, file-browser dialogs, themes/shortcuts
+  preferences, multi-select, clipping text, 3D overlays and MCP/IPC parity are
+  still M2+.
 - The optional extra is pinned to `gpui-toolkit>=0.11.1,<0.12` because the
   toolkit is pre-1.0. Rendering is kept behind GraphMatrix's own
   `FigureLayout`/Scene2D builder so the backend can be swapped later.
@@ -118,7 +138,12 @@ except the existing IPC bridge wrapper.
   use a conservative width estimate that must be checked on a real display.
 - Large datasets are decimated to a canvas pixel budget (LOD) before building
   Scene2D; raw points are never sent to the host.
-- Publication export remains matplotlib-backed; WYSIWYG layout overrides are
-  intended to be honoured by both the canvas and the exporter in M4.
+- Publication export is handled by `core/gpui_layout_export.py` plus
+  `core/io/export.py`: title, axis-label, legend, and axis-offset overrides
+  from `Graph.layout["wysiwyg"]` are honoured in PDF/SVG/EPS/PNG output.
+  Drawing shapes in `Graph.layout["drawings"]` are not yet exported; empty
+  layouts keep the existing exporter behaviour unchanged.
+- Trading/stock plotting research and borrowed interaction patterns are
+  documented in `docs/TRADING_PLOTTING_RESEARCH.md`.
 - The GPUI frontend reuses existing core analysis, I/O, recipes, and export
   code, but the Qt widgets/dialogs have not been ported yet.
