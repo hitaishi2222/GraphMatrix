@@ -90,7 +90,18 @@ def register_actions(window) -> None:
         enabled=False,
     )
     r.register(
-        ActionSpec("edit.rename", "Rename…", "F2", menu="Edit", separator_before=True),
+        ActionSpec(
+            "edit.timeline",
+            "Timeline",
+            None,
+            menu="Edit",
+            separator_before=True,
+            tooltip="Browse history, jump to any step, and branch the timeline",
+        ),
+        window._action_timeline,
+    )
+    r.register(
+        ActionSpec("edit.rename", "Rename…", "F2", menu="Edit"),
         window._action_rename,
     )
     r.register(
@@ -348,6 +359,7 @@ def register_actions(window) -> None:
             False,
         ),
         ("analyze.signal", "Signal Processing...", window._action_signal, False),
+        ("analyze.smooth", "Smooth Curve...", window._action_smooth, False),
         (
             "analyze.statistics",
             "Statistics / t-test / ANOVA...",

@@ -1,4 +1,5 @@
 minimum_pre_commit_version: "3.5.0"
+fail_fast: false
 
 repos:
   - repo: local
@@ -8,32 +9,39 @@ repos:
         entry: python -m ruff check src tests
         language: system
         pass_filenames: false
-        types: [python]
+        files: ^(src|tests)/.*\.py$|^pyproject\.toml$
 
       - id: ruff-format
         name: ruff format
         entry: python -m ruff format --check src tests
         language: system
         pass_filenames: false
-        types: [python]
+        files: ^(src|tests)/.*\.py$|^pyproject\.toml$
 
       - id: ty
         name: ty check
         entry: python -m ty check
         language: system
         pass_filenames: false
-        types: [python]
+        files: ^(src|tests)/.*\.py$|^pyproject\.toml$
 
       - id: pytest
         name: pytest
         entry: python -m pytest -q
         language: system
         pass_filenames: false
-        always_run: true
+        files: ^(src|tests)/.*\.py$|^pyproject\.toml$|^requirements.*\.txt$
 
       - id: docs
         name: docs build
         entry: python docs/build_docs.py
         language: system
         pass_filenames: false
-        files: ^docs/
+        files: ^(docs/|assets/|pyproject\.toml$)
+
+      - id: pre-commit-config
+        name: pre-commit validate config
+        entry: python -m pre_commit validate-config .pre-commit-config.yaml
+        language: system
+        pass_filenames: false
+        files: ^\.pre-commit-config\.yaml$

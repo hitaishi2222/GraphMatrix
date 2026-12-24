@@ -22,6 +22,50 @@ def infer_dtype(values: Sequence[object]) -> np.dtype:
         return np.dtype(object)
 
 
+def _cell_numeric(value: object) -> bool | None:
+    """True/False for numeric/text cells, None for blank/missing cells."""
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        return False
+    if isinstance(value, (int, float, np.number)):
+        try:
+            return None if np.isnan(float(value)) else True
+        except (TypeError, ValueError):
+            return False
+    text = str(value).strip()
+    if not text:
+        return None
+    try:
+        float(text)
+        return True
+    except ValueError:
+        return False
+
+
+def guess_header(rows: Sequence[Sequence[object]]) -> bool:
+    """Infer whether the first row is a header, column by column.
+
+    A real table often has a leading categorical column (sample name, label)
+    whose data rows stay text, so requiring *every* cell below the first row
+    to be numeric misses the header entirely. Instead, a column counts as
+    evidence for a header when its first cell is text and at least one later
+    cell in that same column is numeric (e.g. ``freq_GHz`` above numbers).
+    """
+    sample = [list(row) for row in rows[:6]]
+    if len(sample) < 2:
+        return False
+    width = max((len(row) for row in sample), default=0)
+    for col in range(width):
+        first = _cell_numeric(sample[0][col] if col < len(sample[0]) else None)
+        if first is not False:
+            continue
+        later = [_cell_numeric(row[col]) for row in sample[1:] if col < len(row)]
+        if any(cell is True for cell in later):
+            return True
+    return False
+
+
 def _split_units(name: str) -> tuple[str, str]:
     """Split a ``Name (units)`` header into its name and unit string."""
     name = name.strip()
@@ -79,10 +123,10 @@ def build_worksheet(
         units = [unit for _, unit in pairs]
         used: set[str] = set()
         names = []
-        for name, _unit in pairs:
-            candidate, suffix = name, 1
+        for col_name, _unit in pairs:
+            candidate, suffix = col_name, 1
             while candidate in used:
-                candidate = f"{name}{suffix}"
+                candidate = f"{col_name}{suffix}"
                 suffix += 1
             used.add(candidate)
             names.append(candidate)
@@ -98,6 +142,23 @@ def build_worksheet(
             data = [np.nan if v in (None, "") else float(v) for v in raw]
             col_type = _name_type(names[col_index], col_index)
         sheet.add_column(names[col_index], col_type, data, units=units[col_index])
+    # A leading text/sample column leaves a header like ``freq_GHz`` as Y.
+    # When the sheet has no X designation yet, promote the first usable numeric
+    # column so the imported table is immediately plottable.
+    if not any(column.col_type == ColumnType.X for column in sheet.columns):
+        skip = (
+            ColumnType.LABEL,
+            ColumnType.GROUP,
+            ColumnType.DATE,
+            ColumnType.TEXT,
+            ColumnType.XERR,
+            ColumnType.YERR,
+            ColumnType.DISREGARD,
+        )
+        for column in sheet.columns:
+            if column.col_type not in skip and column.dtype.kind in "fiub":
+                column.col_type = ColumnType.X
+                break
     return sheet
 
 
@@ -107,4 +168,10 @@ def first_xy_names(sheet: Worksheet) -> tuple[str | None, str | None]:
     return x, y
 
 
-__all__ = ["Column", "build_worksheet", "first_xy_names", "infer_dtype"]
+__all__ = [
+    "Column",
+    "build_worksheet",
+    "first_xy_names",
+    "guess_header",
+    "infer_dtype",
+]

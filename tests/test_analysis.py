@@ -129,8 +129,13 @@ def test_signal_unknown_operation_raises():
         signal.run_operation(
             "FFT Specturm", x, y
         )  # typo must not become a baseline fit
+    # The specific Baseline (...) operation wins over the generic method.
+    assert (
+        signal.run_operation("Baseline (ALS)", x, y, baseline_method="nonsense").title
+        == "Baseline (ALS)"
+    )
     with pytest.raises(ValueError, match="unknown baseline method"):
-        signal.run_operation("Baseline (ALS)", x, y, baseline_method="nonsense")
+        signal.run_operation("Baseline", x, y, baseline_method="nonsense")
 
 
 def test_signal_and_regression_reject_bad_xy():

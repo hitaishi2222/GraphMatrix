@@ -127,17 +127,15 @@ def connect(path: str | None = None) -> dict[str, Any]:
     from graphmatrix.core.model import Project
 
     running = get_instance()
-    if path and Path(path).exists():
-        project = Project.open(path)
-    elif (
-        path is None
-        and running
-        and running.get("project")
-        and Path(running["project"]).exists()
-    ):
+    if path:
+        target = Path(path)
+        if not target.exists():
+            raise FileNotFoundError(f"project file not found: {path}")
+        project = Project.open(target)
+    elif running and running.get("project") and Path(running["project"]).exists():
         project = Project.open(running["project"])
     else:
-        project = Project(Path(path).stem if path else "Untitled")
+        project = Project("Untitled")
     pid = str(uuid.uuid4())
     _SESSIONS[pid] = (project, CommandStack())
     return {
@@ -667,10 +665,13 @@ def live_digitize(
 
 
 def live_open(path: str, force: bool = False) -> dict[str, Any]:
-    """Open a project file in the running GUI window."""
-    from graphmatrix.core.ipc import request
+    """Open a project file in the running GUI window.
 
-    return request("open", path=path, force=force)
+    Raises when the window refuses the open (missing/invalid file, unsaved
+    changes without ``force``) instead of returning an ``{"ok": false}`` dict
+    as if it had succeeded.
+    """
+    return _gui("open", path=path, force=force)
 
 
 def live_screenshot(path: str) -> dict[str, Any]:

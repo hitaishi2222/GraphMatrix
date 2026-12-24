@@ -116,6 +116,8 @@ Supported steps:
 | `code` | Python source executed with `api` and `project` in scope |
 
 Graph names in export selections accept positions, comma lists, and ranges.
+Relative input paths (`import`, `project`, digitize images) resolve against the
+pipeline YAML file's directory.
 
 ## MCP server command
 

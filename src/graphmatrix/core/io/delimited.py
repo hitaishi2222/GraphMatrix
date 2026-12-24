@@ -12,18 +12,10 @@ import csv
 from pathlib import Path
 
 from ..model import Worksheet
-from ._types import build_worksheet
+from ._types import build_worksheet, guess_header
 
 _CANDIDATES = (",", ";", "\t", "|")
 _SINGLE = "\x00"  # sentinel: no delimiter found, keep each line as one field
-
-
-def _is_number(token: str) -> bool:
-    try:
-        float(token)
-        return True
-    except ValueError:
-        return False
 
 
 def _detect_delimiter(lines: list[str]) -> str | None:
@@ -42,17 +34,6 @@ def _detect_delimiter(lines: list[str]) -> str | None:
     if token_counts and min(token_counts) > 1:
         return None  # whitespace mode
     return _SINGLE  # no delimiter: one column
-
-
-def _guess_header(rows: list[list[str]]) -> bool:
-    if len(rows) < 2:
-        return False
-    first = rows[0]
-    rest_numeric = all(
-        _is_number(cell) for row in rows[1:6] for cell in row if cell != ""
-    )
-    first_has_text = any(not _is_number(cell) for cell in first if cell != "")
-    return first_has_text and rest_numeric
 
 
 def _decode_text(path: Path, encoding: str | None = None) -> str:
@@ -113,7 +94,7 @@ def read_sheet(
         rows = [[cell.strip() for cell in row] for row in reader]
 
     if has_header is None:
-        has_header = _guess_header(rows)
+        has_header = guess_header(rows)
 
     header = rows[0] if has_header else None
     body = rows[1:] if has_header else rows

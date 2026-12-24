@@ -26,6 +26,8 @@ import math
 from collections.abc import Sequence
 from typing import Any
 
+from .. import validation
+from ..bands import Y_MODES
 from ..commands import (
     AddColumnCommand,
     AddGraphCommand,
@@ -33,6 +35,7 @@ from ..commands import (
     AddPlotCommand,
     AddWorkbookCommand,
     AddWorksheetCommand,
+    ApplyJournalPresetCommand,
     Command,
     CommandStack,
     RemoveGraphCommand,
@@ -40,8 +43,11 @@ from ..commands import (
     SetAttributesCommand,
     SetGraphTypeCommand,
 )
+from ..journals import journal_names
 from ..model import (
-    AxisScale,
+    LINE_STYLES,
+    SYMBOLS,
+    TICK_DIRECTIONS,
     Column,
     ColumnType,
     Graph,
@@ -89,6 +95,24 @@ def _push(commands: CommandStack | None, command: Command) -> Command:
         return commands.push(command)
     command.execute()
     return command
+
+
+def _checked(func, *args, **kwargs):
+    """Run a core validator and turn ValueError into GraphToolError."""
+    try:
+        return func(*args, **kwargs)
+    except ValueError as exc:
+        raise GraphToolError(str(exc)) from exc
+
+
+def _positive_float(value: Any, name: str) -> float:
+    try:
+        number = float(value)
+    except (TypeError, ValueError) as exc:
+        raise GraphToolError(f"{name} must be a number, got {value!r}") from exc
+    if not math.isfinite(number) or number <= 0:
+        raise GraphToolError(f"{name} must be > 0, got {value!r}")
+    return number
 
 
 def _graph(project: Project, name: str) -> Graph:
@@ -246,6 +270,11 @@ def describe_project(
             "graph_types": GRAPH_TYPE_HELP,
             "plot_styles": list(PLOT_STYLES),
             "column_types": list(COLUMN_TYPES),
+            "symbols": list(SYMBOLS),
+            "line_styles": list(LINE_STYLES),
+            "y_modes": list(Y_MODES),
+            "tick_directions": list(TICK_DIRECTIONS),
+            "journal_presets": journal_names(),
             "digitize": (
                 "digitize_into_project / live_digitize: image_path plus "
                 "x_anchors/y_anchors as [[pixel, value], [pixel, value]] "
@@ -293,6 +322,9 @@ def create_graph(
     """
     gtype = _graph_type(graph_type)
     plot_style = _plot_style(style)
+    cmap = _checked(validation.colormap, cmap)
+    if y_axis not in ("left", "right"):
+        raise GraphToolError("y_axis must be 'left' or 'right'")
     count = _panel_count(gtype, panels, rows, cols)
 
     graph = Graph(project.unique_name(name or "Graph"))
@@ -373,14 +405,19 @@ def add_plot(
     if panel < 1:
         raise GraphToolError(f"panel must be >= 1 (1-based), got {panel}")
     plot_style = _plot_style(style)
+    if y_axis not in ("left", "right"):
+        raise GraphToolError("y_axis must be 'left' or 'right'")
+    symbol = _checked(validation.symbol, symbol)
+    line_style = _checked(validation.line_style, line_style)
+    color = _checked(validation.color, color)
+    cmap = _checked(validation.colormap, cmap)
+    line_width = _positive_float(line_width, "line_width")
     if strict:
         _book, sheet = _sheet(project, source)
         if sheet.column(x) is None:
             raise GraphToolError(f"no column {x!r} in {source!r}")
         if sheet.column(y) is None:
             raise GraphToolError(f"no column {y!r} in {source!r}")
-    if y_axis not in ("left", "right"):
-        raise GraphToolError("y_axis must be 'left' or 'right'")
 
     while len(graph.layers) < panel:
         layer = Layer(f"Layer {len(graph.layers) + 1}")
@@ -488,40 +525,63 @@ def add_data(
     optionally ``amp``, ``freq``, ``phase``), ``random`` (count, ``seed``,
     ``scale``), ``ramp`` (count).
     """
-    if not columns:
+    specs = list(columns) if columns is not None else []
+    if not specs:
         raise GraphToolError("columns must not be empty")
 
     workbook = project.workbook(book)
+    target = workbook.sheet(sheet) if workbook is not None else None
+    used = set(target.column_names) if target is not None else set()
+    prepared: list[Column] = []
+    # Validate/build every column (including generators) before touching the
+    # project, so a failure in column 2 leaves column 1 uncreated.
+    for spec in specs:
+        if not isinstance(spec, dict):
+            raise GraphToolError(
+                f"every column must be a mapping, got {type(spec).__name__}"
+            )
+        raw_name = str(spec.get("name") or "").strip()
+        if not raw_name:
+            raise GraphToolError("every column needs a name")
+        name, suffix = raw_name, 1
+        while name in used:
+            name = f"{raw_name}{suffix}"
+            suffix += 1
+        used.add(name)
+        col_type = _column_type(spec.get("type", "Y"))
+        values = spec.get("values")
+        if values is None and spec.get("generate"):
+            values = _generate(spec["generate"])
+        prepared.append(
+            Column(
+                name,
+                col_type,
+                values,
+                units=str(spec.get("units", "")),
+                comment=str(spec.get("comment", "")),
+            )
+        )
+
     if workbook is None:
         workbook = Workbook(project.unique_name(book))
         _push(commands, AddWorkbookCommand(project, workbook))
-    target = workbook.sheet(sheet)
     if target is None:
         target = Worksheet(sheet)
         _push(commands, AddWorksheetCommand(workbook, target))
 
     created = []
-    for spec in columns:
-        name = str(spec.get("name") or "").strip()
-        if not name:
-            raise GraphToolError("every column needs a name")
-        name = target.unique_column_name(name)
-        col_type = _column_type(spec.get("type", "Y"))
-        values = spec.get("values")
-        if values is None and spec.get("generate"):
-            values = _generate(spec["generate"])
-        column = Column(
-            name,
-            col_type,
-            values,
-            units=str(spec.get("units", "")),
-            comment=str(spec.get("comment", "")),
-        )
+    for column in prepared:
         _push(
             commands,
-            AddColumnCommand(target, column, source=f"{workbook.name}/{sheet}"),
+            AddColumnCommand(target, column, source=f"{workbook.name}/{target.name}"),
         )
-        created.append({"name": name, "type": col_type.value, "rows": len(column)})
+        created.append(
+            {
+                "name": column.name,
+                "type": column.col_type.value,
+                "rows": len(column),
+            }
+        )
 
     return {
         "book": workbook.name,
@@ -735,24 +795,98 @@ _BOOLS = {
 }
 
 
+_BOOL_KEYS = {"show_legend", "show_y_axis", "minor_ticks"}
+_INT_KEYS = {"layout_rows", "layout_cols"}
+_FLOAT_KEYS = {
+    "panel_gap_x",
+    "panel_gap_y",
+    "y_delta",
+    "stack_offset",
+    "title_font_size",
+    "label_font_size",
+    "x_min",
+    "x_max",
+    "y_min",
+    "y_max",
+}
+_TEXT_KEYS = {
+    "title",
+    "title_font_family",
+    "x_label",
+    "y_label",
+    "y2_label",
+    "z_label",
+    "label_font_family",
+}
+_COLOR_KEYS = {"title_color", "label_color"}
+
+
+def _as_bool(key: str, value: Any) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)) and value in (0, 1):
+        return bool(value)
+    if isinstance(value, str) and value.strip().lower() in _BOOLS:
+        return _BOOLS[value.strip().lower()]
+    raise GraphToolError(
+        f"{key} must be a boolean (true/false/yes/no/on/off/1/0), got {value!r}"
+    )
+
+
+def _as_int(key: str, value: Any) -> int:
+    if isinstance(value, bool):
+        raise GraphToolError(f"{key} must be an integer, got {value!r}")
+    try:
+        number = float(str(value).strip())
+    except (TypeError, ValueError) as exc:
+        raise GraphToolError(f"{key} must be an integer, got {value!r}") from exc
+    if not math.isfinite(number) or not number.is_integer():
+        raise GraphToolError(f"{key} must be an integer, got {value!r}")
+    result = int(number)
+    if key in ("layout_rows", "layout_cols") and result < 1:
+        raise GraphToolError(f"{key} must be >= 1, got {value!r}")
+    return result
+
+
+def _as_float(key: str, value: Any) -> float:
+    if isinstance(value, bool):
+        raise GraphToolError(f"{key} must be a number, got {value!r}")
+    try:
+        number = float(str(value).strip())
+    except (TypeError, ValueError) as exc:
+        raise GraphToolError(f"{key} must be a number, got {value!r}") from exc
+    if not math.isfinite(number):
+        raise GraphToolError(f"{key} must be finite, got {value!r}")
+    if key in ("panel_gap_x", "panel_gap_y") and number < 0:
+        raise GraphToolError(f"{key} must be >= 0, got {value!r}")
+    if key == "stack_offset" and number <= 0:
+        raise GraphToolError(f"{key} must be > 0, got {value!r}")
+    if key in ("title_font_size", "label_font_size") and number <= 0:
+        raise GraphToolError(f"{key} must be > 0, got {value!r}")
+    return number
+
+
 def _coerce(key: str, value: Any) -> Any:
-    if isinstance(value, str):
-        lowered = value.strip().lower()
-        if lowered in _BOOLS:
-            return _BOOLS[lowered]
-        if key in ("x_scale", "y_scale"):
-            try:
-                return AxisScale(lowered)
-            except ValueError as exc:
-                raise GraphToolError(
-                    f"{key} must be 'linear' or 'log', got {value!r}"
-                ) from exc
-        try:
-            if "." in value or "e" in lowered:
-                return float(value)
-            return int(value)
-        except ValueError:
-            return value
+    if key in _BOOL_KEYS:
+        return _as_bool(key, value)
+    if key in _INT_KEYS:
+        return _as_int(key, value)
+    if key in _FLOAT_KEYS:
+        return _as_float(key, value)
+    if key in ("x_scale", "y_scale"):
+        return _checked(validation.axis_scale, value, field=key)
+    if key == "y_mode":
+        return _checked(validation.y_mode, value)
+    if key == "tick_direction":
+        return _checked(validation.tick_direction, value)
+    if key == "plot_theme":
+        return _checked(validation.plot_theme, value)
+    if key == "journal_preset":
+        return _checked(validation.journal_preset, value, allow_empty=True)
+    if key in _COLOR_KEYS:
+        return _checked(validation.color, value, field=key)
+    if key in _TEXT_KEYS:
+        return "" if value is None else str(value)
     return value
 
 
@@ -793,11 +927,15 @@ def set_property(
             f"(graph: {', '.join(GRAPH_PROPERTIES)}; "
             f"panel: {', '.join(PANEL_PROPERTIES)})"
         )
-    _push(
-        commands,
-        SetAttributesCommand(target, f"Set {key}", **{key: _coerce(key, value)}),
-    )
-    return {"graph": graph.name, "property": key, "value": _coerce(key, value)}
+    coerced = _coerce(key, value)
+    if key == "journal_preset":
+        _push(commands, ApplyJournalPresetCommand(graph, coerced))
+    else:
+        _push(
+            commands,
+            SetAttributesCommand(target, f"Set {key}", **{key: coerced}),
+        )
+    return {"graph": graph.name, "property": key, "value": coerced}
 
 
 # ------------------------------------------------------------------ export
@@ -812,7 +950,7 @@ def _resolve_graphs(project: Project, selection: Sequence[str] | None) -> list[s
     """
     if not selection:
         return [g.name for g in project.graphs]
-    if isinstance(selection, str):
+    if isinstance(selection, (str, int)):
         selection = [selection]
     names: list[str] = []
     for chunk in str(",".join(str(s) for s in selection)).split(","):

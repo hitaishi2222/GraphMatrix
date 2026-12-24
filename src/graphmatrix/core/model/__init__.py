@@ -6,6 +6,8 @@ from .graph import (
     GRAPH_TYPE_LABELS,
     GRAPH_TYPES,
     LINE_STYLES,
+    SYMBOLS,
+    TICK_DIRECTIONS,
     Z_STYLES,
     Annotation,
     AxisScale,
@@ -17,6 +19,7 @@ from .graph import (
     ReferenceLine,
     graph_type_label,
     is_3d_style,
+    next_annotation_position,
 )
 from .project import FORMAT, FORMAT_VERSION, Project
 from .workbook import Workbook
@@ -29,6 +32,8 @@ __all__ = [
     "GRAPH_TYPES",
     "GRAPH_TYPE_LABELS",
     "LINE_STYLES",
+    "SYMBOLS",
+    "TICK_DIRECTIONS",
     "Z_STYLES",
     "Annotation",
     "AxisScale",
@@ -48,4 +53,5 @@ __all__ = [
     "generate_values",
     "graph_type_label",
     "is_3d_style",
+    "next_annotation_position",
 ]

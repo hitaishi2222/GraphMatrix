@@ -27,7 +27,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
-from .actions import ActionRegistry
+from .actions import ActionRegistry, is_valid_shortcut
 
 #: Shortcuts that only exist while a worksheet has the focus.
 WORKSHEET_SHORTCUTS = (
@@ -199,6 +199,12 @@ class ShortcutsDialog(QDialog):
         sequence = self.editor.keySequence()
         if sequence.isEmpty():
             self._set_status("Press a key combination first.", error=True)
+            return
+        if not is_valid_shortcut(sequence):
+            self._set_status(
+                "That is not a complete key combination (include a key).",
+                error=True,
+            )
             return
         owner = self.registry.shortcut_owner(sequence, exclude=action_id)
         if owner is not None:

@@ -201,7 +201,12 @@ modules. Module names starting with `_` and the loader itself are skipped.
 - `graphmatrix.core.scripting.record.MacroRecorder` exposes the same mechanism
   programmatically.
 - `CommandStack` supports `push`, `undo`, `redo`, change listeners, and limit
-  configuration.
+  configuration. It also keeps a branching timeline: `stack.timeline` lists every
+  node, `stack.current` / `stack.active_path()` describe the present state, and
+  `stack.goto(node_id)` (alias `checkout`) moves to any earlier step or branch
+  (undoing/redoing as needed). Pushing while at an earlier node creates a new
+  branch while keeping the old future branch. `stack.timeline_dict()` returns a
+  JSON-friendly snapshot of the tree.
 
 ## MCP and headless access
 

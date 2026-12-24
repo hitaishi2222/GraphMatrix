@@ -72,7 +72,17 @@ class GraphMatrixAPI:
 
     # -- construction --------------------------------------------------------
     def new_project(self, name: str = "Untitled") -> Project:
-        self.project = Project(name)
+        """Reset the current project in place.
+
+        Mutating the existing object keeps every alias in the console/MCP
+        namespace (``project``) pointing at the new state instead of leaving it
+        on the replaced object.
+        """
+        fresh = Project(name)
+        self.project.name = fresh.name
+        self.project.workbooks = fresh.workbooks
+        self.project.graphs = fresh.graphs
+        self.project.versions = fresh.versions
         return self.project
 
     def add_workbook(self, name: str = "Book") -> Workbook:
@@ -98,10 +108,19 @@ class GraphMatrixAPI:
         units: str = "",
         comment: str = "",
         mask: Sequence[bool] | None = None,
+        formula: str = "",
+        decimal: int | None = None,
     ) -> Column:
         sheet = self.sheet(source)
         column = Column(
-            name, ColumnType(col_type), data, units=units, comment=comment, mask=mask
+            name,
+            ColumnType(col_type),
+            data,
+            units=units,
+            comment=comment,
+            formula=formula,
+            decimal=decimal,
+            mask=mask,
         )
         self._push(AddColumnCommand(sheet, column, source=source))
         return column
@@ -361,7 +380,11 @@ class GraphMatrixAPI:
         return self.project.save(path)
 
     def load(self, path: str) -> Project:
-        self.project = Project.open(path)
+        loaded = Project.open(path)
+        self.project.name = loaded.name
+        self.project.workbooks = loaded.workbooks
+        self.project.graphs = loaded.graphs
+        self.project.versions = loaded.versions
         return self.project
 
 

@@ -51,6 +51,7 @@ from graphmatrix.core.commands import (
     AddPlotCommand,
     AddWorkbookCommand,
     AddWorksheetCommand,
+    ApplyJournalPresetCommand,
     CommandStack,
     MacroCommand,
     RemoveColumnCommand,
@@ -74,7 +75,6 @@ from graphmatrix.core.instance import (
 from graphmatrix.core.io import export_delimited, import_file, supported_extensions
 from graphmatrix.core.io.export import export_graph
 from graphmatrix.core.journals import journal_names
-from graphmatrix.core.journals import preset as journal_preset_settings
 from graphmatrix.core.model import (
     GRAPH_TYPE_LABELS,
     GRAPH_TYPES,
@@ -89,6 +89,7 @@ from graphmatrix.core.model import (
     Workbook,
     Worksheet,
     graph_type_label,
+    next_annotation_position,
 )
 from graphmatrix.core.plotting import make_default_graph, make_plot_for_column
 from graphmatrix.core.provenance import ProvenanceLog
@@ -129,7 +130,8 @@ from graphmatrix.ui.theme import (
 from graphmatrix.ui.theme import (
     colors as theme_colors,
 )
-from graphmatrix.ui.widgets import sheet_label
+from graphmatrix.ui.timeline_panel import TimelinePanel
+from graphmatrix.ui.widgets import sheet_has_data, sheet_label
 from graphmatrix.ui.worksheet_view import WorksheetView
 
 log = get_logger(__name__)
@@ -205,6 +207,7 @@ _ACTION_ICONS = {
     "file.import": "upload",
     "edit.undo": "undo",
     "edit.redo": "redo",
+    "edit.timeline": "history",
     "data.add_workbook": "book-plus",
     "data.add_worksheet": "table",
     "data.add_graph": "line-chart",
@@ -535,6 +538,7 @@ class MainWindow(QMainWindow):
                 (self.dock_project, "Project Explorer"),
                 (self.dock_properties, "Properties"),
                 (self.dock_editor, "Graph Editor"),
+                (self.dock_timeline, "Timeline"),
                 (self.dock_console, "Python Console"),
             ):
                 action = dock.toggleViewAction()
@@ -663,6 +667,20 @@ class MainWindow(QMainWindow):
         self.addDockWidget(Qt.DockWidgetArea.BottomDockWidgetArea, dock_console)
         dock_console.hide()
         self.dock_console = dock_console
+
+        # Branching history tree (View → Timeline; Edit → Timeline).
+        self.timeline_panel = TimelinePanel(self.commands, self)
+        dock_timeline = QDockWidget("Timeline", self)
+        dock_timeline.setObjectName("dock.timeline")
+        dock_timeline.setWidget(self.timeline_panel)
+        dock_timeline.setAllowedAreas(
+            Qt.DockWidgetArea.BottomDockWidgetArea
+            | Qt.DockWidgetArea.LeftDockWidgetArea
+            | Qt.DockWidgetArea.RightDockWidgetArea
+        )
+        self.addDockWidget(Qt.DockWidgetArea.BottomDockWidgetArea, dock_timeline)
+        dock_timeline.hide()
+        self.dock_timeline = dock_timeline
 
         # Versions are exposed via a toolbar dropdown (see _build_toolbar).
 
@@ -853,9 +871,12 @@ class MainWindow(QMainWindow):
         if path is not None and path.exists():
             self._file_watcher.addPath(str(path))
         register_instance(path)
+        # Tear down the old tabs/panels before clearing the command stack:
+        # clear() notifies listeners that refresh open views, and stale graph
+        # tabs from the previous project must not receive that notification.
+        self._close_all_tabs()
         self.commands.clear()
         self.provenance.clear()
-        self._close_all_tabs()
         self._refresh()
         # Nothing of the previous project may linger: a stale Properties row
         # reads as if that object were still open, and the Graph Editor would
@@ -1033,19 +1054,29 @@ class MainWindow(QMainWindow):
         if path:
             self._open_project_path(path)
 
-    def _open_project_path(self, path) -> None:
+    def _open_project_path(self, path, *, interactive: bool = True) -> None:
+        path = Path(path)
+        if not path.is_file():
+            if not interactive:
+                raise FileNotFoundError(f"project file not found: {path}")
+            QMessageBox.critical(
+                self,
+                "Open failed",
+                f"Could not open project:\nFile not found: {path}",
+            )
+            return
         recovered = False
         autosave = self._autosave_path(path)
-        if autosave.exists():
+        if interactive and autosave.exists():
             try:
-                newer = autosave.stat().st_mtime > Path(path).stat().st_mtime
+                newer = autosave.stat().st_mtime > path.stat().st_mtime
             except OSError:
                 newer = False
             if newer:
                 answer = QMessageBox.question(
                     self,
                     "Autosaved changes",
-                    f"{Path(path).name} has unsaved changes from an autosave.\n\n"
+                    f"{path.name} has unsaved changes from an autosave.\n\n"
                     "Open the recovered version?",
                     QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                     QMessageBox.StandardButton.Yes,
@@ -1061,7 +1092,7 @@ class MainWindow(QMainWindow):
                         )
                     else:
                         autosave.unlink(missing_ok=True)
-                        self._set_project(project, path=Path(path))
+                        self._set_project(project, path=path)
                         self._show_first_object()
                         self._remember_recent(path)
                         self._set_dirty(True)
@@ -1073,7 +1104,9 @@ class MainWindow(QMainWindow):
                     autosave.unlink(missing_ok=True)
         try:
             project = Project.open(path)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
+            if not interactive:
+                raise
             backup = Project.backup_path(path)
             if not backup.exists():
                 QMessageBox.critical(
@@ -1100,13 +1133,13 @@ class MainWindow(QMainWindow):
                 )
                 return
             recovered = True
-        self._set_project(project, path=Path(path))
+        self._set_project(project, path=path)
         self._show_first_object()
         self._remember_recent(path)
         if recovered:
             self._set_dirty(True)
             self.statusBar().showMessage(
-                f"Recovered the previous save of {Path(path).name}; save to keep it",
+                f"Recovered the previous save of {path.name}; save to keep it",
                 8000,
             )
         else:
@@ -1288,6 +1321,16 @@ class MainWindow(QMainWindow):
 
     def _action_redo(self) -> None:
         self.commands.redo()
+
+    def _action_timeline(self) -> None:
+        """Show and focus the branching undo timeline."""
+        self.dock_timeline.show()
+        self.dock_timeline.raise_()
+        self.timeline_panel.refresh()
+        self.timeline_panel.select_node(self.commands.current_id)
+        self.statusBar().showMessage(
+            "Timeline: select any step and Go to / Branch Here", 4000
+        )
 
     # ------------------------------------------------------------------ rename
     def _action_rename(self) -> None:
@@ -1849,7 +1892,8 @@ class MainWindow(QMainWindow):
                 self, "No graph", "Create or open a graph tab first."
             )
             return
-        self.commands.push(AddAnnotationCommand(graph, Annotation(text=text)))
+        x, y = next_annotation_position(graph)
+        self.commands.push(AddAnnotationCommand(graph, Annotation(text=text, x=x, y=y)))
         if self._active_graph_view is not None:
             self._active_graph_view.refresh()
 
@@ -1895,22 +1939,14 @@ class MainWindow(QMainWindow):
         if graph is None:
             QMessageBox.information(self, "No graph", "Open a graph first.")
             return
-        settings = journal_preset_settings(name)
-        target_preset = name if name in journal_names() else ""
-        commands: list = [
-            SetAttributesCommand(graph, "Journal Preset", journal_preset=target_preset)
-        ]
-        for layer in graph.layers:
-            for spec in layer.plots:
-                commands.append(
-                    SetAttributesCommand(
-                        spec,
-                        "Journal Preset",
-                        line_width=float(settings["line_width"]),
-                        symbol_size=float(settings["symbol_size"]),
-                    )
-                )
-        self.commands.push(MacroCommand(commands, f"Apply Journal Preset: {name}"))
+        if name not in journal_names():
+            QMessageBox.warning(
+                self,
+                "Unknown preset",
+                f"Unknown journal preset {name!r}. Known: {', '.join(journal_names())}",
+            )
+            return
+        self.commands.push(ApplyJournalPresetCommand(graph, name))
         if self._active_graph_view is not None:
             self._active_graph_view.refresh()
         self._mark_dirty()
@@ -1998,37 +2034,96 @@ class MainWindow(QMainWindow):
                 parent=self,
             ).exec()
 
+    def _analysis_preferences(self) -> dict:
+        """Initial sheet/series for an analysis dialog.
+
+        Prefer the active graph's selected (or first) plot and its X/Y, then
+        the current worksheet if it holds data; otherwise the dialog falls
+        back to the first sheet with real data, skipping blank defaults.
+        """
+        view = self._active_graph_view
+        if isinstance(view, GraphView):
+            spec = view._selected_spec()
+            if spec is None:
+                for layer in view.graph.layers:
+                    if layer.plots:
+                        spec = layer.plots[0]
+                        break
+            if spec is not None:
+                sheet = self.project.sheet(spec.source)
+                if sheet is not None:
+                    return {
+                        "preferred_sheet": sheet,
+                        "preferred_x": spec.x,
+                        "preferred_y": spec.y,
+                        "preferred_yerr": spec.yerr or "",
+                    }
+        current = self._current_sheet()
+        return {
+            "preferred_sheet": current if sheet_has_data(current) else None,
+            "preferred_x": "",
+            "preferred_y": "",
+            "preferred_yerr": "",
+        }
+
     def _action_descriptive(self) -> None:
         if self._analysis_ready():
-            self._run_dialog(DescriptiveDialog(self.project, self))
+            self._run_dialog(
+                DescriptiveDialog(self.project, self, **self._analysis_preferences())
+            )
 
     def _action_regression(self) -> None:
         if self._analysis_ready():
-            self._run_dialog(RegressionDialog(self.project, self))
+            self._run_dialog(
+                RegressionDialog(self.project, self, **self._analysis_preferences())
+            )
 
     def _action_fit(self) -> None:
         if self._analysis_ready():
-            self._run_dialog(FitDialog(self.project, self))
+            self._run_dialog(
+                FitDialog(self.project, self, **self._analysis_preferences())
+            )
 
     def _action_peaks(self) -> None:
         if self._analysis_ready():
-            self._run_dialog(PeaksDialog(self.project, self))
+            self._run_dialog(
+                PeaksDialog(self.project, self, **self._analysis_preferences())
+            )
 
     def _action_deconvolution(self) -> None:
         if self._analysis_ready():
-            self._run_dialog(DeconvolutionDialog(self.project, self))
+            self._run_dialog(
+                DeconvolutionDialog(self.project, self, **self._analysis_preferences())
+            )
 
     def _action_signal(self) -> None:
         if self._analysis_ready():
-            self._run_dialog(SignalDialog(self.project, self))
+            self._run_dialog(
+                SignalDialog(self.project, self, **self._analysis_preferences())
+            )
+
+    def _action_smooth(self) -> None:
+        if self._analysis_ready():
+            self._run_dialog(
+                SignalDialog(
+                    self.project,
+                    self,
+                    initial_operation="Smooth (Savitzky-Golay)",
+                    **self._analysis_preferences(),
+                )
+            )
 
     def _action_slope(self) -> None:
         if self._analysis_ready():
-            self._run_dialog(SlopeDialog(self.project, self))
+            self._run_dialog(
+                SlopeDialog(self.project, self, **self._analysis_preferences())
+            )
 
     def _action_statistics(self) -> None:
         if self._analysis_ready():
-            self._run_dialog(StatisticsDialog(self.project, self))
+            self._run_dialog(
+                StatisticsDialog(self.project, self, **self._analysis_preferences())
+            )
 
     def _action_batch_stats(self) -> None:
         result = batch_summary(self.project)
@@ -2593,6 +2688,7 @@ class MainWindow(QMainWindow):
             "analyze.peaks",
             "analyze.deconvolution",
             "analyze.signal",
+            "analyze.smooth",
             "analyze.statistics",
             "analyze.batch_stats",
         ):
@@ -2683,25 +2779,43 @@ class MainWindow(QMainWindow):
         return self.project.graphs[0] if self.project.graphs else None
 
     # ------------------------------------------------------------------- tabs
+    def _clear_panel_layouts(self) -> None:
+        """Detach the side panels without ever leaving a visible top-level widget."""
+        for layout in (self.axes_layout, self._plot_host_layout):
+            while layout.count():
+                item = layout.takeAt(0)
+                widget = item.widget()
+                if widget is not None:
+                    # Hide *before* detaching: setParent(None) on a visible
+                    # child promotes it to a visible orphan window on desktop.
+                    widget.hide()
+                    widget.setParent(None)
+
+    def _dispose_graph_view(self, view: QWidget) -> None:
+        """Release the side panels of a graph tab that is being closed."""
+        if not isinstance(view, GraphView):
+            return
+        for panel in (view.plot_panel, view.group_axis):
+            if panel is None:
+                continue
+            self._plot_host_layout.removeWidget(panel)
+            self.axes_layout.removeWidget(panel)
+            panel.hide()
+            panel.setParent(None)
+            panel.deleteLater()
+
     def _on_tab_changed(self, index: int) -> None:
         widget = self.tabs.widget(index)
         self._update_status_info()
         # Swap the graph side panels (Plot + Axes) to the active graph view.
-        while self.axes_layout.count():
-            item = self.axes_layout.takeAt(0)
-            w = item.widget()
-            if w is not None:
-                w.setParent(None)
-        while self._plot_host_layout.count():
-            item = self._plot_host_layout.takeAt(0)
-            w = item.widget()
-            if w is not None:
-                w.setParent(None)
+        self._clear_panel_layouts()
         self._plot_host_layout.addWidget(self._plot_placeholder)
         self.axes_layout.addWidget(self._axes_placeholder)
         if isinstance(widget, GraphView):
             self._plot_host_layout.addWidget(widget.plot_panel)
             self.axes_layout.addWidget(widget.group_axis)
+            widget.plot_panel.show()
+            widget.group_axis.show()
             self._plot_placeholder.hide()
             self._axes_placeholder.hide()
         else:
@@ -2818,6 +2932,8 @@ class MainWindow(QMainWindow):
 
     def _on_tab_closed(self, index: int) -> None:
         widget = self.tabs.widget(index)
+        if isinstance(widget, GraphView):
+            self._dispose_graph_view(widget)
         self.tabs.removeTab(index)
         for key, value in list(self._views.items()):
             if value is widget:
@@ -2830,12 +2946,26 @@ class MainWindow(QMainWindow):
         )
         if not has_graph_tab:
             self.dock_editor.hide()
+        if self.tabs.count() == 0:
+            self._clear_panel_layouts()
+            self._plot_host_layout.addWidget(self._plot_placeholder)
+            self.axes_layout.addWidget(self._axes_placeholder)
+            self._plot_placeholder.show()
+            self._axes_placeholder.show()
         self._update_availability()
 
     def _close_all_tabs(self) -> None:
+        for view in list(self._views.values()):
+            if isinstance(view, GraphView):
+                self._dispose_graph_view(view)
+        self._clear_panel_layouts()
         self.tabs.clear()
         self._views.clear()
         self._active_graph_view = None
+        self._plot_host_layout.addWidget(self._plot_placeholder)
+        self.axes_layout.addWidget(self._axes_placeholder)
+        self._plot_placeholder.show()
+        self._axes_placeholder.show()
         # An empty project gets the welcome page instead of a blank canvas.
         if not self.project.graphs and not any(
             book.sheets for book in self.project.workbooks
@@ -2896,7 +3026,12 @@ class MainWindow(QMainWindow):
 
     def _action_reset_layout(self) -> None:
         self.resize(1440, 900)
-        for dock in (self.dock_project, self.dock_properties, self.dock_console):
+        for dock in (
+            self.dock_project,
+            self.dock_properties,
+            self.dock_console,
+            self.dock_timeline,
+        ):
             dock.setFloating(False)
         self.dock_project.show()
         self.dock_properties.show()
@@ -2906,6 +3041,8 @@ class MainWindow(QMainWindow):
         self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.dock_editor)
         self.dock_editor.setVisible(bool(self.project.graphs))
         self.dock_console.hide()
+        self.addDockWidget(Qt.DockWidgetArea.BottomDockWidgetArea, self.dock_timeline)
+        self.dock_timeline.hide()
         self.statusBar().showMessage("Layout reset", 3000)
 
     # ------------------------------------------------------------------ autosave

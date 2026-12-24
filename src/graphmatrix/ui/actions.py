@@ -70,6 +70,31 @@ def key_sequence(
     return QKeySequence(portable_sequence(str(shortcut)))
 
 
+def is_valid_shortcut(sequence: QKeySequence | None) -> bool:
+    """True for a single, complete key combination Qt can actually bind.
+
+    ``QKeySequence("NotAKey")`` is non-empty internally but renders as an empty
+    string; ``"Ctrl+Shift"`` parses the modifier as the key. Both would be
+    stored as broken overrides unless rejected here.
+    """
+    if sequence is None or sequence.isEmpty() or sequence.count() != 1:
+        return False
+    if not sequence.toString(QKeySequence.SequenceFormat.PortableText).strip():
+        return False
+    from PySide6.QtCore import Qt
+
+    invalid_keys = {
+        Qt.Key.Key_unknown,
+        Qt.Key.Key_Control,
+        Qt.Key.Key_Shift,
+        Qt.Key.Key_Alt,
+        Qt.Key.Key_Meta,
+        Qt.Key.Key_Super_L,
+        Qt.Key.Key_Super_R,
+    }
+    return sequence[0].key() not in invalid_keys
+
+
 def shortcut_text(
     shortcut: str | QKeySequence.StandardKey | None,
 ) -> str:
@@ -139,7 +164,13 @@ class ActionRegistry:
         if saved is None:
             sequences = _default_sequences(spec)
         elif saved:
-            sequences = [QKeySequence(saved)]
+            candidate = QKeySequence(saved)
+            if is_valid_shortcut(candidate):
+                sequences = [candidate]
+            else:
+                # Ignore a corrupt override from an older build.
+                sequences = _default_sequences(spec)
+                _store_shortcut(spec.id, None)
         else:
             sequences = []
         if sequences:
@@ -204,6 +235,8 @@ class ActionRegistry:
             action.setShortcuts([])
             _store_shortcut(action_id, "")
             return
+        if not is_valid_shortcut(sequence):
+            raise ValueError(f"invalid shortcut {sequence.toString()!r}")
         action.setShortcuts([sequence])
         _store_shortcut(
             action_id,
@@ -247,6 +280,7 @@ class ActionRegistry:
 __all__ = [
     "ActionRegistry",
     "ActionSpec",
+    "is_valid_shortcut",
     "key_sequence",
     "portable_sequence",
     "shortcut_text",

@@ -96,10 +96,14 @@ class LiveFileSource:
             if not fields or all(f == "" for f in fields):
                 continue
             values = [float(f) if looks_numeric(f) else np.nan for f in fields]
-            if self._width is not None and self._width > len(values):
-                values.extend([np.nan] * (self._width - len(values)))
             if self._width is None:
                 self._width = len(values)
+            elif self._width > len(values):
+                values.extend([np.nan] * (self._width - len(values)))
+            elif self._width < len(values):
+                # Keep the block rectangular: extra fields on a wide row are
+                # dropped rather than making ragged rows downstream.
+                values = values[: self._width]
             rows.append(values)
         return rows
 

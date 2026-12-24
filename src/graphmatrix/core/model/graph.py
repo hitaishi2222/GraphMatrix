@@ -106,6 +106,12 @@ def graph_type_label(value: GraphType | str | None) -> str:
 #: Line-dash presets accepted by every backend (canvas + matplotlib export).
 LINE_STYLES = ("solid", "dash", "dot", "dashdot", "longdash")
 
+#: Marker symbols accepted by the UI and export backends (``""`` = no marker).
+SYMBOLS = ("o", "s", "^", "v", "d", "+", "x", "*", "")
+
+#: Axis tick-direction tokens accepted by the canvas and exporter.
+TICK_DIRECTIONS = ("out", "in", "inout")
+
 #: Orientation tokens for :class:`ReferenceLine`.
 REFERENCE_ORIENTATIONS = ("h", "v")
 
@@ -495,3 +501,20 @@ class Graph:
 
     def __repr__(self) -> str:  # pragma: no cover - cosmetic
         return f"Graph(name={self.name!r}, layers={self.num_layers})"
+
+
+def next_annotation_position(graph: Graph) -> tuple[float, float]:
+    """A free-ish axes-fraction spot for a newly added annotation.
+
+    Repeated "Annotate on graph" clicks used to place every label at exactly
+    ``(0.05, 0.95)``. Stagger successive labels downward (then wrap into a
+    second column) so they stay readable and individually selectable.
+    """
+    count = len(getattr(graph, "annotations", []))
+    if count == 0:
+        return 0.05, 0.95
+    row = count % 10
+    col = count // 10
+    x = min(0.85, 0.05 + 0.04 * (col % 6))
+    y = max(0.08, 0.95 - 0.085 * row)
+    return round(x, 4), round(y, 4)

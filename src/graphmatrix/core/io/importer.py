@@ -120,7 +120,12 @@ def import_sheet(
         return _SHEET_READERS[ext](path)
     book = _BOOK_READERS.get(ext)
     if book is not None:
-        workbook = book(path)
+        if ext in (".xlsx", ".xlsm"):
+            from . import excel_io
+
+            workbook = excel_io.read_workbook(path, has_header=has_header)
+        else:
+            workbook = book(path)
         return workbook.sheets[0] if workbook.sheets else Worksheet(path.stem)
     # Last resort: try delimited text.
     from . import delimited
@@ -143,6 +148,10 @@ def import_file(path: str | Path, **options) -> Workbook:
     if ext in _UNSUPPORTED:
         raise ImportError_(_UNSUPPORTED[ext])
     if ext in _BOOK_READERS:
+        if ext in (".xlsx", ".xlsm"):
+            from . import excel_io
+
+            return excel_io.read_workbook(path, has_header=options.get("has_header"))
         return _BOOK_READERS[ext](path)
     book = Workbook(path.stem)
     book.add_sheet(import_sheet(path, **options))

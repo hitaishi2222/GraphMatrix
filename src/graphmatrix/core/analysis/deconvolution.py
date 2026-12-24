@@ -154,14 +154,22 @@ def deconvolve_auto(
 
     found = peaks_module.find_peaks_result(x, y)
     table = found.tables.get("Peaks", [])
-    centers: list[float] = []
+    candidates: list[tuple[float, float]] = []
     for row in table:
-        if len(row) >= 2:
-            try:
-                centers.append(float(row[1]))
-            except ValueError:
-                continue  # header row
-    centers = centers[:max_peaks]
+        if len(row) < 2:
+            continue
+        try:
+            center = float(row[1])
+            prominence = float(row[4]) if len(row) >= 5 else 0.0
+        except ValueError:
+            continue  # header row
+        if not np.isfinite(center):
+            continue
+        if not np.isfinite(prominence):
+            prominence = -np.inf
+        candidates.append((prominence, center))
+    candidates.sort(key=lambda item: item[0], reverse=True)
+    centers = [center for _prominence, center in candidates[: max(0, int(max_peaks))]]
     if not centers:
         result = AnalysisResult(kind="deconvolution", title="Peak Deconvolution")
         result.notes = "No peaks were detected to deconvolve."

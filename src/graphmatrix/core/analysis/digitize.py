@@ -120,7 +120,17 @@ def _curve_mask(
                 [int(hex_color[i : i + 2], 16) / 255.0 for i in (0, 2, 4)]
             )
         else:
-            target = np.asarray(color, dtype=float)
+            try:
+                target = np.asarray(color, dtype=float)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(
+                    f"color must be an RGB triple or '#rrggbb', got {color!r}"
+                ) from exc
+            if target.ndim != 1 or target.size != 3:
+                raise ValueError(
+                    "color must be an RGB triple of three numbers or '#rrggbb', "
+                    f"got {color!r}"
+                )
             if target.max() > 1.0 + 1e-9:
                 target = target / 255.0
         distance = np.sqrt(((rgb - target[:3]) ** 2).sum(axis=-1))

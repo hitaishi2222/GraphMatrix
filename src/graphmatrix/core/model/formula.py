@@ -135,7 +135,10 @@ def evaluate_column_formula(
     array = np.asarray(result, dtype=float)
     if array.ndim == 0:
         array = np.full(n, float(array))
-    return array.reshape(-1)
+    array = array.reshape(-1)
+    if array.size != n:
+        raise FormulaError(f"formula returned {array.size} values for {n} rows")
+    return array
 
 
 def generate_values(

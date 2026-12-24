@@ -47,6 +47,7 @@ from graphmatrix.core.commands import (
     CommandStack,
     MacroCommand,
     MoveLayerCommand,
+    RemoveAnnotationCommand,
     RemoveLayerCommand,
     RemovePlotCommand,
     RemoveReferenceLineCommand,
@@ -68,6 +69,7 @@ from graphmatrix.core.model import (
     Project,
     ReferenceLine,
     is_3d_style,
+    next_annotation_position,
 )
 from graphmatrix.core.plot_themes import series_color
 from graphmatrix.core.plotting import (
@@ -79,7 +81,11 @@ from graphmatrix.log import get_logger
 from graphmatrix.ui import plot_themes, preferences, theme
 from graphmatrix.ui.canvas import create_canvas
 from graphmatrix.ui.icons import MARKERS, marker_icon
-from graphmatrix.ui.plot_dialogs import AddPlotDialog, ReferenceLineDialog
+from graphmatrix.ui.plot_dialogs import (
+    AddPlotDialog,
+    AnnotationDialog,
+    ReferenceLineDialog,
+)
 from graphmatrix.ui.widgets import (
     COLUMN_MIME,
     CollapsibleSection,
@@ -204,6 +210,7 @@ class GraphView(QWidget):
         side.addWidget(self._plot_group)
         side.addWidget(self._build_plot_group())
         side.addWidget(self._build_ref_group())
+        side.addWidget(self._build_ann_group())
         side.addStretch(1)
         return panel
 
@@ -521,6 +528,58 @@ class GraphView(QWidget):
     def _update_ref_buttons(self) -> None:
         self.remove_ref_button.setEnabled(self._selected_ref_line() is not None)
 
+    def _build_ann_group(self) -> CollapsibleSection:
+        body = QWidget()
+        layout = QVBoxLayout(body)
+        layout.setContentsMargins(0, 0, 0, 0)
+        self.ann_list = QListWidget()
+        self.ann_list.setAccessibleName("Annotations in this graph")
+        self.ann_list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.ann_list.customContextMenuRequested.connect(self._annotation_context_menu)
+        self.ann_list.currentRowChanged.connect(lambda _row: self._update_ann_buttons())
+        layout.addWidget(self.ann_list)
+        self._remove_ann_shortcut = QShortcut(
+            QKeySequence(QKeySequence.StandardKey.Delete), self.ann_list
+        )
+        self._remove_ann_shortcut.setContext(
+            Qt.ShortcutContext.WidgetWithChildrenShortcut
+        )
+        self._remove_ann_shortcut.activated.connect(self.remove_annotation)
+
+        buttons = QHBoxLayout()
+        self.add_ann_button = QPushButton("Add…")
+        self.add_ann_button.clicked.connect(self.add_annotation)
+        self.edit_ann_button = QPushButton("Edit…")
+        self.edit_ann_button.clicked.connect(self.edit_annotation)
+        self.remove_ann_button = QPushButton("Remove")
+        self.remove_ann_button.clicked.connect(self.remove_annotation)
+        for button in (
+            self.add_ann_button,
+            self.edit_ann_button,
+            self.remove_ann_button,
+        ):
+            buttons.addWidget(button)
+        layout.addLayout(buttons)
+        self.group_ann = CollapsibleSection("Annotations", body)
+        return self.group_ann
+
+    def _update_ann_buttons(self) -> None:
+        selected = self._selected_annotation() is not None
+        self.edit_ann_button.setEnabled(selected)
+        self.remove_ann_button.setEnabled(selected)
+
+    def _selected_annotation(self) -> Annotation | None:
+        item = self.ann_list.currentItem()
+        return item.data(Qt.ItemDataRole.UserRole) if item is not None else None
+
+    def _annotation_context_menu(self, pos) -> None:
+        menu = QMenu(self)
+        edit = menu.addAction("Edit Annotation…", self.edit_annotation)
+        edit.setEnabled(self._selected_annotation() is not None)
+        remove = menu.addAction("Remove Annotation", self.remove_annotation)
+        remove.setEnabled(self._selected_annotation() is not None)
+        menu.exec(self.ann_list.viewport().mapToGlobal(pos))
+
     # -- state ---------------------------------------------------------------
     def _selected_spec(self) -> PlotSpec | None:
         item = self.plot_list.currentItem()
@@ -685,11 +744,49 @@ class GraphView(QWidget):
         self.refresh()
         self._changed()
 
-    def add_annotation(self) -> None:
-        text, ok = QInputDialog.getText(self, "Add Annotation", "Text:")
-        if not ok or not text:
+    def add_annotation(self, annotation: Annotation | None = None) -> None:
+        if annotation is None:
+            dialog = AnnotationDialog(
+                self, position=next_annotation_position(self.graph)
+            )
+            if not dialog.exec():
+                return
+            annotation = dialog.annotation()
+            if not annotation.text:
+                return
+        self.commands.push(AddAnnotationCommand(self.graph, annotation))
+        self.refresh()
+        self._select_annotation(annotation)
+
+    def edit_annotation(self) -> None:
+        annotation = self._selected_annotation()
+        if annotation is None:
             return
-        self.commands.push(AddAnnotationCommand(self.graph, Annotation(text=text)))
+        dialog = AnnotationDialog(self, annotation=annotation)
+        if not dialog.exec():
+            return
+        updated = dialog.annotation()
+        if not updated.text:
+            return
+        self.commands.push(
+            SetAttributesCommand(
+                annotation,
+                "Edit Annotation",
+                text=updated.text,
+                x=updated.x,
+                y=updated.y,
+                color=updated.color,
+                size=updated.size,
+            )
+        )
+        self.refresh()
+        self._select_annotation(annotation)
+
+    def remove_annotation(self) -> None:
+        annotation = self._selected_annotation()
+        if annotation is None:
+            return
+        self.commands.push(RemoveAnnotationCommand(self.graph, annotation))
         self.refresh()
 
     # -- reference lines -----------------------------------------------------
@@ -994,6 +1091,7 @@ class GraphView(QWidget):
         else:
             self._clear_forms()
         self._refresh_ref_list()
+        self._refresh_ann_list()
         self._sync_plot_buttons()
 
     def _sync_plot_buttons(self) -> None:
@@ -1025,6 +1123,34 @@ class GraphView(QWidget):
         if target_row >= 0:
             self.ref_list.setCurrentRow(target_row)
         self._update_ref_buttons()
+
+    def _refresh_ann_list(self, select: Annotation | None = None) -> None:
+        if select is None:
+            select = self._selected_annotation()
+        self.ann_list.blockSignals(True)
+        self.ann_list.clear()
+        target_row = -1
+        for annotation in self.graph.annotations:
+            text = annotation.text.replace("\n", " ")
+            if len(text) > 36:
+                text = text[:35] + "…"
+            label = f"{text}  ({annotation.x:.2g}, {annotation.y:.2g})"
+            item = QListWidgetItem(label)
+            item.setData(Qt.ItemDataRole.UserRole, annotation)
+            self.ann_list.addItem(item)
+            if annotation is select:
+                target_row = self.ann_list.count() - 1
+        self.ann_list.blockSignals(False)
+        if target_row >= 0:
+            self.ann_list.setCurrentRow(target_row)
+        self._update_ann_buttons()
+
+    def _select_annotation(self, annotation: Annotation) -> None:
+        for row in range(self.ann_list.count()):
+            item = self.ann_list.item(row)
+            if item.data(Qt.ItemDataRole.UserRole) is annotation:
+                self.ann_list.setCurrentRow(row)
+                return
 
     def _refresh_list_labels(self) -> None:
         for row in range(self.plot_list.count()):
@@ -1085,16 +1211,16 @@ class GraphView(QWidget):
     def _load_axis_fields(self, layer: Layer) -> None:
         self.xscale_combo.setCurrentText(AxisScale(layer.x_scale).value)
         self.yscale_combo.setCurrentText(AxisScale(layer.y_scale).value)
-        self.title_edit.setText(self.graph.title)
-        self.xlabel_edit.setText(layer.x_label)
-        self.ylabel_edit.setText(layer.y_label)
-        self.y2label_edit.setText(layer.y2_label)
-        self.zlabel_edit.setText(getattr(layer, "z_label", ""))
+        self.title_edit.setText(str(self.graph.title or ""))
+        self.xlabel_edit.setText(str(layer.x_label or ""))
+        self.ylabel_edit.setText(str(layer.y_label or ""))
+        self.y2label_edit.setText(str(layer.y2_label or ""))
+        self.zlabel_edit.setText(str(getattr(layer, "z_label", "") or ""))
         self.font_family_combo.setCurrentText(
-            layer.label_font_family or self.font_family_combo.itemText(0)
+            str(layer.label_font_family) or self.font_family_combo.itemText(0)
         )
-        self.label_font_size_spin.setValue(layer.label_font_size)
-        self.title_font_size_spin.setValue(self.graph.title_font_size)
+        self.label_font_size_spin.setValue(float(layer.label_font_size or 12.0))
+        self.title_font_size_spin.setValue(float(self.graph.title_font_size or 14.0))
         self._label_color = layer.label_color
         self._title_color = self.graph.title_color
         self.layout_rows_spin.blockSignals(True)
@@ -1137,7 +1263,7 @@ class GraphView(QWidget):
         self.ymode_combo.setCurrentIndex(max(ymode_index, 0))
         self.ymode_combo.blockSignals(False)
         idx = self.tick_direction_combo.findText(
-            getattr(layer, "tick_direction", "out")
+            str(getattr(layer, "tick_direction", "out") or "out")
         )
         if idx >= 0:
             self.tick_direction_combo.setCurrentIndex(idx)

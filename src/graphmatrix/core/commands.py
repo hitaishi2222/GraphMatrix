@@ -8,8 +8,10 @@ recorder (for macro generation).
 from __future__ import annotations
 
 import copy
+import time
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterable, Sequence
+from dataclasses import dataclass, field
 from typing import Any
 
 import numpy as np
@@ -55,15 +57,56 @@ class Command(ABC):
         return None
 
 
+@dataclass(eq=False)
+class TimelineNode:
+    """One state in the branching undo timeline.
+
+    The root node (``parent is None``, ``command is None``) is the state before
+    any command. A pushed command creates a child of the current node; undoing
+    moves to the parent; jumping to another node walks the tree by undoing to
+    the common ancestor and re-executing down to the target. Pushing while not
+    at a leaf therefore creates a branch instead of discarding the old future.
+    """
+
+    id: int
+    parent: TimelineNode | None = None
+    command: Command | None = None
+    label: str = "Start"
+    created_at: float = field(default_factory=time.time)
+    depth: int = 0
+    children: list[TimelineNode] = field(default_factory=list)
+    #: Child reached by Redo when the current node has several branches.
+    last_child: TimelineNode | None = field(default=None, repr=False)
+
+    @property
+    def is_root(self) -> bool:
+        return self.parent is None
+
+    def descendant_ids(self) -> list[int]:
+        """Ids of this node and every descendant (pre-order)."""
+        out = [self.id]
+        for child in self.children:
+            out.extend(child.descendant_ids())
+        return out
+
+
 class CommandStack:
-    """An undo/redo stack with change and push notification."""
+    """Branching undo/redo timeline with change and push notification.
+
+    Ordinary :meth:`undo`/:meth:`redo` behave like a linear undo stack along
+    the active branch. Every pushed command is kept as a node in a tree, so
+    :meth:`goto` can move to any earlier point (including across branches) and
+    the next :meth:`push` branches off from there without losing the old path.
+    """
 
     def __init__(self, *, limit: int = 500) -> None:
-        self._undo: list[Command] = []
-        self._redo: list[Command] = []
+        self._limit = max(1, int(limit))
+        self._next_id = 1
+        self._root = TimelineNode(0, None, None, "Start", depth=0)
+        self._nodes: dict[int, TimelineNode] = {0: self._root}
+        self._current = self._root
         self._listeners: list[Callable[[], None]] = []
         self._push_listeners: list[Callable[[Command], None]] = []
-        self._limit = limit
         self._last_change = ""
 
     # -- notification --------------------------------------------------------
@@ -85,72 +128,260 @@ class CommandStack:
         for callback in list(self._listeners):
             callback()
 
+    # -- timeline access -----------------------------------------------------
+    @property
+    def root(self) -> TimelineNode:
+        """The initial (empty-history) node."""
+        return self._root
+
+    @property
+    def current(self) -> TimelineNode:
+        """The node representing the project's present state."""
+        return self._current
+
+    @property
+    def current_id(self) -> int:
+        return self._current.id
+
+    @property
+    def timeline(self) -> list[TimelineNode]:
+        """Every node, oldest first (creation order)."""
+        return sorted(self._nodes.values(), key=lambda node: node.id)
+
+    def node(self, node_id: int) -> TimelineNode:
+        try:
+            return self._nodes[int(node_id)]
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ValueError(f"no timeline node {node_id!r}") from exc
+
+    def active_path(self) -> list[TimelineNode]:
+        """Nodes from the root to the current node (inclusive)."""
+        path: list[TimelineNode] = []
+        node: TimelineNode | None = self._current
+        while node is not None:
+            path.append(node)
+            node = node.parent
+        path.reverse()
+        return path
+
+    def path_to(self, node_id: int) -> list[TimelineNode]:
+        """Nodes from the root to ``node_id`` (inclusive)."""
+        target = self.node(node_id)
+        path: list[TimelineNode] = []
+        node: TimelineNode | None = target
+        while node is not None:
+            path.append(node)
+            node = node.parent
+        path.reverse()
+        return path
+
+    def is_active(self, node_id: int) -> bool:
+        """True when ``node_id`` lies on the current root→current path."""
+        node = self.node(node_id)
+        while node is not None:
+            if node is self._current:
+                return True
+            node = node.parent
+        return False
+
+    def timeline_dict(self) -> dict[str, Any]:
+        """A JSON-friendly snapshot of the tree (for UI/transport/tests)."""
+        active = {node.id for node in self.active_path()}
+        return {
+            "root": self._root.id,
+            "current": self._current.id,
+            "last_change": self._last_change,
+            "nodes": [
+                {
+                    "id": node.id,
+                    "parent": node.parent.id if node.parent is not None else None,
+                    "label": node.label,
+                    "depth": node.depth,
+                    "children": [child.id for child in node.children],
+                    "created_at": node.created_at,
+                    "current": node is self._current,
+                    "active": node.id in active,
+                }
+                for node in self.timeline
+            ],
+        }
+
     # -- mutation ------------------------------------------------------------
     def push(self, command: Command, *, execute: bool = True) -> Command:
         if execute:
             command.execute()
-        self._undo.append(command)
-        if len(self._undo) > self._limit:
-            self._undo.pop(0)
-        self._redo.clear()
+        parent = self._current
+        node = TimelineNode(
+            self._next_id,
+            parent=parent,
+            command=command,
+            label=command.label or "Edit",
+            depth=parent.depth + 1,
+        )
+        self._next_id += 1
+        parent.children.append(node)
+        parent.last_child = node
+        self._nodes[node.id] = node
+        self._current = node
+        self._trim_to_limit()
         self._last_change = "push"
         for callback in list(self._push_listeners):
             callback(command)
         self._notify()
         return command
 
-    def undo(self) -> Command | None:
-        if not self._undo:
+    def _redo_target(self) -> TimelineNode | None:
+        node = self._current
+        if not node.children:
             return None
-        command = self._undo.pop()
+        if node.last_child is not None and node.last_child in node.children:
+            return node.last_child
+        return node.children[-1]
+
+    def undo(self) -> Command | None:
+        node = self._current
+        if node.parent is None or node.command is None:
+            return None
+        command = node.command
         command.undo()
-        self._redo.append(command)
+        parent = node.parent
+        parent.last_child = node
+        self._current = parent
         self._last_change = "undo"
         self._notify()
         return command
 
     def redo(self) -> Command | None:
-        if not self._redo:
+        target = self._redo_target()
+        if target is None or target.command is None:
             return None
-        command = self._redo.pop()
-        command.execute()
-        self._undo.append(command)
+        target.command.execute()
+        self._current.last_child = target
+        self._current = target
         self._last_change = "redo"
         self._notify()
-        return command
+        return target.command
+
+    def goto(self, node_id: int) -> TimelineNode:
+        """Move the project to any timeline node, across branches if needed.
+
+        Commands are undone back to the lowest common ancestor of the current
+        and target nodes, then re-executed down the target branch. The old path
+        remains in the tree; a subsequent :meth:`push` creates a new branch at
+        the target node.
+        """
+        target = self.node(node_id)
+        if target is self._current:
+            return target
+        current_path = self.active_path()
+        target_path = self.path_to(target.id)
+        common = 0
+        while (
+            common < len(current_path)
+            and common < len(target_path)
+            and current_path[common] is target_path[common]
+        ):
+            common += 1
+        lca_index = max(0, common - 1)  # index of the shared ancestor
+        # Undo the current branch back to the shared ancestor.
+        for node in reversed(current_path[lca_index + 1 :]):
+            if node.command is not None:
+                node.command.undo()
+            if node.parent is not None:
+                node.parent.last_child = node
+        # Re-execute the target branch down from the shared ancestor.
+        for node in target_path[lca_index + 1 :]:
+            if node.command is not None:
+                node.command.execute()
+            if node.parent is not None:
+                node.parent.last_child = node
+        self._current = target
+        self._last_change = "jump"
+        self._notify()
+        return target
+
+    #: Friendly alias: “check out” a point in the timeline.
+    checkout = goto
 
     def clear(self) -> None:
-        self._undo.clear()
-        self._redo.clear()
+        self._next_id = 1
+        self._root = TimelineNode(0, None, None, "Start", depth=0)
+        self._nodes = {0: self._root}
+        self._current = self._root
         self._last_change = "clear"
         self._notify()
+
+    # -- limit ---------------------------------------------------------------
+    def _trim_to_limit(self) -> None:
+        """Bound the tree size while keeping the active path intact.
+
+        Old leaf branches are dropped first (oldest created). If the active
+        path alone exceeds the limit, the root is rebased onto its sole child,
+        matching the linear stack's old “drop the oldest step” behaviour.
+        """
+        while len(self._nodes) - 1 > self._limit:
+            leaves = [
+                node
+                for node in self._nodes.values()
+                if node is not self._root
+                and node is not self._current
+                and not node.children
+            ]
+            if not leaves:
+                break
+            victim = min(leaves, key=lambda node: node.id)
+            parent = victim.parent
+            if parent is not None and victim in parent.children:
+                parent.children.remove(victim)
+                if parent.last_child is victim:
+                    parent.last_child = parent.children[-1] if parent.children else None
+            del self._nodes[victim.id]
+        while len(self._nodes) - 1 > self._limit:
+            if self._root is self._current or len(self._root.children) != 1:
+                break
+            new_root = self._root.children[0]
+            old_root = self._root
+            new_root.parent = None
+            self._root = new_root
+            self._update_depth(new_root, 0)
+            self._nodes.pop(old_root.id, None)
+
+    def _update_depth(self, node: TimelineNode, depth: int) -> None:
+        node.depth = depth
+        for child in node.children:
+            self._update_depth(child, depth + 1)
 
     # -- state ---------------------------------------------------------------
     @property
     def last_change(self) -> str:
-        """One of push/undo/redo/clear (the last operation on the stack)."""
+        """One of push/undo/redo/jump/clear (the last stack operation)."""
         return self._last_change
 
     @property
     def can_undo(self) -> bool:
-        return bool(self._undo)
+        return self._current.parent is not None
 
     @property
     def last_command(self) -> Command | None:
-        """The command most recently pushed (used for lightweight refreshes)."""
-        return self._undo[-1] if self._undo else None
+        """The command most recently applied on the active path."""
+        return self._current.command if not self._current.is_root else None
 
     @property
     def can_redo(self) -> bool:
-        return bool(self._redo)
+        return self._redo_target() is not None
 
     @property
     def undo_label(self) -> str:
-        return self._undo[-1].label if self._undo else ""
+        if self._current.is_root or self._current.command is None:
+            return ""
+        return self._current.command.label
 
     @property
     def redo_label(self) -> str:
-        return self._redo[-1].label if self._redo else ""
+        target = self._redo_target()
+        if target is None or target.command is None:
+            return ""
+        return target.command.label
 
 
 def _script_array(values: np.ndarray) -> str:
@@ -387,6 +618,34 @@ class SetAttributesCommand(Command):
     def undo(self) -> None:
         for key, value in self._old.items():
             setattr(self._target, key, value)
+
+
+class ApplyJournalPresetCommand(Command):
+    """Apply a journal preset and restyle every plot in one undoable step."""
+
+    def __init__(self, graph: Graph, name: str) -> None:
+        self._graph = graph
+        self._name = name
+        self.label = f"Apply Journal Preset: {name or 'Default'}"
+        self._old_preset = ""
+        self._old_plots: list[tuple[PlotSpec, float, float]] = []
+
+    def execute(self) -> None:
+        from .journals import apply_journal_preset
+
+        self._old_preset = self._graph.journal_preset
+        self._old_plots = [
+            (spec, float(spec.line_width), float(spec.symbol_size))
+            for layer in self._graph.layers
+            for spec in layer.plots
+        ]
+        apply_journal_preset(self._graph, self._name)
+
+    def undo(self) -> None:
+        self._graph.journal_preset = self._old_preset
+        for spec, line_width, symbol_size in self._old_plots:
+            spec.line_width = line_width
+            spec.symbol_size = symbol_size
 
 
 class SetColumnDataCommand(Command):
@@ -829,7 +1088,13 @@ class MacroCommand(Command):
 
 def _column_script(source: str, sheet_name: str, column: Column) -> str:
     ref = source or sheet_name
+    extra = ""
+    if column.formula:
+        extra += f", formula={column.formula!r}"
+    if column.decimal is not None:
+        extra += f", decimal={column.decimal!r}"
     return (
         f"api.add_column({ref!r}, {column.name!r}, {column.col_type.value!r}, "
-        f"data={_script_array(column.data)}, units={column.units!r}, comment={column.comment!r})"
+        f"data={_script_array(column.data)}, units={column.units!r}, "
+        f"comment={column.comment!r}{extra})"
     )

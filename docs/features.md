@@ -133,7 +133,7 @@ live in the [usage guide](USAGE.md), the exhaustive lookup tables live in the
 
 ## Reproducibility and projects
 
-- Command history with undo/redo and macro recording to a runnable script.
+- Command history with undo/redo, a branching undo **Timeline** (**Edit → Timeline** / **View → Timeline**): jump to any earlier step, and edit from there to branch off while the old future branch stays available; macro recording to a runnable script.
 - Provenance log that records imports and analysis results in plain language.
 - **Tools → Analysis Methods…** shows the methods write-up; **Export Analysis
   Bundle…** writes project, CSV data, figures, `reproduce.py`, `methods.md`, and

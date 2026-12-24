@@ -15,7 +15,7 @@ import numpy as np
 
 from graphmatrix.log import get_logger
 
-from ..bands import band_baselines, layer_band_transform
+from ..bands import band_baselines, layer_band_transform, layer_is_normalized
 from ..journals import export_rcparams, figure_size
 from ..model import Z_STYLES, AxisScale, Graph, PlotStyle, Project, is_3d_style
 from ..plot_themes import resolve_theme, series_color
@@ -262,7 +262,8 @@ def _apply_theme(
         ax.tick_params(colors=fg)
         for axis in (ax.xaxis, ax.yaxis):
             if axis.label is not None:
-                axis.label.set_color(fg)
+                custom = getattr(axis.label, "_gm_custom_color", None)
+                axis.label.set_color(custom or fg)
         if ax.title is not None:
             ax.title.set_color(fg)
         for spine in ax.spines.values():
@@ -324,6 +325,24 @@ def _render_figure(
         pitch = float(getattr(graph, "stack_offset", 1.2) or 1.2)
         for index, base in enumerate(band_baselines(heights, pitch)):
             band_base[index] = base
+    else:
+        # A normalized layer in any other layout draws 0..1 over its own range;
+        # the canvas does this for every layout, so the export must too.
+        for index, layer in enumerate(graph.layers):
+            if not layer_is_normalized(layer) or _axis_is_log(layer.y_scale):
+                continue
+            values = (
+                np.concatenate(
+                    [np.asarray(d.y, dtype=float) for d in resolved_layers[index]]
+                )
+                if resolved_layers[index]
+                else np.array([], dtype=float)
+            )
+            transform, _height, err_factor = layer_band_transform(
+                values, mode="normalized", log=False
+            )
+            layer_transform[index] = transform
+            layer_err_factor[index] = err_factor
 
     for panel_index, layer in enumerate(graph.layers):
         axis_index = 0 if single_panel else min(panel_index, len(axes) - 1)
@@ -394,8 +413,13 @@ def _render_figure(
         label_kwargs["fontsize"] = (
             getattr(layer, "label_font_size", 12.0) or 12.0
         ) * factor
-        if getattr(layer, "label_color", ""):
-            label_kwargs["color"] = layer.label_color
+        custom_label_color = getattr(layer, "label_color", "")
+        if custom_label_color:
+            label_kwargs["color"] = custom_label_color
+
+        def _tag_label_color(label, color=custom_label_color) -> None:
+            if color and label is not None:
+                label._gm_custom_color = color
 
         x_label, y_label = auto_axis_labels(project, layer)
         last_panel = panel_index == len(graph.layers) - 1
@@ -407,6 +431,7 @@ def _render_figure(
             ax_left.xaxis.label.set_visible(False)
         if x_label and not (graph_type == "stack" and not last_panel):
             ax_left.set_xlabel(x_label, **label_kwargs)
+            _tag_label_color(ax_left.xaxis.label)
         # The bands of a stacked-line figure are relative, so the shared Y axis
         # of such a figure carries no unit.
         if (
@@ -415,8 +440,10 @@ def _render_figure(
             and not stack_line
         ):
             ax_left.set_ylabel(y_label, **label_kwargs)
+            _tag_label_color(ax_left.yaxis.label)
         if layer.y2_label and ax_right is not None:
             ax_right.set_ylabel(layer.y2_label, **label_kwargs)
+            _tag_label_color(ax_right.yaxis.label)
 
         if layer.x_min is not None or layer.x_max is not None:
             ax_left.set_xlim(left=layer.x_min, right=layer.x_max)

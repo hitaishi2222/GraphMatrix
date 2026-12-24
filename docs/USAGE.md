@@ -246,7 +246,23 @@ Everything is under **Analyze**:
 Every report can push its **curves back into the project**: "Add as columns" (undoable)
 or "Plot on active graph" (adds the curve as columns and a plot).
 
-### 4b. Reproducibility
+### 4b. Undo timeline and branching
+
+Every command is also recorded in a branching **Timeline** tree. Open it from
+**Edit → Timeline** or **View → Timeline**. The current state is marked with a dot;
+earlier steps are above it, and abandoned branches remain visible in grey.
+
+- Click any earlier step (or select it and press **Go to / Branch Here**, or
+  double-click it): the project returns to that exact state, undoing/replaying as
+  many commands as needed (multiple undo in one action).
+- Make a new edit from that point: it becomes a new branch from that step, while
+  the previous future branch is preserved so you can jump back to it at any time.
+- **Undo** / **Redo** buttons drive the active branch one step at a time (standard
+  `Ctrl+Z` / `Ctrl+Shift+Z` work identically). **Start** is the state before any
+  command. Named project snapshots (the **Version** menu) are separate and are
+  saved inside the project file; the timeline is session history.
+
+### 4c. Reproducibility
 
 - **Tools → Analysis Methods…** shows a plain-language methods write-up: data imports,
   analysis runs (with their summaries), and notable operations, in order.

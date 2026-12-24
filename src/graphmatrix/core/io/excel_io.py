@@ -5,10 +5,16 @@ from __future__ import annotations
 from pathlib import Path
 
 from ..model import Workbook, Worksheet
-from ._types import build_worksheet
+from ._types import build_worksheet, guess_header
 
 
-def read_workbook(path: str | Path) -> Workbook:
+def read_workbook(path: str | Path, *, has_header: bool | None = None) -> Workbook:
+    """Read every worksheet of an Excel workbook.
+
+    Header detection is per sheet (same rule as delimited text) so a purely
+    numeric sheet keeps its first data row instead of silently treating it as
+    column names. Pass ``has_header=True/False`` to force the choice.
+    """
     from openpyxl import load_workbook
 
     path = Path(path)
@@ -21,7 +27,11 @@ def read_workbook(path: str | Path) -> Workbook:
             if not rows:
                 book.add_sheet(Worksheet(ws.title))
                 continue
-            header, body = rows[0], rows[1:]
+            header_present = (
+                guess_header(rows) if has_header is None else bool(has_header)
+            )
+            header = rows[0] if header_present else None
+            body = rows[1:] if header_present else rows
             book.add_sheet(build_worksheet(ws.title, header, body))
     finally:
         wb.close()

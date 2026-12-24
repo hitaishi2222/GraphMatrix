@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 
 import numpy as np
-from scipy.signal import find_peaks, peak_widths
+from scipy.signal import find_peaks, peak_prominences, peak_widths
 
 from .result import AnalysisResult
 
@@ -44,6 +44,17 @@ def find_peaks_result(
         if _indices.size:
             indices = _indices
 
+    if "prominences" in props and np.asarray(props["prominences"]).size == indices.size:
+        prominences = np.asarray(props["prominences"], dtype=float)
+    else:
+        # scipy leaves ``prominences`` out of props when its find_peaks call
+        # had prominence=None; compute them explicitly so the table/auto
+        # deconvolution never gets a column of NaN.
+        try:
+            prominences, _, _ = peak_prominences(y, indices)
+        except (ValueError, IndexError):
+            prominences = np.full(indices.size, np.nan)
+
     widths, _, _left_ips, _right_ips = peak_widths(y, indices, rel_height=0.5)
     if x.size > 1 and x.max() != x.min():
         scale = (x.max() - x.min()) / (x.size - 1)
@@ -52,7 +63,6 @@ def find_peaks_result(
         fwhm = widths
 
     heights = y[indices]
-    prominences = props.get("prominences", np.full(indices.size, np.nan))
 
     header = ["#", "X", "Y", "Height", "Prominence", "FWHM"]
     if integrate:

@@ -20,6 +20,7 @@ Workflow steps live in the [usage guide](USAGE.md); API details live in
 ### Edit
 
 - **Undo** (`Ctrl+Z`) / **Redo** (`Ctrl+Shift+Z`)
+- **Timeline** (opens the branching undo tree; select any step → **Go to / Branch Here**)
 - **Rename…** (`F2`)
 - **Delete Selected Object** (`Delete`)
 
@@ -41,6 +42,8 @@ Workflow steps live in the [usage guide](USAGE.md); API details live in
   single/double, APS single, IEEE single/double
 - **Add Plot to Active Graph…**, **Add Layer**, **New Graph From Data**
 - **Add Reference Line…**, **Add Annotation…**
+- The Graph Editor **Annotations** section lists annotations for editing (text,
+  position, colour, size) and removal; Delete removes the selected annotation.
 - **Data Readout (Hover)** toggle
 - **Save Style Template…**, **Apply Style Template…**
 - **Export Active Graph…**
@@ -56,6 +59,7 @@ Workflow steps live in the [usage guide](USAGE.md); API details live in
 - Peak Analysis
 - Peak Deconvolution
 - Signal Processing
+- Smooth Curve… (Signal Processing preset to Savitzky-Golay smoothing)
 - Statistics / t-test / ANOVA
 - Batch Statistics
 - Digitize Curve from Image…
@@ -84,7 +88,7 @@ Workflow steps live in the [usage guide](USAGE.md); API details live in
 - Preferences… (`Ctrl+,`)
 - Reset Layout
 - Project Versions submenu (restore, New Version…, Delete Version)
-- Project Explorer, Properties, Graph Editor, and Python Console dock toggles
+- Project Explorer, Properties, Graph Editor, Timeline, and Python Console dock toggles
 
 ### Help and Plugins
 

@@ -39,7 +39,14 @@ from graphmatrix.core.analysis import (
 )
 from graphmatrix.core.commands import AddColumnCommand, CommandStack, MacroCommand
 from graphmatrix.core.model import Column, ColumnType, Project, Worksheet
-from graphmatrix.ui.widgets import fill_column_combo, fill_sheet_combo, sheet_label
+from graphmatrix.ui.widgets import (
+    fill_column_combo,
+    fill_sheet_combo,
+    select_combo_data,
+    sheet_has_data,
+    sheet_has_numeric_data,
+    sheet_label,
+)
 
 
 class AnalysisResultDialog(QDialog):
@@ -171,13 +178,28 @@ class AnalysisResultDialog(QDialog):
 class _TwoColumnDialog(QDialog):
     """Base dialog: a sheet combo plus column combos that refresh on sheet change."""
 
-    def __init__(self, project: Project, title: str, parent=None) -> None:
+    def __init__(
+        self,
+        project: Project,
+        title: str,
+        parent=None,
+        *,
+        preferred_sheet: Worksheet | None = None,
+        preferred_x: str = "",
+        preferred_y: str = "",
+        preferred_yerr: str = "",
+    ) -> None:
         super().__init__(parent)
         self.setWindowTitle(title)
         self.project = project
+        self.preferred_sheet = preferred_sheet
+        self.preferred_x = preferred_x
+        self.preferred_y = preferred_y
+        self.preferred_yerr = preferred_yerr
         self.form = QFormLayout()
         self.sheet_combo = QComboBox()
         fill_sheet_combo(self.sheet_combo, project)
+        self._select_initial_sheet()
         self.sheet_combo.currentIndexChanged.connect(self._refresh_columns)
         self.form.addRow("Data source:", self.sheet_combo)
         self._buttons = QDialogButtonBox(
@@ -188,6 +210,26 @@ class _TwoColumnDialog(QDialog):
         layout = QVBoxLayout(self)
         layout.addLayout(self.form)
         layout.addWidget(self._buttons)
+
+    def _select_initial_sheet(self) -> None:
+        """Prefer the active graph's sheet, else the first sheet with data."""
+        count = self.sheet_combo.count()
+        if count == 0:
+            return
+        if self.preferred_sheet is not None:
+            for index in range(count):
+                if self.sheet_combo.itemData(index) is self.preferred_sheet:
+                    self.sheet_combo.setCurrentIndex(index)
+                    return
+        for predicate in (sheet_has_numeric_data, sheet_has_data):
+            for index in range(count):
+                if predicate(self.sheet_combo.itemData(index)):
+                    self.sheet_combo.setCurrentIndex(index)
+                    return
+        self.sheet_combo.setCurrentIndex(0)
+
+    def _preselect(self, combo: QComboBox, name: str) -> None:
+        select_combo_data(combo, name)
 
     def _refresh_columns(self) -> None:  # overridden
         pass
@@ -206,8 +248,8 @@ class _TwoColumnDialog(QDialog):
 
 
 class DescriptiveDialog(_TwoColumnDialog):
-    def __init__(self, project, parent=None):
-        super().__init__(project, "Descriptive Statistics", parent)
+    def __init__(self, project, parent=None, **prefs):
+        super().__init__(project, "Descriptive Statistics", parent, **prefs)
         self.columns = QListWidget()
         self.columns.setSelectionMode(QListWidget.SelectionMode.ExtendedSelection)
         self.form.addRow("Columns:", self.columns)
@@ -231,8 +273,8 @@ class DescriptiveDialog(_TwoColumnDialog):
 
 
 class RegressionDialog(_TwoColumnDialog):
-    def __init__(self, project, parent=None):
-        super().__init__(project, "Regression", parent)
+    def __init__(self, project, parent=None, **prefs):
+        super().__init__(project, "Regression", parent, **prefs)
         self.mode = QComboBox()
         self.mode.addItems(["Linear", "Polynomial"])
         self.degree = QSpinBox()
@@ -255,6 +297,8 @@ class RegressionDialog(_TwoColumnDialog):
     def _refresh_columns(self):
         fill_column_combo(self.x_combo, self.sheet(), types=(ColumnType.X,))
         fill_column_combo(self.y_combo, self.sheet(), types=(ColumnType.Y,))
+        self._preselect(self.x_combo, self.preferred_x)
+        self._preselect(self.y_combo, self.preferred_y)
 
     def run(self):
         def number(text):
@@ -272,8 +316,8 @@ class RegressionDialog(_TwoColumnDialog):
 
 
 class FitDialog(_TwoColumnDialog):
-    def __init__(self, project, parent=None):
-        super().__init__(project, "Nonlinear Curve Fit", parent)
+    def __init__(self, project, parent=None, **prefs):
+        super().__init__(project, "Nonlinear Curve Fit", parent, **prefs)
         self.model_combo = QComboBox()
         self.model_combo.addItems(fitting.available_models())
         self.x_combo = QComboBox()
@@ -297,6 +341,9 @@ class FitDialog(_TwoColumnDialog):
         fill_column_combo(
             self.yerr_combo, self.sheet(), types=(ColumnType.YERR,), include_none=True
         )
+        self._preselect(self.x_combo, self.preferred_x)
+        self._preselect(self.y_combo, self.preferred_y)
+        self._preselect(self.yerr_combo, self.preferred_yerr)
 
     def run(self):
         def number(text):
@@ -321,12 +368,14 @@ class FitDialog(_TwoColumnDialog):
 
 
 class PeaksDialog(_TwoColumnDialog):
-    def __init__(self, project, parent=None):
-        super().__init__(project, "Peak Analysis", parent)
+    def __init__(self, project, parent=None, **prefs):
+        super().__init__(project, "Peak Analysis", parent, **prefs)
         self.x_combo = QComboBox()
         self.y_combo = QComboBox()
         self.prominence = QLineEdit()
+        self.prominence.setPlaceholderText("blank = all local maxima")
         self.distance = QLineEdit()
+        self.distance.setPlaceholderText("blank = no minimum spacing")
         self.integrate = QCheckBox("Integrate area per peak")
         self.integrate.setToolTip(
             "Trapezoidal area between each peak's prominence bases (local valleys), "
@@ -342,6 +391,8 @@ class PeaksDialog(_TwoColumnDialog):
     def _refresh_columns(self):
         fill_column_combo(self.x_combo, self.sheet(), types=(ColumnType.X,))
         fill_column_combo(self.y_combo, self.sheet(), types=(ColumnType.Y,))
+        self._preselect(self.x_combo, self.preferred_x)
+        self._preselect(self.y_combo, self.preferred_y)
 
     def run(self):
         def number(text):
@@ -358,8 +409,8 @@ class PeaksDialog(_TwoColumnDialog):
 
 
 class DeconvolutionDialog(_TwoColumnDialog):
-    def __init__(self, project, parent=None):
-        super().__init__(project, "Peak Deconvolution", parent)
+    def __init__(self, project, parent=None, **prefs):
+        super().__init__(project, "Peak Deconvolution", parent, **prefs)
         self.kind_combo = QComboBox()
         self.kind_combo.addItems(["Gaussian", "Lorentzian"])
         self.centers_edit = QLineEdit()
@@ -377,6 +428,8 @@ class DeconvolutionDialog(_TwoColumnDialog):
     def _refresh_columns(self):
         fill_column_combo(self.x_combo, self.sheet(), types=(ColumnType.X,))
         fill_column_combo(self.y_combo, self.sheet(), types=(ColumnType.Y,))
+        self._preselect(self.x_combo, self.preferred_x)
+        self._preselect(self.y_combo, self.preferred_y)
 
     def run(self):
         x = self._x_array(self.x_combo.currentData())
@@ -420,11 +473,27 @@ class SignalDialog(_TwoColumnDialog):
         "Baseline (median)",
     ]
 
-    def __init__(self, project, parent=None):
-        super().__init__(project, "Signal Processing", parent)
+    _BASELINE_OPERATION_BY_METHOD: ClassVar[dict[str, str]] = {
+        "Polynomial": "Baseline (polynomial)",
+        "Linear": "Baseline (linear)",
+        "ALS": "Baseline (ALS)",
+        "Rolling ball": "Baseline (rolling ball)",
+        "Rubber band": "Baseline (rubber band)",
+        "Median": "Baseline (median)",
+    }
+    _BASELINE_METHOD_BY_OPERATION: ClassVar[dict[str, str]] = {
+        operation: method for method, operation in _BASELINE_OPERATION_BY_METHOD.items()
+    }
+
+    def __init__(self, project, parent=None, *, initial_operation=None, **prefs):
+        super().__init__(project, "Signal Processing", parent, **prefs)
+        self._syncing_baseline = False
         self.operation = QComboBox()
         self.operation.addItems(self.OPERATIONS)
-        self.operation.currentIndexChanged.connect(self._sync_baseline_fields)
+        if initial_operation:
+            index = self.operation.findText(initial_operation)
+            if index >= 0:
+                self.operation.setCurrentIndex(index)
         self.x_combo = QComboBox()
         self.y_combo = QComboBox()
         self.window = QSpinBox()
@@ -441,6 +510,10 @@ class SignalDialog(_TwoColumnDialog):
         self.points.setValue(200)
         self.baseline_method = QComboBox()
         self.baseline_method.addItems(signal.BASELINE_METHODS)
+        self.operation.currentIndexChanged.connect(self._sync_baseline_fields)
+        self.baseline_method.currentIndexChanged.connect(
+            self._sync_baseline_from_method
+        )
         self.lam = QDoubleSpinBox()
         self.lam.setRange(1.0, 1e12)
         self.lam.setDecimals(0)
@@ -460,17 +533,53 @@ class SignalDialog(_TwoColumnDialog):
     def _refresh_columns(self):
         fill_column_combo(self.x_combo, self.sheet(), types=(ColumnType.X,))
         fill_column_combo(self.y_combo, self.sheet(), types=(ColumnType.Y,))
+        self._preselect(self.x_combo, self.preferred_x)
+        self._preselect(self.y_combo, self.preferred_y)
 
-    def _sync_baseline_fields(self):
-        is_baseline = self.operation.currentText().startswith("Baseline")
-        self.baseline_method.setEnabled(is_baseline)
-        self.lam.setEnabled(is_baseline and self.baseline_method.currentText() == "ALS")
+    def _sync_baseline_fields(self, _index=None):
+        if self._syncing_baseline:
+            return
+        self._syncing_baseline = True
+        try:
+            op = self.operation.currentText()
+            is_baseline = op.startswith("Baseline")
+            mapped = self._BASELINE_METHOD_BY_OPERATION.get(op)
+            if mapped is not None:
+                index = self.baseline_method.findText(mapped)
+                if index >= 0:
+                    self.baseline_method.blockSignals(True)
+                    self.baseline_method.setCurrentIndex(index)
+                    self.baseline_method.blockSignals(False)
+            self.baseline_method.setEnabled(is_baseline)
+            self.lam.setEnabled(op == "Baseline (ALS)")
+        finally:
+            self._syncing_baseline = False
+
+    def _sync_baseline_from_method(self, _index=None):
+        if self._syncing_baseline:
+            return
+        op = self.operation.currentText()
+        if not op.startswith("Baseline"):
+            return
+        target = self._BASELINE_OPERATION_BY_METHOD.get(
+            self.baseline_method.currentText()
+        )
+        if target and target != op:
+            self._syncing_baseline = True
+            try:
+                index = self.operation.findText(target)
+                if index >= 0:
+                    self.operation.setCurrentIndex(index)
+            finally:
+                self._syncing_baseline = False
+            self._sync_baseline_fields()
 
     def run(self):
         x = self._x_array(self.x_combo.currentData())
         y = self._x_array(self.y_combo.currentData())
+        op = self.operation.currentText()
         return signal.run_operation(
-            self.operation.currentText(),
+            op,
             x,
             y,
             window=self.window.value(),
@@ -478,15 +587,19 @@ class SignalDialog(_TwoColumnDialog):
             cutoff=self.cutoff.value(),
             points=self.points.value(),
             lam=self.lam.value(),
-            baseline_method=self.baseline_method.currentText(),
+            baseline_method=(
+                self.baseline_method.currentText()
+                if op.startswith("Baseline")
+                else None
+            ),
         )
 
 
 class SlopeDialog(_TwoColumnDialog):
     """Linear fit of a series between two X values ("measure the slope here")."""
 
-    def __init__(self, project, parent=None):
-        super().__init__(project, "Slope over X Range", parent)
+    def __init__(self, project, parent=None, **prefs):
+        super().__init__(project, "Slope over X Range", parent, **prefs)
         self.x_combo = QComboBox()
         self.y_combo = QComboBox()
         self.x0_edit = QLineEdit()
@@ -502,6 +615,8 @@ class SlopeDialog(_TwoColumnDialog):
     def _refresh_columns(self):
         fill_column_combo(self.x_combo, self.sheet(), types=(ColumnType.X,))
         fill_column_combo(self.y_combo, self.sheet(), types=(ColumnType.Y,))
+        self._preselect(self.x_combo, self.preferred_x)
+        self._preselect(self.y_combo, self.preferred_y)
 
     def run(self):
         def number(text):
@@ -530,8 +645,8 @@ class StatisticsDialog(_TwoColumnDialog):
         "Histogram",
     ]
 
-    def __init__(self, project, parent=None):
-        super().__init__(project, "Statistics", parent)
+    def __init__(self, project, parent=None, **prefs):
+        super().__init__(project, "Statistics", parent, **prefs)
         self.operation = QComboBox()
         self.operation.addItems(self.OPERATIONS)
         self.a_combo = QComboBox()
@@ -554,6 +669,8 @@ class StatisticsDialog(_TwoColumnDialog):
     def _refresh_columns(self):
         fill_column_combo(self.a_combo, self.sheet(), types=(ColumnType.Y,))
         fill_column_combo(self.b_combo, self.sheet(), types=(ColumnType.Y,))
+        self._preselect(self.a_combo, self.preferred_y)
+        self._preselect(self.b_combo, self.preferred_y)
         self.columns.clear()
         sheet = self.sheet()
         if sheet is None:

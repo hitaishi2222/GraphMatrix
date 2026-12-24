@@ -103,6 +103,32 @@ def sheet_label(project: Project, sheet: Worksheet) -> str:
     return sheet.name
 
 
+def sheet_has_data(sheet: Worksheet | None) -> bool:
+    """True when at least one column holds a real (non-blank) value."""
+    return sheet is not None and any(column.has_values for column in sheet.columns)
+
+
+def sheet_has_numeric_data(sheet: Worksheet | None) -> bool:
+    """True when at least one numeric-typed column holds real values."""
+    if sheet is None:
+        return False
+    return any(
+        column.has_values and column.col_type.is_numeric and column.dtype.kind in "fiub"
+        for column in sheet.columns
+    )
+
+
+def select_combo_data(combo: QComboBox, value: object) -> bool:
+    """Select the entry whose item data equals ``value``; return success."""
+    if value is None or value == "":
+        return False
+    index = combo.findData(value)
+    if index >= 0:
+        combo.setCurrentIndex(index)
+        return True
+    return False
+
+
 def fill_sheet_combo(combo: QComboBox, project: Project) -> None:
     combo.clear()
     for book in project.workbooks:

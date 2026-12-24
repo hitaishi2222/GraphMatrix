@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
 from graphmatrix.core.model import (
     LINE_STYLES,
     Z_STYLES,
+    Annotation,
     ColumnType,
     PlotSpec,
     PlotStyle,
@@ -30,6 +31,8 @@ from graphmatrix.ui.widgets import (
     color_button_style,
     fill_column_combo,
     fill_sheet_combo,
+    sheet_has_data,
+    sheet_has_numeric_data,
     sheet_label,
 )
 
@@ -87,16 +90,22 @@ class AddPlotDialog(QDialog):
         self._refresh_columns()
 
     def _select_sheet_with_data(self) -> None:
-        """Start on a worksheet that actually has columns in it.
+        """Start on a worksheet that actually holds values.
 
-        The first sheet of a project is usually the empty one the project was
-        created with, so plotting from it would look like the dialog is broken.
+        The first sheet of a project is usually the blank default sheet the
+        project was created with, so plotting from it would look like the
+        dialog is broken.
         """
-        for index in range(self.sheet_combo.count()):
-            sheet = self.sheet_combo.itemData(index)
-            if sheet is not None and sheet.num_columns:
-                self.sheet_combo.setCurrentIndex(index)
-                return
+        count = self.sheet_combo.count()
+        for predicate in (
+            sheet_has_numeric_data,
+            sheet_has_data,
+            lambda sheet: sheet is not None and sheet.num_columns > 0,
+        ):
+            for index in range(count):
+                if predicate(self.sheet_combo.itemData(index)):
+                    self.sheet_combo.setCurrentIndex(index)
+                    return
 
     def _update_hint(self) -> None:
         sheet = self.sheet_combo.currentData()
@@ -261,4 +270,89 @@ class ReferenceLineDialog(QDialog):
             width=self.width.value(),
             line_style=self.style_combo.currentData(),
             label=self.label_edit.text().strip(),
+        )
+
+
+class AnnotationDialog(QDialog):
+    """Create or edit a text annotation (text, axes position, colour, size)."""
+
+    def __init__(
+        self,
+        parent=None,
+        *,
+        annotation: Annotation | None = None,
+        position: tuple[float, float] | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Edit Annotation" if annotation else "Add Annotation")
+        self._color = annotation.color if annotation is not None else "#000000"
+
+        self.text_edit = QLineEdit(annotation.text if annotation is not None else "")
+        self.text_edit.setPlaceholderText("Label text")
+        x, y = (
+            (annotation.x, annotation.y)
+            if annotation is not None
+            else (position or (0.05, 0.95))
+        )
+        self.x_spin = QDoubleSpinBox()
+        self.x_spin.setRange(-10.0, 10.0)
+        self.x_spin.setDecimals(4)
+        self.x_spin.setSingleStep(0.01)
+        self.x_spin.setValue(float(x))
+        self.y_spin = QDoubleSpinBox()
+        self.y_spin.setRange(-10.0, 10.0)
+        self.y_spin.setDecimals(4)
+        self.y_spin.setSingleStep(0.01)
+        self.y_spin.setValue(float(y))
+        self.size_spin = QDoubleSpinBox()
+        self.size_spin.setRange(6.0, 96.0)
+        self.size_spin.setDecimals(1)
+        self.size_spin.setValue(
+            float(annotation.size) if annotation is not None else 11.0
+        )
+        self.color_button = QPushButton("colour")
+        self.color_button.clicked.connect(self._pick_color)
+
+        form = QFormLayout()
+        form.addRow("Text:", self.text_edit)
+        form.addRow("X (axes fraction):", self.x_spin)
+        form.addRow("Y (axes fraction):", self.y_spin)
+        form.addRow("Colour:", self.color_button)
+        form.addRow("Font size:", self.size_spin)
+
+        self._buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
+        )
+        self._buttons.accepted.connect(self.accept)
+        self._buttons.rejected.connect(self.reject)
+
+        layout = QVBoxLayout(self)
+        layout.addLayout(form)
+        layout.addWidget(self._buttons)
+        self.text_edit.textChanged.connect(self._sync_ok)
+        self._update_color_button()
+        self._sync_ok()
+
+    def _sync_ok(self) -> None:
+        ok = self._buttons.button(QDialogButtonBox.StandardButton.Ok)
+        if ok is not None:
+            ok.setEnabled(bool(self.text_edit.text().strip()))
+
+    def _pick_color(self) -> None:
+        color = QColorDialog.getColor(QColor(self._color), self, "Annotation Colour")
+        if color.isValid():
+            self._color = color.name()
+            self._update_color_button()
+
+    def _update_color_button(self) -> None:
+        self.color_button.setText(self._color)
+        self.color_button.setStyleSheet(color_button_style(self._color, self._color))
+
+    def annotation(self) -> Annotation:
+        return Annotation(
+            text=self.text_edit.text().strip(),
+            x=float(self.x_spin.value()),
+            y=float(self.y_spin.value()),
+            color=self._color,
+            size=float(self.size_spin.value()),
         )

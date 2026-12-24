@@ -517,7 +517,7 @@ class IpcBridge(QObject):
             raise RuntimeError(
                 "window has unsaved changes; pass force:true to discard them"
             )
-        self.window._open_project_path(path)
+        self.window._open_project_path(path, interactive=False)
         return {"opened": str(path)}
 
     def _op_screenshot(self, req: dict) -> dict:
@@ -570,7 +570,7 @@ class IpcBridge(QObject):
 
     def _op_set_shortcut(self, req: dict) -> dict:
         """Rebind one action (or clear it with an empty shortcut)."""
-        from graphmatrix.ui.actions import key_sequence
+        from graphmatrix.ui.actions import is_valid_shortcut, key_sequence
 
         registry = self.window.registry
         action_id = str(req.get("action_id", "")).strip()
@@ -582,8 +582,11 @@ class IpcBridge(QObject):
         text = str(raw).strip()
         if text:
             sequence = key_sequence(text)
-            if sequence is None or sequence.isEmpty():
-                raise ValueError(f"invalid shortcut {text!r}")
+            if not is_valid_shortcut(sequence):
+                raise ValueError(
+                    f"invalid shortcut {text!r} "
+                    "(expected a key combination like 'Ctrl+Alt+E')"
+                )
             owner = registry.shortcut_owner(sequence, exclude=action_id)
             if owner is not None:
                 raise ValueError(

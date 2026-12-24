@@ -56,6 +56,10 @@ def _column_line(ref: str, column: Column) -> str:
         kwargs.append(f"units={column.units!r}")
     if column.comment:
         kwargs.append(f"comment={column.comment!r}")
+    if column.formula:
+        kwargs.append(f"formula={column.formula!r}")
+    if column.decimal is not None:
+        kwargs.append(f"decimal={column.decimal!r}")
     if column.mask is not None:
         kwargs.append(f"mask={array_literal(column.mask)}")
     return (
@@ -104,8 +108,16 @@ def _layer_lines(layer: Layer, *, indent: str = "") -> list[str]:
         value = getattr(layer, attr)
         if value:
             lines.append(f"{indent}layer.{attr} = {value!r}")
-    if getattr(layer, "z_label", "Value") not in ("", "Value"):
+    if getattr(layer, "z_label", "Value") != "Value":
         lines.append(f"{indent}layer.z_label = {layer.z_label!r}")
+    if getattr(layer, "label_font_family", ""):
+        lines.append(f"{indent}layer.label_font_family = {layer.label_font_family!r}")
+    if float(getattr(layer, "label_font_size", 12.0)) != 12.0:
+        lines.append(
+            f"{indent}layer.label_font_size = {float(layer.label_font_size)!r}"
+        )
+    if getattr(layer, "label_color", ""):
+        lines.append(f"{indent}layer.label_color = {layer.label_color!r}")
     for attr in ("x_min", "x_max", "y_min", "y_max"):
         value = getattr(layer, attr)
         if value is not None:
@@ -114,6 +126,12 @@ def _layer_lines(layer: Layer, *, indent: str = "") -> list[str]:
         lines.append(f"{indent}layer.show_legend = False")
     if getattr(layer, "y_mode", "absolute") != "absolute":
         lines.append(f"{indent}layer.y_mode = {layer.y_mode!r}")
+    if getattr(layer, "minor_ticks", True) is not True:
+        lines.append(f"{indent}layer.minor_ticks = {bool(layer.minor_ticks)!r}")
+    if getattr(layer, "show_y_axis", True) is not True:
+        lines.append(f"{indent}layer.show_y_axis = {bool(layer.show_y_axis)!r}")
+    if getattr(layer, "tick_direction", "out") != "out":
+        lines.append(f"{indent}layer.tick_direction = {layer.tick_direction!r}")
     for spec in layer.plots:
         lines.append(f"{indent}layer.plots.append({_plot_literal(spec)})")
     for line in layer.ref_lines:
@@ -127,12 +145,35 @@ def _graph_lines(graph: Graph) -> list[str]:
     ]
     if graph.title:
         lines.append(f"g.title = {graph.title!r}")
+    if getattr(graph, "title_font_family", ""):
+        lines.append(f"g.title_font_family = {graph.title_font_family!r}")
+    if float(getattr(graph, "title_font_size", 14.0)) != 14.0:
+        lines.append(f"g.title_font_size = {float(graph.title_font_size)!r}")
+    if getattr(graph, "title_color", ""):
+        lines.append(f"g.title_color = {graph.title_color!r}")
     if graph.journal_preset:
         lines.append(f"g.journal_preset = {graph.journal_preset!r}")
+    if getattr(graph, "plot_theme", ""):
+        lines.append(f"g.plot_theme = {graph.plot_theme!r}")
     if getattr(graph, "graph_type", "simple") != "simple":
         lines.append(f"g.graph_type = {graph.graph_type!r}")
+    if float(getattr(graph, "panel_gap_x", 12.0)) != 12.0:
+        lines.append(f"g.panel_gap_x = {float(graph.panel_gap_x)!r}")
+    if float(getattr(graph, "panel_gap_y", 12.0)) != 12.0:
+        lines.append(f"g.panel_gap_y = {float(graph.panel_gap_y)!r}")
+    if float(getattr(graph, "y_delta", 0.0)) != 0.0:
+        lines.append(f"g.y_delta = {float(graph.y_delta)!r}")
+    if getattr(graph, "show_grid", False):
+        lines.append(f"g.show_grid = {bool(graph.show_grid)!r}")
     if getattr(graph, "stack_offset", 1.2) != 1.2:
         lines.append(f"g.stack_offset = {float(graph.stack_offset)!r}")
+    layout = (
+        int(getattr(graph, "layout_rows", 1) or 1),
+        int(getattr(graph, "layout_cols", 1) or 1),
+    )
+    if layout != (1, 1):
+        lines.append(f"g.layout_rows = {layout[0]!r}")
+        lines.append(f"g.layout_cols = {layout[1]!r}")
     for index, layer in enumerate(graph.layers):
         if index == 0:
             lines.append("layer = g.layers[0]")
@@ -154,6 +195,8 @@ def _graph_lines(graph: Graph) -> list[str]:
 def project_to_script(project: Project, *, header: bool = True) -> str:
     """Return a Python script that reconstructs ``project`` through the API."""
     lines: list[str] = _header(project) if header else []
+    lines.append(f"api.project.name = {project.name!r}")
+    lines.append("")
     for book in project.workbooks:
         lines.append(f"api.add_workbook({book.name!r})")
         for sheet in book.sheets:

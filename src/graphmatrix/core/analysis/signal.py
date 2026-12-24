@@ -444,12 +444,27 @@ def run_operation(
         return integrate_curve(x, y)
     if name in ("Interpolate", "interpolate"):
         return interpolate(x, y, num=points)
-    if name in _BASELINE_BY_OPERATION or baseline_method is not None:
-        method = baseline_method or _BASELINE_BY_OPERATION.get(name, name)
+    if name in _BASELINE_BY_OPERATION:
+        # The specific operation name wins over the generic baseline_method
+        # argument: ``Baseline (linear)`` must never run the polynomial fit
+        # just because the dialog's generic combo still says Polynomial.
+        method = _BASELINE_BY_OPERATION[name]
         return baseline_correction(
             x,
             y,
             method=method,
+            degree=order,
+            lam=lam,
+            radius=window,
+            window=window,
+        )
+    if name.strip().lower() in ("baseline", "baseline correction") and (
+        baseline_method is not None
+    ):
+        return baseline_correction(
+            x,
+            y,
+            method=baseline_method,
             degree=order,
             lam=lam,
             radius=window,

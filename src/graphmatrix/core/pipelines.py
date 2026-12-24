@@ -23,16 +23,23 @@ def _as_dict(step: Any) -> dict[str, Any]:
     raise ValueError(f"pipeline step must be a mapping, got {type(step).__name__}")
 
 
+def _input_path(base: Path, raw: str | Path) -> Path:
+    """Resolve a pipeline input path relative to the YAML file's directory."""
+    candidate = Path(str(raw))
+    return candidate if candidate.is_absolute() else base / candidate
+
+
 def run_pipeline(path: str | Path) -> Project:
     """Execute a YAML pipeline file and return the resulting project."""
     path = Path(path)
+    base_dir = path.parent
     spec = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
     if not isinstance(spec, dict):
         raise ValueError("pipeline root must be a mapping")
 
     project_path = spec.get("project")
     if project_path:
-        project = Project.open(project_path)
+        project = Project.open(_input_path(base_dir, project_path))
     else:
         project = Project(spec.get("name", "Pipeline"))
     api = GraphMatrixAPI(project, CommandStack())
@@ -44,7 +51,9 @@ def run_pipeline(path: str | Path) -> Project:
             info = step["import"]
             if isinstance(info, str):
                 info = {"path": info}
-            api.import_data(info["path"], book_name=info.get("book"))
+            api.import_data(
+                str(_input_path(base_dir, info["path"])), book_name=info.get("book")
+            )
         elif "column" in step:
             info = step["column"]
             api.add_column(
@@ -103,7 +112,8 @@ def run_pipeline(path: str | Path) -> Project:
             print(text() if text is not None else r)
         elif "digitize" in step:
             info = dict(step["digitize"])
-            image_path = info.pop("image_path", None) or info.pop("image")
+            image_raw = info.pop("image_path", None) or info.pop("image")
+            image_path = str(_input_path(base_dir, image_raw))
             result = api.digitize(
                 image_path,
                 info.pop("x_anchors"),
@@ -116,15 +126,20 @@ def run_pipeline(path: str | Path) -> Project:
             from .io.export import export_graph
 
             graphs_spec = info.get("graphs", "all")
-            if graphs_spec == "all":
-                indices = list(range(len(project.graphs)))
+            if isinstance(graphs_spec, str) and graphs_spec.strip().lower() == "all":
+                select = None
             else:
-                indices = [int(i) - 1 for i in graphs_spec]
+                select = graphs_spec
+            from .scripting.graphs import _resolve_graphs
+
+            names = _resolve_graphs(project, select)
             out_dir = Path(info.get("out", "."))
             out_dir.mkdir(parents=True, exist_ok=True)
             fmt = info.get("format", "pdf")
-            for idx in indices:
-                graph = project.graphs[idx]
+            for graph_name in names:
+                graph = project.graph(graph_name)
+                if graph is None:
+                    raise ValueError(f"no graph named {graph_name!r}")
                 safe = (
                     "".join(
                         c if c.isalnum() or c in "-_." else "_" for c in graph.name
