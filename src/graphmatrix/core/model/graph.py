@@ -6,6 +6,7 @@ names), not the data. Resolution to arrays happens in ``core.plotting``.
 
 from __future__ import annotations
 
+import copy
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any
@@ -404,6 +405,10 @@ class Graph:
         self.annotations: list[Annotation] = []
         self.journal_preset: str = ""
         self.plot_theme: str = ""
+        #: Optional WYSIWYG frontend geometry overrides (GPUI branch). Kept
+        #: as plain JSON-compatible data so projects round-trip without the
+        #: frontend installed; empty for projects created elsewhere.
+        self.layout: dict[str, Any] = {}
 
     def add_layer(self, layer: Layer | None = None) -> Layer:
         layer = layer or Layer(f"Layer {len(self.layers) + 1}")
@@ -473,6 +478,7 @@ class Graph:
             "annotations": [a.to_dict() for a in self.annotations],
             "journal_preset": self.journal_preset,
             "plot_theme": self.plot_theme,
+            "layout": copy.deepcopy(self.layout),
         }
 
     @classmethod
@@ -497,6 +503,8 @@ class Graph:
         ]
         graph.journal_preset = payload.get("journal_preset", "")
         graph.plot_theme = payload.get("plot_theme", "")
+        raw_layout = payload.get("layout", {})
+        graph.layout = copy.deepcopy(raw_layout) if isinstance(raw_layout, dict) else {}
         return graph
 
     def __repr__(self) -> str:  # pragma: no cover - cosmetic

@@ -120,4 +120,5 @@ mcp
 cli
 troubleshooting
 PACKAGING
+GPUI
 ```

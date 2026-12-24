@@ -189,6 +189,8 @@ def _graph_lines(graph: Graph) -> list[str]:
             f"text={annotation.text!r}, x={annotation.x!r}, y={annotation.y!r}, "
             f"color={annotation.color!r}, size={annotation.size!r}))"
         )
+    if getattr(graph, "layout", None):
+        lines.append(f"g.layout = {graph.layout!r}")
     return lines
 
 

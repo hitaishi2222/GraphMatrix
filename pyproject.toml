@@ -34,12 +34,14 @@ docs = [
     "sphinx-design>=0.6",
     "marimo>=0.20",
 ]
+gpui = ["gpui-toolkit>=0.11.1,<0.12"]
 hdf5 = ["h5py>=3.8"]
 mcp = ["fastmcp>=2.0"]
 plot3d = ["pyvista>=0.44", "pyvistaqt>=0.12"]
 
 [project.scripts]
 graphmatrix = "graphmatrix.__main__:main"
+graphmatrix-gpui = "graphmatrix.gpui.__main__:main"
 graphmatrix-mcp = "graphmatrix.mcp_server:main"
 
 [project.gui-scripts]
