@@ -21,7 +21,16 @@ import numpy as np
 from .demo import build_demo_snapshot
 from .dto import PROTOCOL_VERSION, column_letter, parse_a1
 
-SERIES_COLORS = ["0C8C93", "D8524F", "6B5BE0", "F5B455", "4FA6D9", "C77DBA", "7A8B8A", "8B95A7"]
+SERIES_COLORS = [
+    "0C8C93",
+    "D8524F",
+    "6B5BE0",
+    "F5B455",
+    "4FA6D9",
+    "C77DBA",
+    "7A8B8A",
+    "8B95A7",
+]
 
 
 class BridgeError(Exception):
@@ -117,9 +126,18 @@ class BridgeRuntime:
         self.macro_buffer: list[str] = []
         self.macros: list[dict[str, Any]] = []
         self.versions: list[dict[str, Any]] = list(self.demo["timeline"]["versions"])
-        self.live_state: dict[str, Any] = {"running": False, "source": "", "rows": 0, "hz": 0}
+        self.live_state: dict[str, Any] = {
+            "running": False,
+            "source": "",
+            "rows": 0,
+            "hz": 0,
+        }
         self.provenance: list[dict[str, Any]] = [
-            {"kind": "analysis", "text": "Peak analysis · 4 peaks · pseudo-Voigt", "time": "12:43"},
+            {
+                "kind": "analysis",
+                "text": "Peak analysis · 4 peaks · pseudo-Voigt",
+                "time": "12:43",
+            },
             {"kind": "command", "text": "Paste range B12:C15", "time": "12:34"},
         ]
         self._project_history: list[str] = []
@@ -135,7 +153,9 @@ class BridgeRuntime:
         return self.revision
 
     def _record_provenance(self, kind: str, text: str) -> None:
-        self.provenance.append({"kind": kind, "text": text, "time": time.strftime("%H:%M")})
+        self.provenance.append(
+            {"kind": kind, "text": text, "time": time.strftime("%H:%M")}
+        )
 
     def _sheet(self, source: str | None = None) -> Any:
         project = self.state.project
@@ -204,12 +224,17 @@ class BridgeRuntime:
         snap["project"].update(
             {
                 "name": project.name,
-                "file_name": Path(self.state.project_path).name if self.state.project_path else "untitled.rsproj",
+                "file_name": Path(self.state.project_path).name
+                if self.state.project_path
+                else "untitled.rsproj",
                 "path": self.state.project_path or "",
                 "dirty": bool(self.state.dirty),
                 "active_graph": max(0, self.state.active_graph_index),
                 "graphs": [
-                    {"name": g.name, "plots": sum(len(layer.plots) for layer in g.layers)}
+                    {
+                        "name": g.name,
+                        "plots": sum(len(layer.plots) for layer in g.layers),
+                    }
                     for g in project.graphs
                 ],
                 "sheets": [
@@ -251,25 +276,45 @@ class BridgeRuntime:
             all_y.extend(ys.tolist())
             step = max(1, xs.size // 2400)
             style = str(getattr(spec.style, "value", spec.style))
-            color = str(spec.color or "").lstrip("#") or SERIES_COLORS[color_idx % len(SERIES_COLORS)]
+            color = (
+                str(spec.color or "").lstrip("#")
+                or SERIES_COLORS[color_idx % len(SERIES_COLORS)]
+            )
             color_idx += 1
             plots.append(
                 {
                     "name": spec.legend or spec.y,
-                    "style": ("Line + symbols" if spec.symbol and style in ("line", "line+symbol") else "Line")
+                    "style": (
+                        "Line + symbols"
+                        if spec.symbol and style in ("line", "line+symbol")
+                        else "Line"
+                    )
                     + f" · {xs.size} pts",
-                    "style_kind": "line+symbol" if spec.symbol and style in ("line", "line+symbol") else style,
+                    "style_kind": "line+symbol"
+                    if spec.symbol and style in ("line", "line+symbol")
+                    else style,
                     "legend": spec.legend or spec.y,
                     "color": color.upper(),
                     "symbol": spec.symbol,
-                    "points": [[float(x), float(y)] for x, y in zip(xs[::step], ys[::step], strict=False)],
+                    "points": [
+                        [float(x), float(y)]
+                        for x, y in zip(xs[::step], ys[::step], strict=False)
+                    ],
                 }
             )
         if all_x:
-            x_min = float(layer.x_min) if layer.x_min is not None else float(np.min(all_x))
-            x_max = float(layer.x_max) if layer.x_max is not None else float(np.max(all_x))
-            y_min = float(layer.y_min) if layer.y_min is not None else float(np.min(all_y))
-            y_max = float(layer.y_max) if layer.y_max is not None else float(np.max(all_y))
+            x_min = (
+                float(layer.x_min) if layer.x_min is not None else float(np.min(all_x))
+            )
+            x_max = (
+                float(layer.x_max) if layer.x_max is not None else float(np.max(all_x))
+            )
+            y_min = (
+                float(layer.y_min) if layer.y_min is not None else float(np.min(all_y))
+            )
+            y_max = (
+                float(layer.y_max) if layer.y_max is not None else float(np.max(all_y))
+            )
             if y_max <= y_min:
                 y_max = y_min + 1.0
             if x_max <= x_min:
@@ -301,7 +346,12 @@ class BridgeRuntime:
                 "layer_name": layer.name,
                 "plots": plots,
                 "legend": [
-                    {"name": p["legend"], "color": p["color"], "symbol": bool(p["symbol"])} for p in plots
+                    {
+                        "name": p["legend"],
+                        "color": p["color"],
+                        "symbol": bool(p["symbol"]),
+                    }
+                    for p in plots
                 ],
                 "reflines": [
                     {
@@ -352,7 +402,11 @@ class BridgeRuntime:
         for idx, col in enumerate(sheet.columns):
             role = str(getattr(col.col_type, "value", col.col_type) or "Y")
             dtype = col.data.dtype
-            kind = "Text" if dtype.kind in "OUS" else ("Int64" if dtype.kind in "iu" else "Float64")
+            kind = (
+                "Text"
+                if dtype.kind in "OUS"
+                else ("Int64" if dtype.kind in "iu" else "Float64")
+            )
             columns.append(
                 {
                     "letter": column_letter(idx),
@@ -367,12 +421,17 @@ class BridgeRuntime:
         rows = []
         shown = min(sheet.num_rows, 40)
         for r in range(shown):
-            cells = [self._format_cell(col.data[r]) if r < len(col.data) else "" for col in sheet.columns]
+            cells = [
+                self._format_cell(col.data[r]) if r < len(col.data) else ""
+                for col in sheet.columns
+            ]
             rows.append({"index": r + 1, "cells": cells, "note": ""})
         out.update(
             {
                 "sheet": sheet.name,
-                "sheet_names": [s.name for book in self.state.project.workbooks for s in book.sheets],
+                "sheet_names": [
+                    s.name for book in self.state.project.workbooks for s in book.sheets
+                ],
                 "columns": columns,
                 "rows": rows,
                 "total_rows": sheet.num_rows,
@@ -389,7 +448,9 @@ class BridgeRuntime:
                 "kind": "numeric",
                 "comment": sheet.columns[0].comment,
             }
-        out["metrics"] = self._column_metrics(sheet.columns[0] if sheet.columns else None)
+        out["metrics"] = self._column_metrics(
+            sheet.columns[0] if sheet.columns else None
+        )
         return out
 
     def _column_metrics(self, column: Any) -> list[dict[str, str]]:
@@ -455,7 +516,11 @@ class BridgeRuntime:
         self.demo_mode = False
         self._project_history.append("new")
         self._bump()
-        return {"revision": self.revision, "name": self.state.project.name, "snapshot": self.snapshot_full()}
+        return {
+            "revision": self.revision,
+            "name": self.state.project.name,
+            "snapshot": self.snapshot_full(),
+        }
 
     def project_open(self, params: dict[str, Any]) -> dict[str, Any]:
         from graphmatrix.gpui.document import EditorState
@@ -470,7 +535,11 @@ class BridgeRuntime:
         self.demo_mode = False
         self._project_history.append(str(path))
         self._bump()
-        return {"revision": self.revision, "path": str(path), "snapshot": self.snapshot_full()}
+        return {
+            "revision": self.revision,
+            "path": str(path),
+            "snapshot": self.snapshot_full(),
+        }
 
     def project_save(self, params: dict[str, Any]) -> dict[str, Any]:
         path = params.get("path") or self.state.project_path
@@ -489,7 +558,12 @@ class BridgeRuntime:
     def editor_undo(self, _params: dict[str, Any]) -> dict[str, Any]:
         if self.demo_mode:
             self._bump()
-            return {"revision": self.revision, "undone": True, "can_undo": True, "can_redo": True}
+            return {
+                "revision": self.revision,
+                "undone": True,
+                "can_undo": True,
+                "can_redo": True,
+            }
         command = self.state.commands.undo()
         if command is not None:
             self.state.dirty = True
@@ -505,7 +579,12 @@ class BridgeRuntime:
     def editor_redo(self, _params: dict[str, Any]) -> dict[str, Any]:
         if self.demo_mode:
             self._bump()
-            return {"revision": self.revision, "redone": True, "can_undo": True, "can_redo": False}
+            return {
+                "revision": self.revision,
+                "redone": True,
+                "can_undo": True,
+                "can_redo": False,
+            }
         command = self.state.commands.redo()
         if command is not None:
             self.state.dirty = True
@@ -585,7 +664,14 @@ class BridgeRuntime:
             graph_fields: dict[str, Any] = {}
             layer_fields: dict[str, Any] = {}
             for key, value in fields.items():
-                if key in ("title", "journal_preset", "plot_theme", "graph_type", "show_grid", "wysiwyg_layout"):
+                if key in (
+                    "title",
+                    "journal_preset",
+                    "plot_theme",
+                    "graph_type",
+                    "show_grid",
+                    "wysiwyg_layout",
+                ):
                     graph_fields[key] = value
                 elif key in (
                     "x_label",
@@ -609,7 +695,9 @@ class BridgeRuntime:
                     )
                 if layer_fields:
                     self.state.commands.push(
-                        SetAttributesCommand(graph.first_layer, "Edit Axes", **layer_fields)
+                        SetAttributesCommand(
+                            graph.first_layer, "Edit Axes", **layer_fields
+                        )
                     )
             except Exception as exc:
                 if not self.demo_mode:
@@ -669,7 +757,9 @@ class BridgeRuntime:
             fig = self.demo["figure"]
             idx = len(fig["plots"])
             color = SERIES_COLORS[idx % len(SERIES_COLORS)]
-            pts = [[i * 10.0 / 239.0, float(np.sin(i * 10.0 / 239.0))] for i in range(240)]
+            pts = [
+                [i * 10.0 / 239.0, float(np.sin(i * 10.0 / 239.0))] for i in range(240)
+            ]
             fig["plots"].append(
                 {
                     "name": spec.legend,
@@ -705,7 +795,9 @@ class BridgeRuntime:
                 for p in self.demo["figure"]["plots"]
             ]
         else:
-            self.state.commands.push(RemovePlotCommand(graph, layer, layer.plots[index]))
+            self.state.commands.push(
+                RemovePlotCommand(graph, layer, layer.plots[index])
+            )
         return {"revision": self._bump(), "removed": index}
 
     def graph_add_annotation(self, params: dict[str, Any]) -> dict[str, Any]:
@@ -727,7 +819,9 @@ class BridgeRuntime:
             graph = self.state.active_graph
             if graph is None:
                 raise BridgeError("project has no active graph")
-            ann = Annotation(text, float(params.get("x", 0.1)), float(params.get("y", 0.9)))
+            ann = Annotation(
+                text, float(params.get("x", 0.1)), float(params.get("y", 0.9))
+            )
             self.state.commands.push(AddAnnotationCommand(graph, ann))
         return {"revision": self._bump(), "text": text}
 
@@ -741,7 +835,9 @@ class BridgeRuntime:
             if graph is None or not graph.annotations:
                 raise BridgeError("no annotation to remove")
             index = int(params.get("index", len(graph.annotations) - 1))
-            self.state.commands.push(RemoveAnnotationCommand(graph, graph.annotations[index]))
+            self.state.commands.push(
+                RemoveAnnotationCommand(graph, graph.annotations[index])
+            )
         return {"revision": self._bump()}
 
     def graph_add_refline(self, params: dict[str, Any]) -> dict[str, Any]:
@@ -749,7 +845,9 @@ class BridgeRuntime:
         value = float(params.get("value", 0.0))
         label = str(params.get("label", ""))
         if self.demo_mode:
-            self.demo["figure"]["reflines"].append({"axis": axis, "value": value, "label": label})
+            self.demo["figure"]["reflines"].append(
+                {"axis": axis, "value": value, "label": label}
+            )
         else:
             from graphmatrix.core.commands import AddReferenceLineCommand
             from graphmatrix.core.model import ReferenceLine
@@ -758,7 +856,9 @@ class BridgeRuntime:
             if graph is None:
                 raise BridgeError("project has no active graph")
             rl = ReferenceLine(axis, value, label=label)
-            self.state.commands.push(AddReferenceLineCommand(graph, graph.first_layer, rl))
+            self.state.commands.push(
+                AddReferenceLineCommand(graph, graph.first_layer, rl)
+            )
         return {"revision": self._bump()}
 
     def graph_remove_refline(self, params: dict[str, Any]) -> dict[str, Any]:
@@ -774,7 +874,9 @@ class BridgeRuntime:
             if graph is None or not graph.first_layer.ref_lines:
                 raise BridgeError("no reference line to remove")
             self.state.commands.push(
-                RemoveReferenceLineCommand(graph, graph.first_layer, graph.first_layer.ref_lines[index])
+                RemoveReferenceLineCommand(
+                    graph, graph.first_layer, graph.first_layer.ref_lines[index]
+                )
             )
         return {"revision": self._bump()}
 
@@ -788,7 +890,9 @@ class BridgeRuntime:
 
             graph = self.state.active_graph
             if graph is not None:
-                self.state.commands.push(SetAttributesCommand(graph, "Reset Layout", wysiwyg_layout=None))
+                self.state.commands.push(
+                    SetAttributesCommand(graph, "Reset Layout", wysiwyg_layout=None)
+                )
         return {"revision": self._bump()}
 
     def drawing_add(self, params: dict[str, Any]) -> dict[str, Any]:
@@ -822,7 +926,9 @@ class BridgeRuntime:
             }
         sheet = self._sheet(params.get("sheet"))
         start = max(0, int(params.get("start", 0)))
-        count = max(1, min(500, int(params.get("count", params.get("end", start + 24) - start))))
+        count = max(
+            1, min(500, int(params.get("count", params.get("end", start + 24) - start)))
+        )
         rows = []
         for r in range(start, min(sheet.num_rows, start + count)):
             rows.append(
@@ -877,7 +983,11 @@ class BridgeRuntime:
                 target = row + dr
                 while len(ws["rows"]) <= target:
                     ws["rows"].append(
-                        {"index": len(ws["rows"]) + 1, "cells": [""] * len(ws["columns"]), "note": ""}
+                        {
+                            "index": len(ws["rows"]) + 1,
+                            "cells": [""] * len(ws["columns"]),
+                            "note": "",
+                        }
                     )
                 for dc, val in enumerate(row_vals):
                     c = col + dc
@@ -895,13 +1005,21 @@ class BridgeRuntime:
                     "row_start": row + 1,
                     "row_end": row + len(values),
                     "col_start": col,
-                    "col_end": col + max((len(r) if isinstance(r, (list, tuple)) else 1) for r in values) - 1,
+                    "col_end": col
+                    + max(
+                        (len(r) if isinstance(r, (list, tuple)) else 1) for r in values
+                    )
+                    - 1,
                     "active_row": row + 1,
                     "active_col": col,
                 }
             )
             self.demo["worksheet"]["active_cell"] = f"{column_letter(col)}{row + 1}"
-            cell0 = ws["rows"][row]["cells"][col] if col < len(ws["rows"][row]["cells"]) else ""
+            cell0 = (
+                ws["rows"][row]["cells"][col]
+                if col < len(ws["rows"][row]["cells"])
+                else ""
+            )
             self.demo["worksheet"]["formula_value"] = cell0
         else:
             from graphmatrix.core.commands import SetCellsCommand
@@ -919,8 +1037,15 @@ class BridgeRuntime:
         if self.demo_mode:
             self.demo["worksheet"]["formula_text"] = expression
             target = self.demo["worksheet"]["column_props"]["name"]
-            self.demo["worksheet"]["column_props"]["formula_display"] = f"= {expression.lstrip('=')}"
-            return {"revision": self._bump(), "column": target, "formula": expression, "values": []}
+            self.demo["worksheet"]["column_props"]["formula_display"] = (
+                f"= {expression.lstrip('=')}"
+            )
+            return {
+                "revision": self._bump(),
+                "column": target,
+                "formula": expression,
+                "values": [],
+            }
         from graphmatrix.core.commands import SetAttributesCommand
 
         sheet = self._sheet(params.get("sheet"))
@@ -976,7 +1101,9 @@ class BridgeRuntime:
             elif op == "insert_col":
                 from graphmatrix.core.model import Column, ColumnType
 
-                sheet.insert_column(Column(f"Y{sheet.num_columns + 1}", ColumnType.Y, []), index)
+                sheet.insert_column(
+                    Column(f"Y{sheet.num_columns + 1}", ColumnType.Y, []), index
+                )
             else:
                 sheet.remove_column(sheet.columns[index])
             self.state.dirty = True
@@ -989,7 +1116,13 @@ class BridgeRuntime:
             raise BridgeError(f"unsupported column field: {field}")
         if self.demo_mode:
             props = self.demo["worksheet"]["column_props"]
-            mapping = {"name": "name", "units": "units", "comment": "comment", "decimal": "decimals", "col_type": "kind"}
+            mapping = {
+                "name": "name",
+                "units": "units",
+                "comment": "comment",
+                "decimal": "decimals",
+                "col_type": "kind",
+            }
             if field in mapping:
                 props[mapping[field]] = str(value)
             return {"revision": self._bump(), "field": field, "value": value}
@@ -1007,7 +1140,11 @@ class BridgeRuntime:
         count = int(params.get("count", 50))
         values = list(np.linspace(start, stop, max(1, count)))
         return self.worksheet_set_cells(
-            {"row": int(params.get("row", 0)), "col": int(params.get("col", 0)), "values": [[v] for v in values]}
+            {
+                "row": int(params.get("row", 0)),
+                "col": int(params.get("col", 0)),
+                "values": [[v] for v in values],
+            }
         ) | {"values": values}
 
     def worksheet_plot_columns(self, params: dict[str, Any]) -> dict[str, Any]:
@@ -1020,20 +1157,55 @@ class BridgeRuntime:
         for group in groups:
             for tool in group["tools"]:
                 inputs = [
-                    {"id": "sheet", "label": "Sheet", "type": "sheet", "default": "Book1/Sheet1"},
+                    {
+                        "id": "sheet",
+                        "label": "Sheet",
+                        "type": "sheet",
+                        "default": "Book1/Sheet1",
+                    },
                     {"id": "x", "label": "X column", "type": "column", "default": "X"},
-                    {"id": "y", "label": "Y column", "type": "column", "default": "Signal"},
+                    {
+                        "id": "y",
+                        "label": "Y column",
+                        "type": "column",
+                        "default": "Signal",
+                    },
                 ]
                 choices: list[str] = []
                 help_text = tool["name"]
                 if tool["id"] == "peaks":
                     inputs += [
-                        {"id": "prominence", "label": "Prominence", "type": "number", "default": 0.08, "unit": "a.u."},
-                        {"id": "distance", "label": "Min distance", "type": "integer", "default": 6, "unit": "pts"},
-                        {"id": "width", "label": "Min width", "type": "number", "default": 0.1, "unit": "s"},
+                        {
+                            "id": "prominence",
+                            "label": "Prominence",
+                            "type": "number",
+                            "default": 0.08,
+                            "unit": "a.u.",
+                        },
+                        {
+                            "id": "distance",
+                            "label": "Min distance",
+                            "type": "integer",
+                            "default": 6,
+                            "unit": "pts",
+                        },
+                        {
+                            "id": "width",
+                            "label": "Min width",
+                            "type": "number",
+                            "default": 0.1,
+                            "unit": "s",
+                        },
                     ]
-                    choices = ["Prominence & width", "Gaussian", "Lorentzian", "pseudo-Voigt"]
-                    help_text = "Detect peaks, refine centres and report height, FWHM and area."
+                    choices = [
+                        "Prominence & width",
+                        "Gaussian",
+                        "Lorentzian",
+                        "pseudo-Voigt",
+                    ]
+                    help_text = (
+                        "Detect peaks, refine centres and report height, FWHM and area."
+                    )
                 out.append(
                     {
                         "id": tool["id"],
@@ -1050,7 +1222,9 @@ class BridgeRuntime:
     def analysis_tools(self, _params: dict[str, Any]) -> dict[str, Any]:
         return {"tools": self._tool_schemas()}
 
-    def _analysis_points(self, params: dict[str, Any]) -> tuple[list[float], list[float]]:
+    def _analysis_points(
+        self, params: dict[str, Any]
+    ) -> tuple[list[float], list[float]]:
         if self.demo_mode:
             pts = self.demo["figure"]["plots"][0]["points"]
             x = [float(p[0]) for p in pts]
@@ -1077,48 +1251,102 @@ class BridgeRuntime:
             prominence = params.get("prominence")
             distance = params.get("distance")
             width = params.get("width")
+            y_work = np.asarray(y, dtype=float)
+            if params.get("subtract_baseline"):
+                y_work = y_work - float(np.nanmin(y_work))
+            if params.get("negative"):
+                y_work = -y_work
             result = find_peaks_result(
                 x,
-                y,
+                y_work.tolist(),
                 prominence=float(prominence) if prominence is not None else 0.08,
                 distance=int(distance) if distance is not None else 6,
                 width=float(width) if width is not None else 0.1,
                 integrate=bool(params.get("integrate", True)),
             )
+            max_peaks = params.get("max_peaks")
+            if max_peaks is not None and "Peaks" in result.tables:
+                limit = max(1, int(max_peaks))
+                result.tables["Peaks"] = result.tables["Peaks"][: limit + 1]
         elif tool in ("describe", "descriptive", "descriptive_statistics"):
             from graphmatrix.core.analysis.descriptive import summarize
 
-            result = summarize(x, y, labels=(str(params.get("x", "X")), str(params.get("y", "Signal"))))
+            result = summarize(
+                y,
+                str(params.get("y", "Signal")),
+                cl=float(params.get("confidence", 0.95)),
+            )
         elif tool in ("linear", "linear_regression"):
             from graphmatrix.core.analysis.regression import linear_fit
 
-            result = linear_fit(x, y)
+            result = linear_fit(
+                x,
+                y,
+                x_min=float(params["start"])
+                if params.get("start") is not None
+                else None,
+                x_max=float(params["stop"]) if params.get("stop") is not None else None,
+            )
         else:
             from graphmatrix.core.analysis.descriptive import summarize
 
-            result = summarize(x, y, labels=(str(params.get("x", "X")), str(params.get("y", "Signal"))))
+            result = summarize(y, str(params.get("y", "Signal")))
             result.kind = tool
             result.title = tool.replace("_", " ").title()
+        if not result.tables:
+            if result.parameters:
+                table = [["Parameter", "Value", "Std Error"]]
+                for p in result.parameters:
+                    table.append(
+                        [
+                            p.name,
+                            f"{float(p.value):.6g}",
+                            "" if p.error is None else f"{float(p.error):.6g}",
+                        ]
+                    )
+                result.tables["Fit"] = table
+            elif result.summary:
+                table = [["Metric", "Value"]]
+                for key, value in result.summary.items():
+                    if isinstance(value, (int, float, np.number)):
+                        table.append([str(key), f"{float(value):.6g}"])
+                    else:
+                        table.append([str(key), str(value)])
+                result.tables["Summary"] = table
         payload = {
             "revision": self.revision,
             "tool": tool,
             "kind": result.kind,
             "title": result.title,
-            "summary": {str(k): (v if isinstance(v, str) else float(v)) for k, v in result.summary.items()},
+            "summary": {
+                str(k): (v if isinstance(v, str) else float(v))
+                for k, v in result.summary.items()
+            },
             "tables": result.tables,
             "parameters": [
-                {"name": p.name, "value": float(p.value), "error": None if p.error is None else float(p.error), "description": p.description}
+                {
+                    "name": p.name,
+                    "value": float(p.value),
+                    "error": None if p.error is None else float(p.error),
+                    "description": p.description,
+                }
                 for p in result.parameters
             ],
             "curves": {
-                name: {"x": [float(v) for v in np.asarray(xs).ravel()], "y": [float(v) for v in np.asarray(ys).ravel()]}
+                name: {
+                    "x": [float(v) for v in np.asarray(xs).ravel()],
+                    "y": [float(v) for v in np.asarray(ys).ravel()],
+                }
                 for name, (xs, ys) in result.curves.items()
             },
             "notes": result.notes,
         }
         self.last_analysis = payload
         self.analysis_history.append(payload)
-        self._record_provenance("analysis", f"{result.title} · {len(result.tables.get('Peaks', [])) - 1 if result.tables.get('Peaks') else 0} peaks")
+        self._record_provenance(
+            "analysis",
+            f"{result.title} · {len(result.tables.get('Peaks', [])) - 1 if result.tables.get('Peaks') else 0} peaks",
+        )
         return payload
 
     def analysis_cancel(self, _params: dict[str, Any]) -> dict[str, Any]:
@@ -1131,7 +1359,12 @@ class BridgeRuntime:
             "revision": self.revision,
             "tool": "peaks",
             "summary": {"Peaks": 4, "Max height": 0.93, "Mean FWHM": 0.98},
-            "tables": {"Peaks": [["#", "X", "Y", "Height", "Prominence", "FWHM"], ["1", "0.49", "0.93", "0.93", "0.451", "1.03"]]},
+            "tables": {
+                "Peaks": [
+                    ["#", "X", "Y", "Height", "Prominence", "FWHM"],
+                    ["1", "0.49", "0.93", "0.93", "0.451", "1.03"],
+                ]
+            },
             "history": len(self.analysis_history),
         }
 
@@ -1139,7 +1372,9 @@ class BridgeRuntime:
         from graphmatrix.core.commands import AddColumnCommand
         from graphmatrix.core.model import Column, ColumnType
 
-        sheet_name = str(params.get("sheet") or self.state.active_sheet or "Book1/Sheet1")
+        sheet_name = str(
+            params.get("sheet") or self.state.active_sheet or "Book1/Sheet1"
+        )
         columns = params.get("columns") or {}
         if not isinstance(columns, dict) or not columns:
             raise BridgeError("analysis.add_columns requires a 'columns' mapping")
@@ -1149,7 +1384,12 @@ class BridgeRuntime:
         demo_rows = self.demo["worksheet"]["rows"]
         for name, payload in columns.items():
             if isinstance(payload, dict):
-                y = payload.get("y") or payload.get("values") or payload.get("data") or []
+                y = (
+                    payload.get("y")
+                    or payload.get("values")
+                    or payload.get("data")
+                    or []
+                )
             else:
                 y = payload
             arr = np.asarray(y, dtype=float)
@@ -1171,7 +1411,9 @@ class BridgeRuntime:
                 for r, row in enumerate(demo_rows):
                     while len(row["cells"]) < len(demo_cols):
                         row["cells"].append("")
-                    row["cells"][len(demo_cols) - 1] = self._format_cell(arr[r]) if r < arr.size else ""
+                    row["cells"][len(demo_cols) - 1] = (
+                        self._format_cell(arr[r]) if r < arr.size else ""
+                    )
                 added += 1
             column = Column(str(name), ColumnType.Y, arr)
             self.state.commands.push(AddColumnCommand(sheet, column))
@@ -1200,7 +1442,13 @@ class BridgeRuntime:
     def console_run(self, params: dict[str, Any]) -> dict[str, Any]:
         code = str(params.get("code", ""))
         if not code.strip():
-            return {"stdout": "", "stderr": "", "result": None, "elapsed_ms": 0.0, "revision": self.revision}
+            return {
+                "stdout": "",
+                "stderr": "",
+                "result": None,
+                "elapsed_ms": 0.0,
+                "revision": self.revision,
+            }
         ns = self._console_namespace()
         stdout = io.StringIO()
         stderr = io.StringIO()
@@ -1225,15 +1473,23 @@ class BridgeRuntime:
         if self.demo_mode:
             import copy
 
-            block_cmd = {"kind": "command", "lines": code.splitlines() or [""], "cont": False}
+            block_cmd = {
+                "kind": "command",
+                "lines": code.splitlines() or [""],
+                "cont": False,
+            }
             transcript = self.demo["console"]["transcript"]
             transcript.append(block_cmd)
             if error:
                 transcript.append({"kind": "success", "text": f"✗ {error}"})
             elif result_repr:
-                transcript.append({"kind": "command", "lines": [result_repr], "cont": False})
+                transcript.append(
+                    {"kind": "command", "lines": [result_repr], "cont": False}
+                )
             else:
-                transcript.append({"kind": "success", "text": f"Ran in {elapsed:.1f} ms"})
+                transcript.append(
+                    {"kind": "success", "text": f"Ran in {elapsed:.1f} ms"}
+                )
             self.demo["console"]["session"]["last_run"] = f"{elapsed:.0f} ms"
             self.demo["console"]["last_run_ms"] = f"{elapsed:.0f} ms"
             _ = copy
@@ -1268,7 +1524,13 @@ class BridgeRuntime:
             "np.std(",
             "np.sin(",
         ]
-        return {"items": [{"name": name, "kind": "method"} for name in candidates if name.startswith(prefix)]}
+        return {
+            "items": [
+                {"name": name, "kind": "method"}
+                for name in candidates
+                if name.startswith(prefix)
+            ]
+        }
 
     def console_variables(self, _params: dict[str, Any]) -> dict[str, Any]:
         ns = self._console_namespace()
@@ -1302,8 +1564,11 @@ class BridgeRuntime:
         name = str(params.get("name", "macro"))
         path = Path(str(params.get("path", f"{name}.py"))).expanduser()
         lines = list(params.get("commands") or self.macro_buffer or ["# empty macro"])
-        text = "from graphmatrix.core.scripting import GraphMatrixAPI  # noqa: F401\n\n" + "\n".join(
-            f"api.{line}" if not line.startswith("api.") else line for line in lines
+        text = (
+            "from graphmatrix.core.scripting import GraphMatrixAPI  # noqa: F401\n\n"
+            + "\n".join(
+                f"api.{line}" if not line.startswith("api.") else line for line in lines
+            )
         )
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text + "\n", encoding="utf-8")
@@ -1349,7 +1614,12 @@ class BridgeRuntime:
     def versions_create(self, params: dict[str, Any]) -> dict[str, Any]:
         name = str(params.get("name") or f"v1.{len(self.versions) + 1}")
         step = int(params.get("step", 18))
-        version = {"name": name, "when": time.strftime("Today %H:%M") + f" · step {step}", "step": step, "current": True}
+        version = {
+            "name": name,
+            "when": time.strftime("Today %H:%M") + f" · step {step}",
+            "step": step,
+            "current": True,
+        }
         for existing in self.versions:
             existing["current"] = False
         self.versions.insert(0, version)
@@ -1364,7 +1634,11 @@ class BridgeRuntime:
         if match is None:
             raise BridgeError(f"version not found: {name}")
         self._record_provenance("command", f"Restore version {match['name']}")
-        return {"revision": self._bump(), "restored": match["name"], "step": match["step"]}
+        return {
+            "revision": self._bump(),
+            "restored": match["name"],
+            "step": match["step"],
+        }
 
     def versions_delete(self, params: dict[str, Any]) -> dict[str, Any]:
         name = str(params.get("name", ""))
@@ -1383,7 +1657,9 @@ class BridgeRuntime:
             all_rows = [row for row in reader if any(cell.strip() for cell in row)]
         if not all_rows:
             raise BridgeError("import file is empty")
-        header = [cell.strip() or f"Column {i + 1}" for i, cell in enumerate(all_rows[0])]
+        header = [
+            cell.strip() or f"Column {i + 1}" for i, cell in enumerate(all_rows[0])
+        ]
         numeric = all_rows[1:]
         preview = numeric[: int(params.get("limit", 12))]
         return {
@@ -1401,7 +1677,11 @@ class BridgeRuntime:
         preview = self.import_preview({"path": str(path)})
         delimiter = "," if path.suffix.lower() == ".csv" else "\t"
         with path.open(newline="", encoding="utf-8-sig") as handle:
-            rows = [row for row in csv.reader(handle, delimiter=delimiter) if any(c.strip() for c in row)]
+            rows = [
+                row
+                for row in csv.reader(handle, delimiter=delimiter)
+                if any(c.strip() for c in row)
+            ]
         header = preview["columns"]
         data_rows = rows[1:]
         book = None
@@ -1412,11 +1692,19 @@ class BridgeRuntime:
         if book is None:
             from graphmatrix.core.model import Workbook
 
-            book = self.state.project.add_workbook(Workbook(str(params.get("book", "Imported"))))
+            book = self.state.project.add_workbook(
+                Workbook(str(params.get("book", "Imported")))
+            )
         from graphmatrix.core.model import Worksheet
 
         sheet_name = str(params.get("sheet") or path.stem or "Sheet1")
-        sheet = book.add_sheet(Worksheet(book.unique_sheet_name(sheet_name) if hasattr(book, "unique_sheet_name") else sheet_name))
+        sheet = book.add_sheet(
+            Worksheet(
+                book.unique_sheet_name(sheet_name)
+                if hasattr(book, "unique_sheet_name")
+                else sheet_name
+            )
+        )
         for ci, name in enumerate(header):
             values = []
             numeric = True
@@ -1433,9 +1721,13 @@ class BridgeRuntime:
                     break
             col_type = ColumnType.X if ci == 0 else ColumnType.Y
             if numeric and ci == 0:
-                sheet.add_column(name, ColumnType.X, np.asarray(values, dtype=float), index=ci)
+                sheet.add_column(
+                    name, ColumnType.X, np.asarray(values, dtype=float), index=ci
+                )
             elif numeric:
-                sheet.add_column(name, ColumnType.Y, np.asarray(values, dtype=float), index=ci)
+                sheet.add_column(
+                    name, ColumnType.Y, np.asarray(values, dtype=float), index=ci
+                )
             else:
                 sheet.add_column(name, ColumnType.Y, values, index=ci)
             _ = col_type
@@ -1457,8 +1749,17 @@ class BridgeRuntime:
         graph_name = params.get("graph")
         graph = None
         if graph_name:
-            graph = self.state.project.graph(str(graph_name)) or self.state.project.graph(
-                next((g.name for g in self.state.project.graphs if g.title == graph_name), "")
+            graph = self.state.project.graph(
+                str(graph_name)
+            ) or self.state.project.graph(
+                next(
+                    (
+                        g.name
+                        for g in self.state.project.graphs
+                        if g.title == graph_name
+                    ),
+                    "",
+                )
             )
         graph = graph or self.state.active_graph
         if graph is None:
@@ -1481,7 +1782,9 @@ class BridgeRuntime:
             written = core_export_graph(graph, self.state.project, path, **kwargs)
         except Exception as exc:
             raise BridgeError(f"export failed: {exc}") from exc
-        self._record_provenance("export", f"Exported {graph.title or graph.name} → {written.name}")
+        self._record_provenance(
+            "export", f"Exported {graph.title or graph.name} → {written.name}"
+        )
         return {
             "revision": self.revision,
             "path": str(written),
@@ -1494,8 +1797,21 @@ class BridgeRuntime:
         fmt = str(params.get("format", "png")).lstrip(".")
         outputs = []
         for idx, graph in enumerate(self.state.project.graphs):
-            target = directory / f"graph_{idx + 1}_{graph.name.replace(' ', '_').lower()}.{fmt}"
-            result = self.export_graph({"graph": graph.name, "path": str(target), **{k: v for k, v in params.items() if k not in ("directory", "format")}})
+            target = (
+                directory
+                / f"graph_{idx + 1}_{graph.name.replace(' ', '_').lower()}.{fmt}"
+            )
+            result = self.export_graph(
+                {
+                    "graph": graph.name,
+                    "path": str(target),
+                    **{
+                        k: v
+                        for k, v in params.items()
+                        if k not in ("directory", "format")
+                    },
+                }
+            )
             outputs.append(result["path"])
         return {"revision": self.revision, "paths": outputs, "count": len(outputs)}
 
@@ -1508,9 +1824,17 @@ class BridgeRuntime:
             writer.writerow(sheet.column_names)
             for r in range(sheet.num_rows):
                 writer.writerow(
-                    [self._format_cell(col.data[r]) if r < len(col.data) else "" for col in sheet.columns]
+                    [
+                        self._format_cell(col.data[r]) if r < len(col.data) else ""
+                        for col in sheet.columns
+                    ]
                 )
-        return {"revision": self.revision, "path": str(path), "rows": sheet.num_rows, "bytes": path.stat().st_size}
+        return {
+            "revision": self.revision,
+            "path": str(path),
+            "rows": sheet.num_rows,
+            "bytes": path.stat().st_size,
+        }
 
     def export_script(self, params: dict[str, Any]) -> dict[str, Any]:
         from graphmatrix.core.code_export import project_to_script
@@ -1519,7 +1843,11 @@ class BridgeRuntime:
         path.parent.mkdir(parents=True, exist_ok=True)
         script = project_to_script(self.state.project)
         path.write_text(script, encoding="utf-8")
-        return {"revision": self.revision, "path": str(path), "bytes": path.stat().st_size}
+        return {
+            "revision": self.revision,
+            "path": str(path),
+            "bytes": path.stat().st_size,
+        }
 
     def export_bundle(self, params: dict[str, Any]) -> dict[str, Any]:
         from graphmatrix.core.code_export import project_to_script
@@ -1539,14 +1867,20 @@ class BridgeRuntime:
                         "name": self.state.project.name,
                         "graphs": [g.name for g in self.state.project.graphs],
                         "sheets": [
-                            f"{b.name}/{s.name}" for b in self.state.project.workbooks for s in b.sheets
+                            f"{b.name}/{s.name}"
+                            for b in self.state.project.workbooks
+                            for s in b.sheets
                         ],
                         "protocol_version": PROTOCOL_VERSION,
                     },
                     indent=2,
                 ),
             )
-        return {"revision": self.revision, "path": str(path), "bytes": path.stat().st_size}
+        return {
+            "revision": self.revision,
+            "path": str(path),
+            "bytes": path.stat().st_size,
+        }
 
     # -- templates / journals ------------------------------------------------
     def template_save(self, params: dict[str, Any]) -> dict[str, Any]:
@@ -1611,7 +1945,11 @@ class BridgeRuntime:
                 results.append(self.import_run({"path": path}))
             except BridgeError as exc:
                 results.append({"path": path, "error": exc.message})
-        return {"revision": self.revision, "imported": sum(1 for r in results if "error" not in r), "results": results}
+        return {
+            "revision": self.revision,
+            "imported": sum(1 for r in results if "error" not in r),
+            "results": results,
+        }
 
     def batch_analysis(self, params: dict[str, Any]) -> dict[str, Any]:
         sheets = list(params.get("sheets", []))
@@ -1619,7 +1957,12 @@ class BridgeRuntime:
         results = []
         for sheet in sheets:
             try:
-                results.append({"sheet": sheet, **self.analysis_run({"tool": tool, "sheet": sheet})})
+                results.append(
+                    {
+                        "sheet": sheet,
+                        **self.analysis_run({"tool": tool, "sheet": sheet}),
+                    }
+                )
             except BridgeError as exc:
                 results.append({"sheet": sheet, "error": exc.message})
         return {"revision": self.revision, "tool": tool, "results": results}
@@ -1643,15 +1986,27 @@ class BridgeRuntime:
             )
         except Exception as exc:
             raise BridgeError(f"digitize failed: {exc}") from exc
-        xs = [float(v) for v in np.asarray(getattr(result, "x", []), dtype=float).ravel()]
-        ys = [float(v) for v in np.asarray(getattr(result, "y", []), dtype=float).ravel()]
-        return {"revision": self.revision, "points": [[x, y] for x, y in zip(xs, ys, strict=False)], "count": len(xs)}
+        xs = [
+            float(v) for v in np.asarray(getattr(result, "x", []), dtype=float).ravel()
+        ]
+        ys = [
+            float(v) for v in np.asarray(getattr(result, "y", []), dtype=float).ravel()
+        ]
+        return {
+            "revision": self.revision,
+            "points": [[x, y] for x, y in zip(xs, ys, strict=False)],
+            "count": len(xs),
+        }
 
     def history_log(self, _params: dict[str, Any]) -> dict[str, Any]:
         return {"revision": self.revision, "entries": list(self.provenance)}
 
     def provenance_state(self, _params: dict[str, Any]) -> dict[str, Any]:
-        return {"revision": self.revision, "entries": list(self.provenance), "count": len(self.provenance)}
+        return {
+            "revision": self.revision,
+            "entries": list(self.provenance),
+            "count": len(self.provenance),
+        }
 
     # -- dispatch ------------------------------------------------------------
     def _method_table(self) -> dict[str, Any]:
@@ -1665,7 +2020,10 @@ class BridgeRuntime:
             "project.save": self.project_save,
             "project.save_as": self.project_save_as,
             "snapshot.full": lambda p: self.snapshot_full(),
-            "snapshot.delta": lambda p: {"revision": self.revision, "changed": ["full"]},
+            "snapshot.delta": lambda p: {
+                "revision": self.revision,
+                "changed": ["full"],
+            },
             "editor.undo": self.editor_undo,
             "editor.redo": self.editor_redo,
             "session.set_active_sheet": self.session_set_active_sheet,
@@ -1732,7 +2090,9 @@ class BridgeRuntime:
             "provenance.state": self.provenance_state,
         }
 
-    def dispatch(self, method: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+    def dispatch(
+        self, method: str, params: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
         table = self._method_table()
         handler = table.get(method)
         if handler is None:
@@ -1743,7 +2103,12 @@ class BridgeRuntime:
             raise
         except Exception as exc:
             raise BridgeError(f"{method} failed: {exc}") from exc
-        if isinstance(result, dict) and "revision" not in result and method not in {"app.handshake", "app.capabilities", "prefs.get", "prefs.set"}:
+        if (
+            isinstance(result, dict)
+            and "revision" not in result
+            and method
+            not in {"app.handshake", "app.capabilities", "prefs.get", "prefs.set"}
+        ):
             result["revision"] = self.revision
         return result
 

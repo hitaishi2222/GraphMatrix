@@ -1,0 +1,1786 @@
+//! Console, timeline, modal and inline-edit interaction handlers.
+
+use gpui::{Context, Window};
+use gm_bridge::Plot;
+use serde_json::{Value, json};
+
+use crate::{
+    Act, EditTarget, FormAction, FormField, GraphMatrixApp, InfoModal, Modal, ModalForm,
+    PickerAction, PickerModal, Workspace,
+};
+use crate::actions::palette_items;
+
+impl GraphMatrixApp {
+    // ------------------------------------------------------------------
+    // Console
+    // ------------------------------------------------------------------
+    pub(crate) fn clear_console(&mut self, cx: &mut Context<Self>) {
+        self.snapshot.console.transcript.clear();
+        self.snapshot.console.history.clear();
+        self.status_message = Some("Console cleared".into());
+        cx.notify();
+    }
+
+    pub(crate) fn copy_console_transcript(&mut self, cx: &mut Context<Self>) {
+        let mut lines = Vec::new();
+        for block in &self.snapshot.console.transcript {
+            match block {
+                gm_bridge::ConsoleBlock::Command { lines: l, .. } => {
+                    lines.push(format!(">>> {}", l.join("\n")))
+                }
+                gm_bridge::ConsoleBlock::Success { text } => lines.push(format!("✓ {text}")),
+                gm_bridge::ConsoleBlock::Comment { text } => lines.push(format!(">>> {text}")),
+                gm_bridge::ConsoleBlock::OutputCard { rows, .. } => {
+                    for row in rows {
+                        lines.push(row.join("\t"));
+                    }
+                }
+                gm_bridge::ConsoleBlock::Blank => {}
+            }
+        }
+        self.clipboard = lines.join("\n");
+        self.status_message = Some("Console transcript copied".into());
+        cx.notify();
+    }
+
+    pub(crate) fn begin_console_input(&mut self) {
+        self.begin_edit_target(EditTarget::ConsoleInput);
+    }
+
+    pub(crate) fn run_console(&mut self, cx: &mut Context<Self>) {
+        let code = self.snapshot.console.input.clone();
+        if code.trim().is_empty() {
+            self.status_message = Some("Console input is empty".into());
+            cx.notify();
+            return;
+        }
+        let result = self.rpc("console.run", json!({"code": code}));
+        let (stdout, stderr, error, result_repr, elapsed) = match result {
+            Ok(value) => (
+                value.get("stdout").and_then(Value::as_str).unwrap_or("").to_string(),
+                value.get("stderr").and_then(Value::as_str).unwrap_or("").to_string(),
+                value.get("error").and_then(Value::as_str).map(str::to_string),
+                value.get("result").and_then(Value::as_str).map(str::to_string),
+                value.get("elapsed_ms").and_then(Value::as_f64).unwrap_or(0.0),
+            ),
+            Err(err) => (String::new(), String::new(), Some(err), None, 0.0),
+        };
+        let lines: Vec<String> = code.lines().map(str::to_string).collect();
+        self.snapshot.console.transcript.push(gm_bridge::ConsoleBlock::Command {
+            lines,
+            cont: false,
+        });
+        if let Some(err) = &error {
+            self.snapshot.console.transcript.push(gm_bridge::ConsoleBlock::Success {
+                text: format!("✗ {err}"),
+            });
+        } else if let Some(repr) = &result_repr {
+            self.snapshot.console.transcript.push(gm_bridge::ConsoleBlock::Command {
+                lines: vec![repr.clone()],
+                cont: false,
+            });
+        }
+        if !stdout.trim().is_empty() {
+            let out_lines: Vec<String> = stdout.lines().map(str::to_string).collect();
+            self.snapshot.console.transcript.push(gm_bridge::ConsoleBlock::Command {
+                lines: out_lines,
+                cont: false,
+            });
+        }
+        if !stderr.trim().is_empty() {
+            let err_lines: Vec<String> = stderr.lines().map(str::to_string).collect();
+            self.snapshot.console.transcript.push(gm_bridge::ConsoleBlock::Comment {
+                text: err_lines.join("\n"),
+            });
+        }
+        if error.is_none() && result_repr.is_none() && stdout.trim().is_empty() {
+            self.snapshot.console.transcript.push(gm_bridge::ConsoleBlock::Success {
+                text: format!("Ran in {elapsed:.1} ms"),
+            });
+        }
+        self.snapshot.console.history.insert(
+            0,
+            gm_bridge::HistoryEntry { command: code.clone() },
+        );
+        if self.snapshot.console.history.len() > 24 {
+            self.snapshot.console.history.truncate(24);
+        }
+        self.snapshot.console.last_run_ms = format!("{elapsed:.0} ms");
+        self.snapshot.console.session.last_run = format!("{elapsed:.0} ms");
+        self.snapshot.console.last_run_points = format!("{} pts", self.snapshot.worksheet.rows.len());
+        if let Ok(result) = self.rpc("console.variables", json!({})) {
+            if let Some(vars) = result.get("variables").and_then(Value::as_array) {
+                self.snapshot.console.session.variables = vars
+                    .iter()
+                    .map(|v| gm_bridge::Variable {
+                        name: v.get("name").and_then(Value::as_str).unwrap_or("").to_string(),
+                        value_type: v.get("type").and_then(Value::as_str).unwrap_or("").to_string(),
+                    })
+                    .collect();
+            }
+        }
+        self.snapshot.console.input.clear();
+        self.update_console_suggestions();
+        self.status_message = Some(match error {
+            Some(err) => format!("Console error: {err}"),
+            None => format!("Console ran in {elapsed:.1} ms"),
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn stop_console(&mut self, cx: &mut Context<Self>) {
+        self.bridge_best_effort("console.interrupt", json!({}));
+        self.status_message = Some("Console interrupted".into());
+        cx.notify();
+    }
+
+    pub(crate) fn run_console_history(&mut self, index: usize, cx: &mut Context<Self>) {
+        if let Some(entry) = self.snapshot.console.history.get(index).cloned() {
+            self.snapshot.console.input = entry.command;
+            self.update_console_suggestions();
+            self.run_console(cx);
+        }
+    }
+
+    pub(crate) fn select_console_script(&mut self, index: usize, cx: &mut Context<Self>) {
+        if let Some(card) = self.snapshot.console.scripts.get(index).cloned() {
+            self.push_undo();
+            for (i, s) in self.snapshot.console.scripts.iter_mut().enumerate() {
+                s.active = i == index;
+            }
+            self.selected_script = Some(index);
+            self.bridge_best_effort(
+                "console.run_script",
+                json!({ "path": format!("{}/{}", self.snapshot.console.script_folder, card.name) }),
+            );
+            if card.kind == "macro" {
+                self.snapshot.console.transcript.push(gm_bridge::ConsoleBlock::Command {
+                    lines: vec![format!("# macro: {}", card.name)],
+                    cont: false,
+                });
+                self.snapshot.console.transcript.push(gm_bridge::ConsoleBlock::Success {
+                    text: format!("Macro “{}” executed", card.name),
+                });
+                self.status_message = Some(format!("Ran macro {}", card.name));
+            } else {
+                let code = format!(
+                    "exec(open('{}/{}').read())",
+                    self.snapshot.console.script_folder, card.name
+                );
+                self.snapshot.console.input = code;
+                self.run_console(cx);
+            }
+        }
+    }
+
+    pub(crate) fn open_save_macro_modal(&mut self) {
+        self.modal = Some(Modal::Form(ModalForm {
+            title: "Save macro".into(),
+            intro: "Name the recorded macro; it will be saved as a runnable script.".into(),
+            fields: vec![
+                FormField {
+                    label: "Macro name".into(),
+                    value: "macro".into(),
+                    mono: false,
+                },
+                FormField {
+                    label: "Script path".into(),
+                    value: "macro.py".into(),
+                    mono: true,
+                },
+            ],
+            active: 0,
+            action: FormAction::SaveMacro,
+            result: None,
+        }));
+    }
+
+    pub(crate) fn run_selected_macro(&mut self, cx: &mut Context<Self>) {
+        if let Some(idx) = self.selected_script {
+            self.select_console_script(idx, cx);
+        } else if let Some(first) = self
+            .snapshot
+            .console
+            .scripts
+            .iter()
+            .position(|s| s.playable || s.kind == "macro")
+        {
+            self.select_console_script(first, cx);
+        } else {
+            self.notify_error("No macro or script selected", cx);
+        }
+    }
+
+    pub(crate) fn toggle_macro_recording(&mut self, cx: &mut Context<Self>) {
+        let recording = self.snapshot.console.session.recorder_state.contains("REC");
+        if recording {
+            self.bridge_best_effort("macro.stop", json!({}));
+            self.snapshot.console.session.recorder_state = "IDLE".into();
+            self.status_message = Some("Macro recording stopped".into());
+        } else {
+            self.bridge_best_effort("macro.record", json!({}));
+            self.snapshot.console.session.recorder_state = "REC".into();
+            self.status_message = Some("Macro recording started".into());
+        }
+        cx.notify();
+    }
+
+    // ------------------------------------------------------------------
+    // Timeline
+    // ------------------------------------------------------------------
+    pub(crate) fn goto_timeline_step(&mut self, number: &str, cx: &mut Context<Self>) {
+        self.timeline_selected = number.to_string();
+        let _ = self.rpc("timeline.goto", json!({"step": number}));
+        let mut selected_step = None;
+        for step in self.snapshot.timeline.steps.iter_mut() {
+            if step.number == number {
+                step.state = "current".into();
+                step.tag = "CURRENT".into();
+                selected_step = Some(step.clone());
+            } else if step.state == "current" {
+                step.state = "past".into();
+                if step.tag == "CURRENT" {
+                    step.tag = String::new();
+                }
+            }
+        }
+        for step in self.snapshot.timeline.side_steps.iter_mut() {
+            if step.number == number {
+                step.state = "current".into();
+                step.tag = "CURRENT".into();
+                selected_step = Some(step.clone());
+            } else if step.state == "current" {
+                step.state = "side".into();
+                if step.tag == "CURRENT" {
+                    step.tag = "SIDE BRANCH".into();
+                }
+            }
+        }
+        if let Some(step) = selected_step {
+            let parsed_num = step
+                .number
+                .chars()
+                .filter(|c| c.is_ascii_digit())
+                .collect::<String>()
+                .parse::<u32>()
+                .unwrap_or(0);
+            let branch = self.snapshot.timeline.branch.clone();
+            let details = &mut self.snapshot.timeline.selected;
+            details.number = parsed_num;
+            details.title = step.title.clone();
+            details.time = format!("Current state · {}", step.time);
+            details.icon = step.icon.clone();
+            details.badges = vec!["CURRENT".into(), "UNDOABLE".into()];
+            details.rows = vec![
+                gm_bridge::PropertyRow {
+                    label: "Step".into(),
+                    value: step.number.clone(),
+                    mono: true,
+                },
+                gm_bridge::PropertyRow {
+                    label: "Command".into(),
+                    value: step.title.clone(),
+                    mono: false,
+                },
+                gm_bridge::PropertyRow {
+                    label: "Branch".into(),
+                    value: branch,
+                    mono: false,
+                },
+                gm_bridge::PropertyRow {
+                    label: "Time".into(),
+                    value: step.time.clone(),
+                    mono: true,
+                },
+            ];
+            details.affects = vec![gm_bridge::UsedBy {
+                title: step.title.clone(),
+                subtitle: step.subtitle.clone(),
+                icon: step.icon.clone(),
+                tone: "accent".into(),
+            }];
+            details.note = format!(
+                "Restoring rewinds the project to step {}; future steps remain on their branch.",
+                step.number
+            );
+            details.undo_snippet = format!(
+                "# undo step {}\napi.project.undo_to({})\n",
+                step.number, step.number
+            );
+            self.status_message = Some(format!("Jumped to step {}", step.number));
+        } else {
+            self.status_message = Some(format!("Step {number} selected"));
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn open_create_version_modal(&mut self) {
+        let name = format!("v1.{}", self.snapshot.timeline.versions.len() + 4);
+        self.modal = Some(Modal::Form(ModalForm {
+            title: "Create version".into(),
+            intro: "Name this checkpoint; it can be restored from the timeline.".into(),
+            fields: vec![FormField {
+                label: "Version name".into(),
+                value: name,
+                mono: false,
+            }],
+            active: 0,
+            action: FormAction::CreateVersion,
+            result: None,
+        }));
+    }
+
+    pub(crate) fn create_version(&mut self, name: &str, cx: &mut Context<Self>) {
+        let step = self
+            .timeline_selected
+            .parse::<u32>()
+            .unwrap_or(self.snapshot.timeline.selected.number);
+        let name = name.trim();
+        if name.is_empty() {
+            self.notify_error("Version name cannot be empty", cx);
+            return;
+        }
+        self.push_undo();
+        let _ = self.rpc("versions.create", json!({"name": name, "step": step}));
+        for v in self.snapshot.timeline.versions.iter_mut() {
+            v.current = false;
+        }
+        self.snapshot.timeline.versions.insert(
+            0,
+            gm_bridge::Version {
+                name: name.to_string(),
+                when: format!("Just now · step {step}"),
+                step,
+                current: true,
+            },
+        );
+        self.snapshot.timeline.versions_badge =
+            format!("{} named versions", self.snapshot.timeline.versions.len());
+        self.status_message = Some(format!("Version created · {name}"));
+        cx.notify();
+    }
+
+    pub(crate) fn restore_version(&mut self, name: &str, cx: &mut Context<Self>) {
+        let _ = self.rpc("versions.restore", json!({"name": name}));
+        for v in self.snapshot.timeline.versions.iter_mut() {
+            v.current = v.name == name;
+        }
+        self.status_message = Some(format!("Restored version {name}"));
+        cx.notify();
+    }
+
+    pub(crate) fn restore_timeline_selected(&mut self, cx: &mut Context<Self>) {
+        let step = self.snapshot.timeline.selected.number.to_string();
+        self.goto_timeline_step(&step, cx);
+        self.status_message = Some(format!("Restored to step {step}"));
+        cx.notify();
+    }
+
+    pub(crate) fn copy_timeline_snippet(&mut self, cx: &mut Context<Self>) {
+        let snippet = if self.snapshot.timeline.selected.undo_snippet.is_empty() {
+            format!(
+                "# undo step {}\napi.project.undo_to({})\n",
+                self.snapshot.timeline.selected.number, self.snapshot.timeline.selected.number
+            )
+        } else {
+            self.snapshot.timeline.selected.undo_snippet.clone()
+        };
+        self.clipboard = snippet;
+        self.status_message = Some("Undo snippet copied".into());
+        cx.notify();
+    }
+
+    pub(crate) fn show_timeline_compare(&mut self) {
+        let tl = &self.snapshot.timeline;
+        let mut lines = vec![
+            format!(
+                "Branch {} vs {} ({})",
+                tl.branch, tl.side_label, tl.side_detail
+            ),
+            String::new(),
+        ];
+        lines.push("MAIN BRANCH".into());
+        for step in tl.steps.iter().rev().take(5) {
+            lines.push(format!("  {} · {} · {}", step.number, step.title, step.time));
+        }
+        lines.push(String::new());
+        lines.push(tl.side_label.clone());
+        for step in &tl.side_steps {
+            lines.push(format!("  {} · {} · {}", step.number, step.title, step.time));
+        }
+        lines.push(String::new());
+        lines.push(format!("Current selection: step {}", tl.selected.number));
+        self.modal = Some(Modal::Info(InfoModal {
+            title: "Compare branches".into(),
+            lines,
+        }));
+    }
+
+    pub(crate) fn switch_timeline_branch(&mut self, cx: &mut Context<Self>) {
+        let options = vec![
+            self.snapshot.timeline.branch.clone(),
+            self.snapshot.timeline.side_label.clone(),
+        ];
+        self.modal = Some(Modal::Picker(PickerModal {
+            title: "Branch".into(),
+            options,
+            current: 0,
+            action: PickerAction::Branch,
+        }));
+        cx.notify();
+    }
+
+    // ------------------------------------------------------------------
+    // Modal + inline key handling
+    // ------------------------------------------------------------------
+    pub(crate) fn filtered_palette_items(&self, query: &str) -> Vec<crate::actions::PaletteItem> {
+        let q = query.trim().to_lowercase();
+        palette_items()
+            .into_iter()
+            .filter(|item| q.is_empty() || item.label.to_lowercase().contains(&q))
+            .collect()
+    }
+
+    pub(crate) fn dispatch_modal_click(&mut self, id: &str, cx: &mut Context<Self>) {
+        if let Some(rest) = id.strip_prefix("palette.item:") {
+            if let Ok(idx) = rest.parse::<usize>() {
+                let query = match &self.modal {
+                    Some(Modal::Palette(p)) => p.query.clone(),
+                    _ => return,
+                };
+                let items = self.filtered_palette_items(&query);
+                if let Some(item) = items.get(idx) {
+                    let act = item.act;
+                    self.modal = None;
+                    self.apply_act(act, cx);
+                }
+            }
+            return;
+        }
+        if let Some(rest) = id.strip_prefix("picker.item:") {
+            if let Ok(idx) = rest.parse::<usize>() {
+                let Some(Modal::Picker(p)) = self.modal.clone() else {
+                    return;
+                };
+                if let Some(choice) = p.options.get(idx).cloned() {
+                    self.handle_picker_choice(p.action, choice, idx, cx);
+                }
+            }
+            return;
+        }
+        if let Some(rest) = id.strip_prefix("form.field:") {
+            if let Ok(idx) = rest.parse::<usize>() {
+                if let Some(Modal::Form(f)) = self.modal.as_mut() {
+                    f.active = idx.min(f.fields.len().saturating_sub(1));
+                } else if let Some(Modal::Preferences(p)) = self.modal.as_mut() {
+                    p.active_field = idx.min(p.fields.len().saturating_sub(1));
+                    p.active_toggle = None;
+                }
+            }
+            return;
+        }
+        if let Some(rest) = id.strip_prefix("prefs.toggle:") {
+            if let Ok(idx) = rest.parse::<usize>() {
+                self.toggle_pref(idx);
+            }
+            return;
+        }
+        if let Some(rest) = id.strip_prefix("prefs.field:") {
+            if let Ok(idx) = rest.parse::<usize>() {
+                if let Some(Modal::Preferences(p)) = self.modal.as_mut() {
+                    p.active_field = idx;
+                    p.active_toggle = None;
+                }
+            }
+            return;
+        }
+        if let Some(rest) = id.strip_prefix("prefs.cycle:") {
+            if let Ok(idx) = rest.parse::<usize>() {
+                if let Some(Modal::Preferences(p)) = self.modal.as_mut() {
+                    if let Some(field) = p.fields.get_mut(idx) {
+                        let options = ["classic-dark", "classic-light", "dark", "light"];
+                        let cur = options.iter().position(|o| *o == field.value).unwrap_or(0);
+                        field.value = options[(cur + 1) % options.len()].to_string();
+                    }
+                }
+            }
+            return;
+        }
+        match id {
+            "modal.cancel" => self.modal = None,
+            "modal.submit" => self.submit_current_modal(cx),
+            "modal.confirm" => {
+                if let Some(Modal::Confirm(c)) = self.modal.clone() {
+                    self.confirm_action(c.action, cx);
+                }
+            }
+            "export.choose" => {
+                self.export_open = false;
+                self.modal = Some(Modal::Form(ModalForm {
+                    title: "Export destination".into(),
+                    intro: "Enter the file path for the exported figure.".into(),
+                    fields: vec![FormField {
+                        label: "Path".into(),
+                        value: self.snapshot.export.save_to.clone(),
+                        mono: true,
+                    }],
+                    active: 0,
+                    action: FormAction::ExportDestination,
+                    result: None,
+                }));
+            }
+            _ => {}
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn submit_current_modal(&mut self, cx: &mut Context<Self>) {
+        let Some(modal) = self.modal.clone() else {
+            return;
+        };
+        match modal {
+            Modal::Preferences(_) => self.save_preferences(cx),
+            Modal::Palette(p) => {
+                let items = self.filtered_palette_items(&p.query);
+                if let Some(item) = items.get(p.selected.min(items.len().saturating_sub(1))) {
+                    let act = item.act;
+                    self.modal = None;
+                    self.apply_act(act, cx);
+                }
+            }
+            Modal::Picker(p) => {
+                let idx = p.current.min(p.options.len().saturating_sub(1));
+                if let Some(choice) = p.options.get(idx).cloned() {
+                    self.handle_picker_choice(p.action, choice, idx, cx);
+                }
+            }
+            Modal::Confirm(c) => self.confirm_action(c.action, cx),
+            Modal::Info(_) => self.modal = None,
+            Modal::Form(form) => {
+                let values: Vec<String> = form.fields.iter().map(|f| f.value.clone()).collect();
+                match form.action {
+                    FormAction::OpenProject => {
+                        self.modal = None;
+                        self.open_project_path(values.first().map(String::as_str).unwrap_or(""), cx);
+                    }
+                    FormAction::SaveAs => {
+                        self.modal = None;
+                        self.save_project_to(values.first().map(String::as_str), cx);
+                    }
+                    FormAction::ImportData => {
+                        self.modal = None;
+                        self.run_import(values.first().map(String::as_str).unwrap_or(""), cx);
+                    }
+                    FormAction::ExportTable => {
+                        let path = values.first().cloned().unwrap_or_default();
+                        self.modal = None;
+                        self.write_analysis_table(&path, cx);
+                    }
+                    FormAction::ExportWorksheetCsv => {
+                        let path = values.first().cloned().unwrap_or_default();
+                        self.modal = None;
+                        self.write_worksheet_csv(&path, cx);
+                    }
+                    FormAction::ExportDestination => {
+                        let path = values
+                            .first()
+                            .cloned()
+                            .unwrap_or_else(|| self.snapshot.export.save_to.clone());
+                        self.snapshot.export.save_to = path;
+                        self.export_open = true;
+                        self.modal = None;
+                    }
+                    FormAction::ExportAll => {
+                        self.modal = None;
+                        self.export_all_graphs(cx);
+                    }
+                    FormAction::SaveMacro => {
+                        let name = values.first().cloned().unwrap_or_else(|| "macro".into());
+                        let path = values.get(1).cloned().unwrap_or_else(|| "macro.py".into());
+                        let _ = self.rpc(
+                            "macro.save",
+                            json!({"name": name, "path": path, "commands": []}),
+                        );
+                        self.snapshot.console.scripts.push(gm_bridge::ScriptCard {
+                            name: name.clone(),
+                            meta: "macro · saved".into(),
+                            kind: "macro".into(),
+                            active: false,
+                            playable: true,
+                        });
+                        self.modal = None;
+                        self.status_message = Some(format!("Saved macro {name} → {path}"));
+                    }
+                    FormAction::TemplateSave => {
+                        let name = values.first().cloned().unwrap_or_default();
+                        let path = values.get(1).cloned().unwrap_or_else(|| "style.gmtemplate".into());
+                        match self.rpc("template.save", json!({"name": name, "path": path})) {
+                            Ok(_) => self.status_message = Some(format!("Saved style template → {path}")),
+                            Err(_) => {
+                                let content = format!(
+                                    "# GraphMatrix style template\nname: {name}\ngraph_type: {}\njournal: {}\nx_label: {}\ny_label: {}\n",
+                                    self.active_figure().graph_type,
+                                    self.active_figure().journal,
+                                    self.active_figure().x_label,
+                                    self.active_figure().y_label
+                                );
+                                match std::fs::write(&path, content) {
+                                    Ok(()) => self.status_message = Some(format!("Saved style template → {path}")),
+                                    Err(err) => self.notify_error(format!("Template save failed: {err}"), cx),
+                                }
+                            }
+                        }
+                        self.modal = None;
+                    }
+                    FormAction::TemplateApply => {
+                        let path = values.first().cloned().unwrap_or_default();
+                        match self.rpc("template.apply", json!({"path": path})) {
+                            Ok(_) => self.status_message = Some(format!("Applied style template {path}")),
+                            Err(err) => self.notify_error(format!("Apply template failed: {err}"), cx),
+                        }
+                        self.modal = None;
+                    }
+                    FormAction::Digitize => {
+                        let path = values.first().cloned().unwrap_or_default();
+                        let outcome = self.rpc("digitize.run", json!({"path": path}));
+                        let message = match outcome {
+                            Ok(result) => {
+                                let points = result
+                                    .get("points")
+                                    .and_then(Value::as_array)
+                                    .cloned()
+                                    .unwrap_or_default();
+                                let pts: Vec<[f64; 2]> = points
+                                    .iter()
+                                    .filter_map(|p| {
+                                        let arr = p.as_array()?;
+                                        Some([arr.first()?.as_f64()?, arr.get(1)?.as_f64()?])
+                                    })
+                                    .collect();
+                                if pts.len() >= 2 {
+                                    self.push_undo();
+                                    let fig = self.active_figure_mut();
+                                    fig.plots.push(Plot {
+                                        name: "Digitized".into(),
+                                        style: format!("Line + symbols · {} pts", pts.len()),
+                                        style_kind: "line+symbol".into(),
+                                        legend: "Digitized".into(),
+                                        color: "6B5BE0".into(),
+                                        symbol: "circle".into(),
+                                        points: pts.clone(),
+                                        hidden: false,
+                                    });
+                                    fig.legend.push(gm_bridge::LegendEntry {
+                                        name: "Digitized".into(),
+                                        color: "6B5BE0".into(),
+                                        symbol: true,
+                                    });
+                                    self.mark_dirty();
+                                }
+                                format!("Digitized {} points from {}", pts.len(), path)
+                            }
+                            Err(err) => format!("Digitize failed: {err}"),
+                        };
+                        if let Some(Modal::Form(f)) = self.modal.as_mut() {
+                            f.result = Some(message.clone());
+                        }
+                        self.status_message = Some(message);
+                    }
+                    FormAction::LiveStart => {
+                        let source = values.first().cloned().unwrap_or_default();
+                        let target = values.get(1).cloned().unwrap_or_default();
+                        let hz = values
+                            .get(2)
+                            .and_then(|v| v.parse::<f64>().ok())
+                            .unwrap_or(2.0);
+                        let rows = values
+                            .get(3)
+                            .and_then(|v| v.parse::<u32>().ok())
+                            .unwrap_or(100);
+                        let result = self.rpc(
+                            "live.start",
+                            json!({"source": source, "target": target, "hz": hz, "rows": rows}),
+                        );
+                        let live = &mut self.snapshot.project.live;
+                        live.source = source.clone();
+                        live.target = format!("{} · {hz} Hz · {rows} rows", target);
+                        live.live = true;
+                        live.detail = "live feed".into();
+                        self.modal = None;
+                        self.status_message = Some(match result {
+                            Ok(_) => format!("Live feed started · {source}"),
+                            Err(err) => format!("Live feed started locally · {err}"),
+                        });
+                    }
+                    FormAction::BatchImport => {
+                        let files: Vec<String> = values
+                            .first()
+                            .cloned()
+                            .unwrap_or_default()
+                            .split([',', '\n'])
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string)
+                            .collect();
+                        let outcome = self.rpc("batch.import", json!({"files": files}));
+                        let message = match outcome {
+                            Ok(result) => format!(
+                                "Batch import · {} of {} files imported",
+                                result.get("imported").and_then(Value::as_u64).unwrap_or(0),
+                                files.len()
+                            ),
+                            Err(err) => format!("Batch import failed: {err}"),
+                        };
+                        if let Some(Modal::Form(f)) = self.modal.as_mut() {
+                            f.result = Some(message.clone());
+                        }
+                        self.status_message = Some(message);
+                    }
+                    FormAction::BatchAnalysis => {
+                        let sheets: Vec<String> = values
+                            .first()
+                            .cloned()
+                            .unwrap_or_default()
+                            .split(',')
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string)
+                            .collect();
+                        let tool = values.get(1).cloned().unwrap_or_else(|| "peaks".into());
+                        let outcome = self
+                            .rpc("batch.analysis", json!({"sheets": sheets, "tool": tool}));
+                        let message = match outcome {
+                            Ok(result) => {
+                                let count = result
+                                    .get("results")
+                                    .and_then(Value::as_array)
+                                    .map(|a| a.len())
+                                    .unwrap_or(0);
+                                format!("Batch analysis · {count} sheet(s) processed with {tool}")
+                            }
+                            Err(err) => format!("Batch analysis failed: {err}"),
+                        };
+                        if let Some(Modal::Form(f)) = self.modal.as_mut() {
+                            f.result = Some(message.clone());
+                        }
+                        self.status_message = Some(message);
+                    }
+                    FormAction::CreateVersion => {
+                        let name = values.first().cloned().unwrap_or_default();
+                        self.modal = None;
+                        self.create_version(&name, cx);
+                    }
+                    FormAction::RenameObject => {
+                        let name = values.first().cloned().unwrap_or_default();
+                        self.modal = None;
+                        self.rename_selected(&name, cx);
+                    }
+                    FormAction::AddPlot => {
+                        self.modal = None;
+                        self.add_plot_from_form(&values, cx);
+                    }
+                    FormAction::NewProjectName => {
+                        self.modal = None;
+                        self.new_project(cx);
+                    }
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn handle_modal_key(
+        &mut self,
+        key: &str,
+        mods: gpui::Modifiers,
+        ch: Option<&str>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(modal) = self.modal.clone() else {
+            return false;
+        };
+        match modal {
+            Modal::Palette(mut p) => {
+                let items = self.filtered_palette_items(&p.query);
+                match key {
+                    "escape" => {
+                        self.modal = None;
+                        return true;
+                    }
+                    "enter" => {
+                        if let Some(item) = items.get(p.selected.min(items.len().saturating_sub(1))) {
+                            let act = item.act;
+                            self.modal = None;
+                            self.apply_act(act, cx);
+                        }
+                        return true;
+                    }
+                    "up" => {
+                        if !items.is_empty() {
+                            p.selected = if p.selected == 0 {
+                                items.len() - 1
+                            } else {
+                                p.selected - 1
+                            };
+                        }
+                    }
+                    "down" => {
+                        if !items.is_empty() {
+                            p.selected = (p.selected + 1) % items.len();
+                        }
+                    }
+                    "backspace" => {
+                        p.query.pop();
+                        p.selected = 0;
+                    }
+                    "space" => {
+                        p.query.push(' ');
+                        p.selected = 0;
+                    }
+                    _ => {
+                        if !mods.control && !mods.alt {
+                            let text = ch.map(str::to_string).or_else(|| {
+                                if key.chars().count() == 1 {
+                                    Some(key.to_string())
+                                } else {
+                                    None
+                                }
+                            });
+                            if let Some(text) = text {
+                                p.query.push_str(&text);
+                                p.selected = 0;
+                            }
+                        }
+                    }
+                }
+                if let Some(Modal::Palette(slot)) = self.modal.as_mut() {
+                    *slot = p;
+                }
+                cx.notify();
+                true
+            }
+            Modal::Picker(mut p) => {
+                match key {
+                    "escape" => {
+                        self.modal = None;
+                        return true;
+                    }
+                    "enter" => {
+                        let idx = p.current.min(p.options.len().saturating_sub(1));
+                        if let Some(choice) = p.options.get(idx).cloned() {
+                            self.handle_picker_choice(p.action, choice, idx, cx);
+                        }
+                        return true;
+                    }
+                    "up" | "left" => {
+                        if !p.options.is_empty() {
+                            p.current = if p.current == 0 {
+                                p.options.len() - 1
+                            } else {
+                                p.current - 1
+                            };
+                        }
+                    }
+                    "down" | "right" => {
+                        if !p.options.is_empty() {
+                            p.current = (p.current + 1) % p.options.len();
+                        }
+                    }
+                    _ => {}
+                }
+                if let Some(Modal::Picker(slot)) = self.modal.as_mut() {
+                    *slot = p;
+                }
+                cx.notify();
+                true
+            }
+            Modal::Confirm(_) => {
+                match key {
+                    "escape" => self.modal = None,
+                    "enter" => self.submit_current_modal(cx),
+                    _ => {}
+                }
+                cx.notify();
+                true
+            }
+            Modal::Info(_) => {
+                if matches!(key, "escape" | "enter" | "space") {
+                    self.modal = None;
+                    cx.notify();
+                }
+                true
+            }
+            Modal::Form(mut form) => {
+                match key {
+                    "escape" => self.modal = None,
+                    "enter" => self.submit_current_modal(cx),
+                    "tab" => {
+                        if !form.fields.is_empty() {
+                            form.active = if mods.shift {
+                                if form.active == 0 {
+                                    form.fields.len() - 1
+                                } else {
+                                    form.active - 1
+                                }
+                            } else {
+                                (form.active + 1) % form.fields.len()
+                            };
+                        }
+                    }
+                    "up" => {
+                        if !form.fields.is_empty() {
+                            form.active = if form.active == 0 {
+                                form.fields.len() - 1
+                            } else {
+                                form.active - 1
+                            };
+                        }
+                    }
+                    "down" => {
+                        if !form.fields.is_empty() {
+                            form.active = (form.active + 1) % form.fields.len();
+                        }
+                    }
+                    "backspace" => {
+                        if let Some(field) = form.fields.get_mut(form.active) {
+                            field.value.pop();
+                        }
+                    }
+                    "space" => {
+                        if let Some(field) = form.fields.get_mut(form.active) {
+                            field.value.push(' ');
+                        }
+                    }
+                    _ => {
+                        if !mods.control && !mods.alt {
+                            let text = ch.map(str::to_string).or_else(|| {
+                                if key.chars().count() == 1 {
+                                    Some(key.to_string())
+                                } else {
+                                    None
+                                }
+                            });
+                            if let Some(text) = text {
+                                if let Some(field) = form.fields.get_mut(form.active) {
+                                    field.value.push_str(&text);
+                                }
+                            }
+                        }
+                    }
+                }
+                if !matches!(key, "enter" | "escape") {
+                    if let Some(Modal::Form(slot)) = self.modal.as_mut() {
+                        *slot = form;
+                    }
+                }
+                cx.notify();
+                true
+            }
+            Modal::Preferences(mut p) => {
+                match key {
+                    "escape" => self.modal = None,
+                    "enter" => self.save_preferences(cx),
+                    "tab" => {
+                        if let Some(idx) = p.active_toggle {
+                            if idx + 1 < p.toggles.len() {
+                                p.active_toggle = Some(idx + 1);
+                            } else {
+                                p.active_toggle = None;
+                                p.active_field = 0;
+                            }
+                        } else if p.active_field + 1 < p.fields.len() {
+                            p.active_field += 1;
+                        } else {
+                            p.active_field = 0;
+                            p.active_toggle = Some(0);
+                        }
+                    }
+                    "space" => {
+                        if let Some(idx) = p.active_toggle {
+                            self.toggle_pref(idx);
+                            if let Some((_, value)) = p.toggles.get_mut(idx) {
+                                *value = match idx {
+                                    0 => self.light,
+                                    1 => self.prefs.wheel_zoom,
+                                    2 => self.prefs.autosave,
+                                    3 => self.prefs.discard_warnings,
+                                    _ => *value,
+                                };
+                            }
+                        } else if let Some(field) = p.fields.get_mut(p.active_field) {
+                            field.value.push(' ');
+                        }
+                    }
+                    "backspace" => {
+                        if p.active_toggle.is_none() {
+                            if let Some(field) = p.fields.get_mut(p.active_field) {
+                                field.value.pop();
+                            }
+                        }
+                    }
+                    _ => {
+                        if p.active_toggle.is_none() && !mods.control && !mods.alt {
+                            let text = ch.map(str::to_string).or_else(|| {
+                                if key.chars().count() == 1 {
+                                    Some(key.to_string())
+                                } else {
+                                    None
+                                }
+                            });
+                            if let Some(text) = text {
+                                if let Some(field) = p.fields.get_mut(p.active_field) {
+                                    field.value.push_str(&text);
+                                }
+                            }
+                        }
+                    }
+                }
+                if !matches!(key, "enter" | "escape") {
+                    if let Some(Modal::Preferences(slot)) = self.modal.as_mut() {
+                        *slot = p;
+                    }
+                }
+                cx.notify();
+                true
+            }
+        }
+    }
+
+    pub(crate) fn handle_inline_key(
+        &mut self,
+        key: &str,
+        mods: gpui::Modifiers,
+        ch: Option<&str>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(edit) = self.editing.clone() else {
+            return false;
+        };
+        if mods.control || mods.platform {
+            match key {
+                "c" => {
+                    self.clipboard = edit.text.clone();
+                    self.status_message = Some("Copied".into());
+                    cx.notify();
+                    return true;
+                }
+                "x" => {
+                    self.clipboard = edit.text.clone();
+                    self.set_edit_text(String::new());
+                    self.status_message = Some("Cut".into());
+                    cx.notify();
+                    return true;
+                }
+                "v" => {
+                    let mut text = edit.text.clone();
+                    text.push_str(&self.clipboard);
+                    self.set_edit_text(text);
+                    cx.notify();
+                    return true;
+                }
+                _ => {}
+            }
+        }
+        let mut text = edit.text.clone();
+        match key {
+            "escape" => {
+                self.cancel_edit();
+                self.status_message = Some("Edit cancelled".into());
+                cx.notify();
+                return true;
+            }
+            "enter" | "tab" => {
+                self.editing = Some(edit.clone());
+                match &edit.target {
+                    EditTarget::WorksheetFormula => {
+                        self.editing = None;
+                        self.worksheet_apply_formula(&text, cx);
+                    }
+                    EditTarget::WorksheetCell(row, col) => {
+                        self.editing = None;
+                        let cell = format!(
+                            "{}{}",
+                            crate::actions::column_letter_pub(*col as usize),
+                            row
+                        );
+                        let _ = self.rpc(
+                            "worksheet.set_cells",
+                            json!({
+                                "a1": cell,
+                                "values": [[text.clone()]],
+                                "sheet": format!("{}/{}", self.snapshot.worksheet.book, self.snapshot.worksheet.sheet)
+                            }),
+                        );
+                        self.snapshot.worksheet.formula_value = text.clone();
+                        self.snapshot.worksheet.formula_text = text.clone();
+                        self.refresh_sheet_cache();
+                        self.mark_dirty();
+                        self.status_message = Some(format!("Updated {cell}"));
+                    }
+                    EditTarget::ColumnName
+                    | EditTarget::ColumnUnits
+                    | EditTarget::ColumnDecimals
+                    | EditTarget::ColumnComment => {
+                        self.editing = None;
+                        let field = match edit.target {
+                            EditTarget::ColumnName => "name",
+                            EditTarget::ColumnUnits => "units",
+                            EditTarget::ColumnDecimals => "decimals",
+                            _ => "comment",
+                        };
+                        self.worksheet_apply_column_field(field, &text, cx);
+                    }
+                    EditTarget::ConsoleInput => {
+                        self.editing = None;
+                        self.snapshot.console.input = text.clone();
+                        self.run_console(cx);
+                    }
+                    EditTarget::AnalysisParam(i) => {
+                        self.editing = None;
+                        if edit.numeric && text.trim().parse::<f64>().is_err() {
+                            if let Some(field) = self.snapshot.analysis.form.get_mut(*i) {
+                                field.value = edit.original.clone();
+                            }
+                            self.notify_error("Enter a valid number", cx);
+                        } else if let Some(field) = self.snapshot.analysis.form.get_mut(*i) {
+                            field.value = text.clone();
+                        }
+                    }
+                    _ => {
+                        self.editing = None;
+                        self.commit_edit(edit.clone(), cx);
+                    }
+                }
+                cx.notify();
+                return true;
+            }
+            "backspace" => {
+                text.pop();
+                self.set_edit_text(text);
+                cx.notify();
+                return true;
+            }
+            "space" => {
+                text.push(' ');
+                self.set_edit_text(text);
+                cx.notify();
+                return true;
+            }
+            _ => {}
+        }
+        if !mods.control && !mods.alt {
+            let addition = ch.map(str::to_string).or_else(|| {
+                if key.chars().count() == 1 {
+                    Some(key.to_string())
+                } else {
+                    None
+                }
+            });
+            if let Some(add) = addition {
+                if edit.numeric && !add.chars().all(|c| c.is_ascii_digit() || ".+-eE".contains(c)) {
+                    return true;
+                }
+                if !edit.numeric && add.chars().next().map(|c| c.is_control()).unwrap_or(false) {
+                    return true;
+                }
+                text.push_str(&add);
+                self.set_edit_text(text);
+                cx.notify();
+                return true;
+            }
+        }
+        false
+    }
+
+    pub(crate) fn handle_ui_action(
+        &mut self,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        window.focus(&self.focus_handle);
+        if let Some(edit) = self.editing.take() {
+            self.commit_edit(edit, cx);
+        }
+        if id.starts_with("palette.")
+            || id.starts_with("picker.")
+            || id.starts_with("form.")
+            || id.starts_with("prefs.")
+            || id.starts_with("modal.")
+            || id.starts_with("export.choose")
+        {
+            self.dispatch_modal_click(id, cx);
+            return;
+        }
+        match id {
+            "ws.save" | "fig.save" | "exp.save" | "ana.save" | "con.save" | "tl.save" => {
+                self.save_project_to(None, cx);
+                return;
+            }
+            "ws.undo" | "fig.undo" | "exp.undo" | "ana.undo" | "con.undo" | "tl.undo" => {
+                self.do_undo(cx);
+                return;
+            }
+            "ws.redo" | "fig.redo" | "exp.redo" | "ana.redo" | "con.redo" | "tl.redo" => {
+                self.do_redo(cx);
+                return;
+            }
+            _ => {}
+        }
+        if let Some(rest) = id.strip_prefix("ws.cell:") {
+            let mut parts = rest.split(':');
+            if let (Some(r), Some(c)) = (parts.next(), parts.next()) {
+                if let (Ok(r), Ok(c)) = (r.parse::<u32>(), c.parse::<u32>()) {
+                    self.select_cell(r, c, cx);
+                }
+            }
+            return;
+        }
+        if let Some(rest) = id.strip_prefix("ws.cell_edit:") {
+            let mut parts = rest.split(':');
+            if let (Some(r), Some(c)) = (parts.next(), parts.next()) {
+                if let (Ok(r), Ok(c)) = (r.parse::<u32>(), c.parse::<u32>()) {
+                    self.select_cell(r, c, cx);
+                    self.begin_edit_target(EditTarget::WorksheetCell(r, c));
+                }
+            }
+            cx.notify();
+            return;
+        }
+        if let Some(rest) = id.strip_prefix("ws.tab:") {
+            if let Ok(idx) = rest.parse::<usize>() {
+                self.switch_sheet(idx, cx);
+            }
+            return;
+        }
+        if let Some(rest) = id.strip_prefix("ws.col:") {
+            if let Ok(idx) = rest.parse::<u32>() {
+                let row = self.snapshot.worksheet.selection.active_row;
+                self.select_cell(row, idx, cx);
+            }
+            return;
+        }
+        if let Some(rest) = id.strip_prefix("ws.field:") {
+            match rest {
+                "formula" => self.begin_edit_target(EditTarget::WorksheetFormula),
+                "name" => self.begin_edit_target(EditTarget::ColumnName),
+                "units" => self.begin_edit_target(EditTarget::ColumnUnits),
+                "decimals" => self.begin_edit_target(EditTarget::ColumnDecimals),
+                "comment" => self.begin_edit_target(EditTarget::ColumnComment),
+                "fill_start" => self.begin_edit_target(EditTarget::FillStart),
+                "fill_stop" => self.begin_edit_target(EditTarget::FillStop),
+                "fill_step" => self.begin_edit_target(EditTarget::FillStep),
+                "cell" => {
+                    let row = self.snapshot.worksheet.selection.active_row;
+                    let col = self.snapshot.worksheet.selection.active_col;
+                    self.begin_edit_target(EditTarget::WorksheetCell(row, col));
+                }
+                _ => {}
+            }
+            cx.notify();
+            return;
+        }
+        if let Some(rest) = id.strip_prefix("export.field:") {
+            self.export_open = false;
+            let target = match rest {
+                "width" => EditTarget::ExportWidth,
+                "height" => EditTarget::ExportHeight,
+                "resolution" => EditTarget::ExportResolution,
+                "save_to" => EditTarget::ExportSaveTo,
+                _ => return,
+            };
+            self.begin_edit_target(target);
+            cx.notify();
+            return;
+        }
+        if let Some(rest) = id.strip_prefix("fig.field:") {
+            let target = match rest {
+                "title" => EditTarget::FigureTitle,
+                "x_label" => EditTarget::FigureXLabel,
+                "y_label" => EditTarget::FigureYLabel,
+                "x_min" => EditTarget::FigureXMin,
+                "x_max" => EditTarget::FigureXMax,
+                "y_min" => EditTarget::FigureYMin,
+                "y_max" => EditTarget::FigureYMax,
+                "ann_size" => EditTarget::AnnotationSize,
+                "ann_text" => {
+                    self.selected_annotation = true;
+                    self.selected_plot = None;
+                    self.annotation_editing = Some(self.active_figure().annotation.text.clone());
+                    self.editing = None;
+                    cx.notify();
+                    return;
+                }
+                "ann_color" => {
+                    let palette = ["18222F", "0C8C93", "D8524F", "6B5BE0", "B36B08"];
+                    let current = self.active_figure().annotation.color.to_uppercase();
+                    let idx = palette.iter().position(|c| *c == current).unwrap_or(0);
+                    self.active_figure_mut().annotation.color =
+                        palette[(idx + 1) % palette.len()].into();
+                    self.mark_dirty();
+                    cx.notify();
+                    return;
+                }
+                _ => return,
+            };
+            self.begin_edit_target(target);
+            cx.notify();
+            return;
+        }
+        if let Some(rest) = id.strip_prefix("fig.plot:") {
+            if let Ok(idx) = rest.parse::<usize>() {
+                self.selected_plot = Some(idx);
+                self.selected_annotation = false;
+                self.begin_edit_target(EditTarget::PlotLegend(idx));
+                self.status_message = Some(format!(
+                    "Editing plot {}",
+                    self.active_figure()
+                        .plots
+                        .get(idx)
+                        .map(|p| p.legend.clone())
+                        .unwrap_or_default()
+                ));
+            }
+            cx.notify();
+            return;
+        }
+        if let Some(rest) = id.strip_prefix("fig.plot_color:") {
+            if let Ok(idx) = rest.parse::<usize>() {
+                let palette = [
+                    "0C8C93", "D8524F", "6B5BE0", "F5B455", "4FA6D9", "C77DBA", "7AB87A",
+                    "8B95A7",
+                ];
+                let current = self
+                    .active_figure()
+                    .plots
+                    .get(idx)
+                    .map(|p| p.color.to_uppercase())
+                    .unwrap_or_default();
+                let cur = palette.iter().position(|c| *c == current).unwrap_or(0);
+                let next = palette[(cur + 1) % palette.len()].to_string();
+                if let Some(plot) = self.active_figure_mut().plots.get_mut(idx) {
+                    plot.color = next.clone();
+                }
+                if let Some(entry) = self.active_figure_mut().legend.get_mut(idx) {
+                    entry.color = next;
+                }
+                self.mark_dirty();
+            }
+            cx.notify();
+            return;
+        }
+        if let Some(rest) = id.strip_prefix("fig.plot_toggle:") {
+            if let Ok(idx) = rest.parse::<usize>() {
+                if let Some(plot) = self.active_figure_mut().plots.get_mut(idx) {
+                    plot.hidden = !plot.hidden;
+                }
+                self.mark_dirty();
+            }
+            cx.notify();
+            return;
+        }
+        if let Some(rest) = id.strip_prefix("fig.section:") {
+            if let Ok(idx) = rest.parse::<usize>() {
+                if idx < self.fig_sections.len() {
+                    self.fig_sections[idx] = !self.fig_sections[idx];
+                }
+                cx.notify();
+            }
+            return;
+        }
+        if id == "fig.layer_eye" {
+            let any_visible = self.active_figure().plots.iter().any(|p| !p.hidden);
+            for plot in self.active_figure_mut().plots.iter_mut() {
+                plot.hidden = any_visible;
+            }
+            self.mark_dirty();
+            self.status_message = Some(format!(
+                "Layer {} {}",
+                self.active_figure().layer_name,
+                if any_visible { "hidden" } else { "shown" }
+            ));
+            cx.notify();
+            return;
+        }
+        if id == "fig.add_plot" {
+            self.open_add_plot_modal();
+            cx.notify();
+            return;
+        }
+        if id == "fig.add_layer" {
+            self.add_layer(cx);
+            return;
+        }
+        if id == "fig.remove_layer" {
+            let name = self.active_figure().layer_name.clone();
+            let plots = self.active_figure().plots.len();
+            self.modal = Some(Modal::Info(InfoModal {
+                title: "Layer actions".into(),
+                lines: vec![
+                    format!("Active layer: {name}"),
+                    format!("{plots} plots on this layer"),
+                    "Use Add layer (toolbar or inspector +) to create another layer.".into(),
+                    "Use the eye icon to show or hide every plot on the layer.".into(),
+                ],
+            }));
+            cx.notify();
+            return;
+        }
+        if id == "fig.ann_copy" {
+            self.edit_copy(cx);
+            return;
+        }
+        if id == "fig.ann_delete" {
+            self.selected_annotation = true;
+            self.selected_plot = None;
+            self.delete_selection(cx);
+            return;
+        }
+        if let Some(rest) = id.strip_prefix("exp.tree:") {
+            let mut parts = rest.splitn(2, ':');
+            if let (Some(kind), Some(label)) = (parts.next(), parts.next()) {
+                self.select_explorer_object(kind, label, cx);
+            }
+            return;
+        }
+        if let Some(rest) = id.strip_prefix("exp.recent:") {
+            if let Ok(idx) = rest.parse::<usize>() {
+                self.apply_act(Act::OpenRecent(idx), cx);
+            }
+            return;
+        }
+        if let Some(rest) = id.strip_prefix("exp.field:") {
+            match rest {
+                "name" => self.open_rename_modal(),
+                "filter" => self.begin_edit_target(EditTarget::ExplorerFilter),
+                _ => {}
+            }
+            cx.notify();
+            return;
+        }
+        if let Some(rest) = id.strip_prefix("exp.sheet:") {
+            if let Ok(idx) = rest.parse::<usize>() {
+                self.switch_sheet(idx, cx);
+            }
+            return;
+        }
+        if let Some(rest) = id.strip_prefix("ana.tool:") {
+            self.select_analysis_tool(rest);
+            cx.notify();
+            return;
+        }
+        if let Some(rest) = id.strip_prefix("ana.toggle:") {
+            if let Ok(idx) = rest.parse::<usize>() {
+                if let Some(t) = self.snapshot.analysis.toggles.get_mut(idx) {
+                    t.on = !t.on;
+                    self.status_message = Some(format!(
+                        "{} {}",
+                        t.label,
+                        if t.on { "on" } else { "off" }
+                    ));
+                }
+            }
+            cx.notify();
+            return;
+        }
+        if let Some(rest) = id.strip_prefix("ana.form:") {
+            if let Ok(idx) = rest.parse::<usize>() {
+                let field = self.snapshot.analysis.form.get(idx).cloned();
+                if let Some(field) = field {
+                    if field.kind == "number" {
+                        self.begin_edit_target(EditTarget::AnalysisParam(idx));
+                    } else {
+                        if let Some(f) = self.snapshot.analysis.form.get(idx) {
+                            let field = f.clone();
+                            self.cycle_analysis_select_pub(idx, &field);
+                        }
+                    }
+                }
+            }
+            cx.notify();
+            return;
+        }
+        if let Some(rest) = id.strip_prefix("ana.row:") {
+            if let Ok(idx) = rest.parse::<usize>() {
+                self.snapshot.analysis.results.selected_row = idx;
+            }
+            cx.notify();
+            return;
+        }
+        if let Some(rest) = id.strip_prefix("ana.curve:") {
+            if let Ok(idx) = rest.parse::<usize>() {
+                let options = ["Signal", "Reference", "Fit", "Residuals"];
+                self.snapshot.analysis.results.curve_selector = options[idx % options.len()].into();
+            }
+            cx.notify();
+            return;
+        }
+        if let Some(rest) = id.strip_prefix("ana.sheet:") {
+            if let Ok(idx) = rest.parse::<usize>() {
+                let sheets: Vec<String> = self
+                    .snapshot
+                    .project
+                    .sheets
+                    .iter()
+                    .map(|s| format!("{} / {}", self.snapshot.worksheet.book, s.name))
+                    .collect();
+                if !sheets.is_empty() {
+                    self.snapshot.analysis.results.sheet_selector =
+                        sheets[idx % sheets.len()].clone();
+                }
+            }
+            cx.notify();
+            return;
+        }
+        match id {
+            "ws.formula.apply" | "ws.apply_formula" => {
+                let expr = self.snapshot.worksheet.formula_text.clone();
+                self.worksheet_apply_formula(&expr, cx);
+            }
+            "ws.formula.cancel" => {
+                let val = self.snapshot.worksheet.formula_value.clone();
+                self.snapshot.worksheet.formula_text = val;
+                cx.notify();
+            }
+            "ws.formula.preview" => {
+                let expr = self.snapshot.worksheet.formula_text.clone();
+                let values = self.eval_formula_local(&expr);
+                let preview = values
+                    .iter()
+                    .take(3)
+                    .map(|v| format!("{v:.4}"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                self.status_message = Some(format!(
+                    "Formula preview · {} values · first: {preview}",
+                    values.len()
+                ));
+                cx.notify();
+            }
+            "ws.fill" => self.worksheet_fill_column(cx),
+            "ws.insert_col" => self.worksheet_row_op("insert_col", Some(0), cx),
+            "ws.insert_col_right" => self.worksheet_row_op("insert_col", Some(1), cx),
+            "ws.delete_col" => self.worksheet_row_op("delete_col", None, cx),
+            "ws.move_col_left" => {
+                let idx = self.selected_column_index();
+                if idx > 0 {
+                    self.push_undo();
+                    self.snapshot.worksheet.columns.swap(idx, idx - 1);
+                    for row in self.snapshot.worksheet.rows.iter_mut() {
+                        if row.cells.len() > idx {
+                            row.cells.swap(idx, idx - 1);
+                        }
+                    }
+                    let new_idx = (idx - 1) as u32;
+                    self.snapshot.worksheet.selection.active_col = new_idx;
+                    self.snapshot.worksheet.selection.col_start = new_idx;
+                    self.snapshot.worksheet.selection.col_end = new_idx;
+                    self.worksheet_recompute_counts();
+                    self.mark_dirty();
+                    self.refresh_sheet_cache();
+                }
+                cx.notify();
+            }
+            "ws.move_col_right" => {
+                let idx = self.selected_column_index();
+                if idx + 1 < self.snapshot.worksheet.columns.len() {
+                    self.push_undo();
+                    self.snapshot.worksheet.columns.swap(idx, idx + 1);
+                    for row in self.snapshot.worksheet.rows.iter_mut() {
+                        if row.cells.len() > idx + 1 {
+                            row.cells.swap(idx, idx + 1);
+                        }
+                    }
+                    let new_idx = (idx + 1) as u32;
+                    self.snapshot.worksheet.selection.active_col = new_idx;
+                    self.snapshot.worksheet.selection.col_start = new_idx;
+                    self.snapshot.worksheet.selection.col_end = new_idx;
+                    self.worksheet_recompute_counts();
+                    self.mark_dirty();
+                    self.refresh_sheet_cache();
+                }
+                cx.notify();
+            }
+            "ws.col_type" => {
+                let idx = self.selected_column_index();
+                let next = self
+                    .snapshot
+                    .worksheet
+                    .columns
+                    .get(idx)
+                    .map(|c| if c.role == "X" { "y" } else { "x" })
+                    .unwrap_or("x");
+                self.worksheet_apply_column_field("col_type", next, cx);
+            }
+            "ws.inspector.close" => {
+                self.inspector_open = false;
+                cx.notify();
+            }
+            "ws.add_sheet" => self.add_sheet(cx),
+            "ws.linked" => {
+                self.snapshot.worksheet.linked = !self.snapshot.worksheet.linked;
+                self.status_message = Some(format!(
+                    "Linked brushing {}",
+                    if self.snapshot.worksheet.linked { "on" } else { "off" }
+                ));
+                cx.notify();
+            }
+            "ws.more" => {
+                self.modal = Some(Modal::Info(InfoModal {
+                    title: format!("Sheet · {}", self.snapshot.worksheet.sheet),
+                    lines: vec![
+                        format!(
+                            "{} rows × {} columns",
+                            self.snapshot.worksheet.total_rows,
+                            self.snapshot.worksheet.columns.len()
+                        ),
+                        format!("Book: {}", self.snapshot.worksheet.book),
+                        format!(
+                            "Linked brushing: {}",
+                            if self.snapshot.worksheet.linked { "on" } else { "off" }
+                        ),
+                        "Right-click or use the toolbar for row/column operations.".into(),
+                    ],
+                }));
+                cx.notify();
+            }
+            "ws.delete_sheet" => self.delete_active_sheet(cx),
+            "exp.next_sheet" => {
+                let len = self.snapshot.project.sheets.len();
+                if len > 0 {
+                    let next = (self.snapshot.project.active_sheet + 1) % len;
+                    self.switch_sheet(next, cx);
+                    self.workspace = Workspace::Explorer;
+                    self.refresh_explorer_object();
+                }
+            }
+            "ana.run" => self.run_analysis(cx),
+            "ana.reset" => self.reset_analysis_form(cx),
+            "ana.add_columns" => self.analysis_add_columns(cx),
+            "ana.plot" => self.analysis_plot_curve(cx),
+            "ana.annotate" => self.analysis_annotate(cx),
+            "ana.export_table" => self.open_export_table_modal(),
+            "ana.digitize" => self.apply_act(Act::ShowDigitize, cx),
+            "ana.more" => self.apply_act(Act::AnalysisMethods, cx),
+            "con.input" => self.begin_console_input(),
+            "con.folder" => self.apply_act(Act::ConsoleOpenFolder, cx),
+            "con.field:filter" => self.begin_edit_target(EditTarget::ConsoleFilter),
+            "con.run" => self.run_console(cx),
+            "con.copy" => self.copy_console_transcript(cx),
+            "con.trash" => self.clear_console(cx),
+            "con.record" => self.toggle_macro_recording(cx),
+            "con.run_script_dialog" => self.run_selected_macro(cx),
+            "con.script.add" => {
+                self.push_undo();
+                let name = format!("script_{}.py", self.snapshot.console.scripts.len() + 1);
+                self.snapshot.console.scripts.push(gm_bridge::ScriptCard {
+                    name: name.clone(),
+                    meta: "new script · empty".into(),
+                    kind: "script".into(),
+                    active: false,
+                    playable: false,
+                });
+                self.status_message = Some(format!("Created {name}"));
+                cx.notify();
+            }
+            "tl.create_version" => self.open_create_version_modal(),
+            "tl.copy_snippet" => self.copy_timeline_snippet(cx),
+            "tl.restore" => self.restore_timeline_selected(cx),
+            "tl.branch" => self.switch_timeline_branch(cx),
+            "tl.compare" => self.show_timeline_compare(),
+            "tl.field:filter" => self.begin_edit_target(EditTarget::TimelineFilter),
+            "export.all" => self.export_all_graphs(cx),
+            _ => {}
+        }
+        if let Some(rest) = id.strip_prefix("con.script:") {
+            if let Ok(idx) = rest.parse::<usize>() {
+                self.select_console_script(idx, cx);
+            }
+            return;
+        }
+        if let Some(rest) = id.strip_prefix("con.history:") {
+            if let Ok(idx) = rest.parse::<usize>() {
+                self.run_console_history(idx, cx);
+            }
+            return;
+        }
+        if let Some(rest) = id.strip_prefix("con.suggest:") {
+            if let Ok(idx) = rest.parse::<usize>() {
+                if let Some(s) = self.snapshot.console.suggestions.get(idx).cloned() {
+                    self.snapshot.console.input = s.name;
+                    self.update_console_suggestions();
+                }
+                self.begin_console_input();
+                cx.notify();
+            }
+            return;
+        }
+        if let Some(rest) = id.strip_prefix("con.api:") {
+            if let Ok(idx) = rest.parse::<usize>() {
+                if let Some(r) = self.snapshot.console.api_refs.get(idx).cloned() {
+                    self.snapshot.console.input = r.call;
+                    self.begin_console_input();
+                    cx.notify();
+                }
+            }
+            return;
+        }
+        if let Some(rest) = id.strip_prefix("tl.step:") {
+            self.goto_timeline_step(rest, cx);
+            return;
+        }
+        if let Some(rest) = id.strip_prefix("tl.version:") {
+            let name = rest.replace("%20", " ");
+            self.restore_version(&name, cx);
+            return;
+        }
+        if let Some(rest) = id.strip_prefix("tl.affect:") {
+            if let Ok(idx) = rest.parse::<usize>() {
+                if let Some(item) = self.snapshot.timeline.selected.affects.get(idx).cloned() {
+                    if item.tone == "amber" || item.icon == "chart-spline" {
+                        self.workspace = Workspace::Figure;
+                    } else {
+                        self.workspace = Workspace::Worksheet;
+                    }
+                    self.status_message = Some(format!("Opened {}", item.title));
+                    cx.notify();
+                }
+            }
+            return;
+        }
+        if let Some(rest) = id.strip_prefix("tl.branch_step:") {
+            self.goto_timeline_step(rest, cx);
+            return;
+        }
+        if let Some(rest) = id.strip_prefix("exp.used_by:") {
+            if let Ok(idx) = rest.parse::<usize>() {
+                if let Some(item) = self.snapshot.explorer.used_by.get(idx).cloned() {
+                    if item.tone == "violet" {
+                        self.workspace = Workspace::Analysis;
+                    } else {
+                        self.workspace = Workspace::Figure;
+                    }
+                    self.status_message = Some(format!("Opened {}", item.title));
+                    cx.notify();
+                }
+            }
+            return;
+        }
+        if let Some(rest) = id.strip_prefix("exp.action:") {
+            match rest {
+                "rename" => self.open_rename_modal(),
+                "duplicate" => self.duplicate_selected(cx),
+                "delete" => self.open_delete_confirm(),
+                "more" => self.open_object_actions(),
+                _ => {}
+            }
+            cx.notify();
+            return;
+        }
+        if let Some(rest) = id.strip_prefix("exp.plot_col:") {
+            let _ = rest;
+            self.worksheet_plot_selected(cx);
+            return;
+        }
+    }
+}

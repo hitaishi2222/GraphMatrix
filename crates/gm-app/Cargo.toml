@@ -7,6 +7,7 @@ license.workspace = true
 [dependencies]
 gpui.workspace = true
 gm-bridge = { path = "../gm-bridge" }
+serde_json.workspace = true
 gm-ui = { path = "../gm-ui" }
 gm-figure = { path = "../gm-figure" }
 gm-worksheet = { path = "../gm-worksheet" }

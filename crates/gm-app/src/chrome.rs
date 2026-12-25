@@ -19,10 +19,22 @@ pub(crate) fn on(
     act: Act,
 ) -> impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static {
     cx.listener(
-        move |this: &mut GraphMatrixApp, _: &ClickEvent, _window, cx| {
-            this.apply(act, cx);
+        move |this: &mut GraphMatrixApp, _: &ClickEvent, window, cx| {
+            this.apply_with_window(act, window, cx);
+            cx.stop_propagation();
         },
     )
+}
+
+pub(crate) fn on_ui(
+    cx: &mut gpui::Context<GraphMatrixApp>,
+    action: impl Into<String>,
+) -> impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static {
+    let action = action.into();
+    cx.listener(move |this: &mut GraphMatrixApp, _: &ClickEvent, window, cx| {
+        this.handle_ui_action(&action, window, cx);
+        cx.stop_propagation();
+    })
 }
 
 pub(crate) fn icon_btn(
@@ -160,7 +172,7 @@ impl GraphMatrixApp {
             .pl(px(8.0))
             .pr(px(4.0))
             .cursor_pointer()
-            .on_click(on(cx, Act::Status("Command palette — ⌘K")))
+            .on_click(on(cx, Act::ShowCommandPalette))
             .child(icon("search", 13.0, th.text_tertiary()))
             .child(
                 div()
@@ -199,22 +211,15 @@ impl GraphMatrixApp {
                 "help-window",
                 "circle-help",
                 th,
-                Act::Status("GraphMatrix help"),
+                Act::ToggleMenu(MenuId::Help),
                 true,
             ));
-        for (id, name) in [
-            ("win-min", "minus"),
-            ("win-max", "square"),
-            ("win-close", "x"),
+        for (id, name, act) in [
+            ("win-min", "minus", Act::MinimizeWindow),
+            ("win-max", "square", Act::MaximizeWindow),
+            ("win-close", "x", Act::CloseWindow),
         ] {
-            right = right.child(icon_btn(
-                cx,
-                id,
-                name,
-                th,
-                Act::Status("Window control"),
-                true,
-            ));
+            right = right.child(icon_btn(cx, id, name, th, act, true));
         }
 
         div()
@@ -241,16 +246,16 @@ impl GraphMatrixApp {
                 "fig-save",
                 "save",
                 th,
-                Act::Status("Project saved"),
+                Act::SaveProject,
                 true,
             )
             .into_any_element(),
         );
         items.push(
-            icon_btn(cx, "fig-undo", "undo-2", th, Act::Status("Undo"), true).into_any_element(),
+            icon_btn(cx, "fig-undo", "undo-2", th, Act::Undo, true).into_any_element(),
         );
         items.push(
-            icon_btn(cx, "fig-redo", "redo-2", th, Act::Status("Redo"), false).into_any_element(),
+            icon_btn(cx, "fig-redo", "redo-2", th, Act::Redo, true).into_any_element(),
         );
         items.push(vline(20.0, th.border_subtle()).into_any_element());
         for (tool, label, icon_name) in [
@@ -285,7 +290,7 @@ impl GraphMatrixApp {
                 Some("plus"),
                 ButtonKind::Filled,
                 th,
-                Act::Status("Add plot"),
+                Act::AddPlot,
             )
             .into_any_element(),
         );
@@ -297,7 +302,7 @@ impl GraphMatrixApp {
                 Some("layers"),
                 ButtonKind::Ghost,
                 th,
-                Act::Status("Add layer"),
+                Act::AddLayer,
             )
             .into_any_element(),
         );
@@ -309,7 +314,7 @@ impl GraphMatrixApp {
                 Some("pen-line"),
                 ButtonKind::Ghost,
                 th,
-                Act::Status("Annotate"),
+                Act::AddAnnotation,
             )
             .into_any_element(),
         );
@@ -321,7 +326,7 @@ impl GraphMatrixApp {
                 Some("minus"),
                 ButtonKind::Ghost,
                 th,
-                Act::Status("Add horizontal reference line"),
+                Act::AddHLine,
             )
             .into_any_element(),
         );
@@ -333,7 +338,7 @@ impl GraphMatrixApp {
                 Some("move-vertical"),
                 ButtonKind::Ghost,
                 th,
-                Act::Status("Add vertical reference line"),
+                Act::AddVLine,
             )
             .into_any_element(),
         );
@@ -409,7 +414,7 @@ impl GraphMatrixApp {
                 "Grid",
                 Some("grid-3x3"),
                 if self.show_grid {
-                    ButtonKind::Ghost
+                    ButtonKind::Active
                 } else {
                     ButtonKind::Ghost
                 },
@@ -451,25 +456,25 @@ impl GraphMatrixApp {
                         "ws-save",
                         "save",
                         th,
-                        Act::Status("Project saved"),
+                        Act::SaveProject,
                         true,
                     )
                     .into_any_element(),
                 );
                 items.push(
-                    icon_btn(cx, "ws-undo", "undo-2", th, Act::Status("Undo"), true)
+                    icon_btn(cx, "ws-undo", "undo-2", th, Act::Undo, true)
                         .into_any_element(),
                 );
                 items.push(
-                    icon_btn(cx, "ws-redo", "redo-2", th, Act::Status("Redo"), false)
+                    icon_btn(cx, "ws-redo", "redo-2", th, Act::Redo, true)
                         .into_any_element(),
                 );
                 items.push(vline(20.0, th.border_subtle()).into_any_element());
-                for (id, label, icon_name) in [
-                    ("ws-add-row", "Add row", "plus"),
-                    ("ws-add-col", "Add column", "columns-3"),
-                    ("ws-insert-row", "Insert row", "rows-3"),
-                    ("ws-delete", "Delete", "trash-2"),
+                for (id, label, icon_name, act) in [
+                    ("ws-add-row", "Add row", "plus", Act::WorksheetAddRow),
+                    ("ws-add-col", "Add column", "columns-3", Act::WorksheetAddColumn),
+                    ("ws-insert-row", "Insert row", "rows-3", Act::WorksheetInsertRow),
+                    ("ws-delete", "Delete", "trash-2", Act::WorksheetDeleteRow),
                 ] {
                     items.push(
                         tool_btn(
@@ -479,7 +484,7 @@ impl GraphMatrixApp {
                             Some(icon_name),
                             ButtonKind::Ghost,
                             th,
-                            Act::Status("Worksheet edit"),
+                            act,
                         )
                         .into_any_element(),
                     );
@@ -493,7 +498,7 @@ impl GraphMatrixApp {
                         Some("paint-bucket"),
                         ButtonKind::Ghost,
                         th,
-                        Act::Status("Fill column"),
+                        Act::WorksheetFillColumn,
                     )
                     .into_any_element(),
                 );
@@ -505,7 +510,7 @@ impl GraphMatrixApp {
                         Some("square-function"),
                         ButtonKind::Ghost,
                         th,
-                        Act::Status("Edit column formula"),
+                        Act::WorksheetFormulaFocus,
                     )
                     .into_any_element(),
                 );
@@ -518,7 +523,7 @@ impl GraphMatrixApp {
                         Some("chart-spline"),
                         ButtonKind::Filled,
                         th,
-                        Act::Workspace(Workspace::Figure),
+                        Act::WorksheetPlotSelected,
                     )
                     .into_any_element(),
                 );
@@ -530,7 +535,7 @@ impl GraphMatrixApp {
                         Some("download"),
                         ButtonKind::Ghost,
                         th,
-                        Act::Status("Export worksheet CSV"),
+                        Act::ExportCsv,
                     )
                     .into_any_element(),
                 );
@@ -542,17 +547,17 @@ impl GraphMatrixApp {
                         "exp-save",
                         "save",
                         th,
-                        Act::Status("Project saved"),
+                        Act::SaveProject,
                         true,
                     )
                     .into_any_element(),
                 );
                 items.push(
-                    icon_btn(cx, "exp-undo", "undo-2", th, Act::Status("Undo"), true)
+                    icon_btn(cx, "exp-undo", "undo-2", th, Act::Undo, true)
                         .into_any_element(),
                 );
                 items.push(
-                    icon_btn(cx, "exp-redo", "redo-2", th, Act::Status("Redo"), false)
+                    icon_btn(cx, "exp-redo", "redo-2", th, Act::Redo, true)
                         .into_any_element(),
                 );
                 items.push(vline(20.0, th.border_subtle()).into_any_element());
@@ -564,7 +569,7 @@ impl GraphMatrixApp {
                         Some("folder-plus"),
                         ButtonKind::Ghost,
                         th,
-                        Act::Status("New workbook"),
+                        Act::AddWorkbook,
                     )
                     .into_any_element(),
                 );
@@ -576,7 +581,7 @@ impl GraphMatrixApp {
                         Some("table-2"),
                         ButtonKind::Ghost,
                         th,
-                        Act::Status("New sheet"),
+                        Act::AddSheet,
                     )
                     .into_any_element(),
                 );
@@ -588,7 +593,7 @@ impl GraphMatrixApp {
                         Some("chart-spline"),
                         ButtonKind::Filled,
                         th,
-                        Act::Workspace(Workspace::Figure),
+                        Act::NewGraph,
                     )
                     .into_any_element(),
                 );
@@ -601,7 +606,7 @@ impl GraphMatrixApp {
                         Some("sparkles"),
                         ButtonKind::Ghost,
                         th,
-                        Act::Status("Sample data added"),
+                        Act::AddSampleData,
                     )
                     .into_any_element(),
                 );
@@ -613,7 +618,7 @@ impl GraphMatrixApp {
                         Some("upload"),
                         ButtonKind::Ghost,
                         th,
-                        Act::Status("Import data"),
+                        Act::ImportData,
                     )
                     .into_any_element(),
                 );
@@ -650,17 +655,17 @@ impl GraphMatrixApp {
                         "ana-save",
                         "save",
                         th,
-                        Act::Status("Project saved"),
+                        Act::SaveProject,
                         true,
                     )
                     .into_any_element(),
                 );
                 items.push(
-                    icon_btn(cx, "ana-undo", "undo-2", th, Act::Status("Undo"), true)
+                    icon_btn(cx, "ana-undo", "undo-2", th, Act::Undo, true)
                         .into_any_element(),
                 );
                 items.push(
-                    icon_btn(cx, "ana-redo", "redo-2", th, Act::Status("Redo"), false)
+                    icon_btn(cx, "ana-redo", "redo-2", th, Act::Redo, true)
                         .into_any_element(),
                 );
                 items.push(vline(20.0, th.border_subtle()).into_any_element());
@@ -672,7 +677,7 @@ impl GraphMatrixApp {
                         Some("book-open"),
                         ButtonKind::Ghost,
                         th,
-                        Act::Status("Analysis methods"),
+                        Act::AnalysisMethods,
                     )
                     .into_any_element(),
                 );
@@ -684,7 +689,7 @@ impl GraphMatrixApp {
                         Some("scan-line"),
                         ButtonKind::Ghost,
                         th,
-                        Act::Status("Digitize from image"),
+                        Act::AnalysisDigitize,
                     )
                     .into_any_element(),
                 );
@@ -697,7 +702,7 @@ impl GraphMatrixApp {
                         Some("list-restart"),
                         ButtonKind::Ghost,
                         th,
-                        Act::Status("Batch analysis"),
+                        Act::AnalysisBatch,
                     )
                     .into_any_element(),
                 );
@@ -709,7 +714,7 @@ impl GraphMatrixApp {
                         Some("history"),
                         ButtonKind::Ghost,
                         th,
-                        Act::Status("Results log"),
+                        Act::ShowResultsLog,
                     )
                     .into_any_element(),
                 );
@@ -722,7 +727,7 @@ impl GraphMatrixApp {
                         Some("download"),
                         ButtonKind::Ghost,
                         th,
-                        Act::Status("Export results table"),
+                        Act::AnalysisExportResults,
                     )
                     .into_any_element(),
                 );
@@ -734,7 +739,7 @@ impl GraphMatrixApp {
                         Some("type"),
                         ButtonKind::Ghost,
                         th,
-                        Act::Workspace(Workspace::Figure),
+                        Act::AnalysisAnnotate,
                     )
                     .into_any_element(),
                 );
@@ -746,7 +751,7 @@ impl GraphMatrixApp {
                         Some("chart-spline"),
                         ButtonKind::Filled,
                         th,
-                        Act::Workspace(Workspace::Figure),
+                        Act::AnalysisPlot,
                     )
                     .into_any_element(),
                 );
@@ -758,7 +763,7 @@ impl GraphMatrixApp {
                         "con-save",
                         "save",
                         th,
-                        Act::Status("Project saved"),
+                        Act::SaveProject,
                         true,
                     )
                     .into_any_element(),
@@ -769,7 +774,7 @@ impl GraphMatrixApp {
                         "con-folder",
                         "folder-open",
                         th,
-                        Act::Status("Open scripts folder"),
+                        Act::ConsoleOpenFolder,
                         true,
                     )
                     .into_any_element(),
@@ -783,7 +788,7 @@ impl GraphMatrixApp {
                         Some("play"),
                         ButtonKind::Filled,
                         th,
-                        Act::Status("Script started"),
+                        Act::ConsoleRun,
                     )
                     .into_any_element(),
                 );
@@ -795,7 +800,7 @@ impl GraphMatrixApp {
                         Some("square"),
                         ButtonKind::Ghost,
                         th,
-                        Act::Status("Console interrupted"),
+                        Act::ConsoleStop,
                     )
                     .into_any_element(),
                 );
@@ -827,7 +832,7 @@ impl GraphMatrixApp {
                         .gap(px(6.0))
                         .flex_none()
                         .cursor_pointer()
-                        .on_click(on(cx, Act::Status("Macro recording armed")))
+                        .on_click(on(cx, Act::RecordMacro))
                         .child(icon("circle-dot", 14.0, th.amber()))
                         .child(one_line("Record macro", 11.5, 500.0, th.text_secondary()))
                         .into_any_element(),
@@ -840,7 +845,7 @@ impl GraphMatrixApp {
                         Some("bookmark"),
                         ButtonKind::Ghost,
                         th,
-                        Act::Status("Macro saved"),
+                        Act::ConsoleSaveMacro,
                     )
                     .into_any_element(),
                 );
@@ -852,7 +857,7 @@ impl GraphMatrixApp {
                         Some("circle-play"),
                         ButtonKind::Ghost,
                         th,
-                        Act::Status("Macro running"),
+                        Act::ConsoleRunMacro,
                     )
                     .into_any_element(),
                 );
@@ -882,17 +887,17 @@ impl GraphMatrixApp {
                         "tl-save",
                         "save",
                         th,
-                        Act::Status("Project saved"),
+                        Act::SaveProject,
                         true,
                     )
                     .into_any_element(),
                 );
                 items.push(
-                    icon_btn(cx, "tl-undo", "undo-2", th, Act::Status("Undo"), true)
+                    icon_btn(cx, "tl-undo", "undo-2", th, Act::Undo, true)
                         .into_any_element(),
                 );
                 items.push(
-                    icon_btn(cx, "tl-redo", "redo-2", th, Act::Status("Redo"), false)
+                    icon_btn(cx, "tl-redo", "redo-2", th, Act::Redo, true)
                         .into_any_element(),
                 );
                 items.push(vline(20.0, th.border_subtle()).into_any_element());
@@ -904,7 +909,7 @@ impl GraphMatrixApp {
                         Some("rotate-ccw"),
                         ButtonKind::Ghost,
                         th,
-                        Act::Status("Restored to selected step"),
+                        Act::TimelineRestore,
                     )
                     .into_any_element(),
                 );
@@ -916,7 +921,7 @@ impl GraphMatrixApp {
                         Some("bookmark"),
                         ButtonKind::Filled,
                         th,
-                        Act::Status("Version created"),
+                        Act::TimelineCreateVersion,
                     )
                     .into_any_element(),
                 );
@@ -928,7 +933,7 @@ impl GraphMatrixApp {
                         Some("copy"),
                         ButtonKind::Ghost,
                         th,
-                        Act::Status("Undo snippet copied"),
+                        Act::TimelineCopySnippet,
                     )
                     .into_any_element(),
                 );
@@ -940,13 +945,14 @@ impl GraphMatrixApp {
                         Some("split"),
                         ButtonKind::Ghost,
                         th,
-                        Act::Status("Comparing branches"),
+                        Act::TimelineCompare,
                     )
                     .into_any_element(),
                 );
                 items.push(div().flex_1().into_any_element());
                 items.push(
                     div()
+                        .id("tl-branch-picker")
                         .h(px(28.0))
                         .px(px(8.0))
                         .rounded(px(6.0))
@@ -958,16 +964,21 @@ impl GraphMatrixApp {
                         .items_center()
                         .gap(px(6.0))
                         .flex_none()
+                        .cursor_pointer()
+                        .on_click(on_ui(cx, "tl.branch"))
                         .child(icon("git-branch", 13.0, th.text_secondary()))
-                        .child(one_line("main", 11.5, 500.0, th.text_primary()))
+                        .child(one_line(self.snapshot.timeline.branch.clone(), 11.5, 500.0, th.text_primary()))
                         .child(icon("chevron-down", 12.0, th.text_tertiary()))
                         .into_any_element(),
                 );
             }
         }
 
-        // Right-hand tail: Properties toggle (Figure) + Commands.
-        if self.workspace == Workspace::Figure {
+        // Right-hand tail: Properties toggle (Figure/Worksheet/Explorer) + Commands.
+        if matches!(
+            self.workspace,
+            Workspace::Figure | Workspace::Worksheet | Workspace::Explorer
+        ) {
             items.push(div().flex_1().into_any_element());
             items.push(
                 tool_btn(
@@ -991,7 +1002,7 @@ impl GraphMatrixApp {
             );
         } else if matches!(
             self.workspace,
-            Workspace::Worksheet | Workspace::Explorer | Workspace::Console | Workspace::Timeline
+            Workspace::Console | Workspace::Timeline
         ) {
             items.push(div().flex_1().into_any_element());
         }
@@ -1004,7 +1015,7 @@ impl GraphMatrixApp {
                     Some("command"),
                     ButtonKind::Ghost,
                     th,
-                    Act::Status("Command palette — ⌘K"),
+                    Act::ShowCommandPalette,
                 )
                 .into_any_element(),
             );
@@ -1030,6 +1041,9 @@ impl GraphMatrixApp {
         let project = &self.snapshot.project;
 
         let switcher = div()
+            .id("project-switcher")
+            .cursor_pointer()
+            .on_click(on(cx, Act::ToggleProjectSwitcher))
             .mx(px(10.0))
             .mt(px(10.0))
             .h(px(50.0))
@@ -1149,7 +1163,13 @@ impl GraphMatrixApp {
             .items_center()
             .justify_between()
             .child(micro("PROJECT", th.text_tertiary()))
-            .child(icon("plus", 13.0, th.text_tertiary()));
+            .child(
+                div()
+                    .id("project-add-workbook")
+                    .cursor_pointer()
+                    .on_click(on(cx, Act::AddWorkbook))
+                    .child(icon("plus", 13.0, th.text_tertiary())),
+            );
 
         let graphs_label = div()
             .h(px(24.0))
@@ -1317,7 +1337,17 @@ impl GraphMatrixApp {
                             .overflow_hidden()
                             .child(live.target.clone()),
                     )
-                    .child(icon("pause", 12.0, th.text_tertiary())),
+                    .child(
+                        div()
+                            .id("live-toggle")
+                            .cursor_pointer()
+                            .on_click(on(cx, Act::ToggleLiveFeed))
+                            .child(icon(
+                                if live.live { "pause" } else { "play" },
+                                12.0,
+                                th.text_tertiary(),
+                            )),
+                    ),
             );
 
         div()
@@ -1363,11 +1393,41 @@ impl GraphMatrixApp {
             Workspace::Worksheet => self.render_worksheet_workspace(cx),
             Workspace::Explorer => self.render_explorer_workspace(cx),
             Workspace::Analysis => {
-                gm_analysis::render(&self.snapshot.analysis, th).into_any_element()
+                let view = cx.entity().downgrade();
+                let dispatch: gm_ui::ActionDispatch = std::rc::Rc::new(move |id, window, cx| {
+                    view.update(cx, |this, cx| {
+                        this.handle_ui_action(id, window, cx);
+                    })
+                    .ok();
+                });
+                gm_analysis::render(&self.snapshot.analysis, th, &dispatch).into_any_element()
             }
-            Workspace::Console => gm_console::render(&self.snapshot.console, th).into_any_element(),
+            Workspace::Console => {
+                let view = cx.entity().downgrade();
+                let dispatch: gm_ui::ActionDispatch = std::rc::Rc::new(move |id, window, cx| {
+                    view.update(cx, |this, cx| {
+                        this.handle_ui_action(id, window, cx);
+                    })
+                    .ok();
+                });
+                gm_console::render(&self.snapshot.console, th, &dispatch, &self.console_filter)
+                    .into_any_element()
+            }
             Workspace::Timeline => {
-                gm_timeline::render(&self.snapshot.timeline, th).into_any_element()
+                let view = cx.entity().downgrade();
+                let dispatch: gm_ui::ActionDispatch = std::rc::Rc::new(move |id, window, cx| {
+                    view.update(cx, |this, cx| {
+                        this.handle_ui_action(id, window, cx);
+                    })
+                    .ok();
+                });
+                gm_timeline::render(
+                    &self.snapshot.timeline,
+                    th,
+                    &dispatch,
+                    &self.timeline_filter,
+                )
+                .into_any_element()
             }
         };
         div()

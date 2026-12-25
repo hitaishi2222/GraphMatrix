@@ -1,10 +1,15 @@
 //! GraphMatrix native shell: window chrome, workspaces, interactions and
 //! dialogs for the Precision Instrument design system.
 
+mod actions;
+mod actions_ui;
+mod actions_handlers;
 mod chrome;
 mod explorer_ws;
 mod figure_ws;
 mod overlays;
+
+use std::collections::HashMap;
 
 use gpui::{
     App, Context, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent, KeyUpEvent,
@@ -12,7 +17,7 @@ use gpui::{
     ScrollWheelEvent, Styled, Window, WindowBounds, WindowOptions, div, prelude::*, px, size,
 };
 
-use gm_bridge::{AppSnapshot, Figure, demo_snapshot};
+use gm_bridge::{AppSnapshot, BridgeClient, Figure, Worksheet, demo_snapshot};
 use gm_ui::{FONT_SANS, Theme, tokens::NAV};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -133,6 +138,8 @@ pub enum Act {
     ToggleTheme,
     SetTheme(bool),
     SelectTab(usize),
+    CloseTab(usize),
+    NewGraph,
     GraphType(usize),
     ToggleLegend,
     ToggleMinorTicks,
@@ -153,6 +160,255 @@ pub enum Act {
     Noop,
     ConfirmExport,
     Status(&'static str),
+    // Project / file / edit
+    SaveProject,
+    SaveProjectAs,
+    NewProject,
+    OpenProject,
+    ShowPreferences,
+    ShowShortcuts,
+    ShowDocs,
+    ShowAbout,
+    ShowCommandPalette,
+    ShowExportAll,
+    Undo,
+    Redo,
+    Cut,
+    Copy,
+    Paste,
+    DeleteSelection,
+    // Data
+    AddWorkbook,
+    AddSheet,
+    ImportData,
+    ExportCsv,
+    AddSampleData,
+    // Analysis
+    AnalysisTool(&'static str),
+    // Window controls
+    MinimizeWindow,
+    MaximizeWindow,
+    CloseWindow,
+    // Sidebar / menus
+    OpenRecent(usize),
+    ToggleProjectSwitcher,
+    ToggleLiveFeed,
+    AddLayer,
+    AddPlot,
+    AddAnnotation,
+    AddHLine,
+    AddVLine,
+    SaveTemplate,
+    ApplyTemplate,
+    OpenJournalPicker,
+    OpenThemePicker,
+    OpenPaperPicker,
+    OpenGraphTypePicker,
+    OpenPalettePicker,
+    ShowResultsLog,
+    ShowDigitize,
+    ShowLiveData,
+    ShowBatchImport,
+    ShowBatchAnalysis,
+    RecordMacro,
+    ClearRecent,
+    RenameObject,
+    DuplicateObject,
+    DeleteObject,
+    ShowObjectActions,
+    // Worksheet toolbar
+    WorksheetAddRow,
+    WorksheetAddColumn,
+    WorksheetInsertRow,
+    WorksheetDeleteRow,
+    WorksheetFillColumn,
+    WorksheetFormulaFocus,
+    WorksheetPlotSelected,
+    // Analysis toolbar
+    AnalysisReset,
+    AnalysisRun,
+    AnalysisMethods,
+    AnalysisBatch,
+    AnalysisExportResults,
+    AnalysisDigitize,
+    AnalysisAnnotate,
+    AnalysisPlot,
+    // Console toolbar
+    ConsoleRun,
+    ConsoleStop,
+    ConsoleRecord,
+    ConsoleSaveMacro,
+    ConsoleRunMacro,
+    ConsoleCopy,
+    ConsoleOpenFolder,
+    // Timeline toolbar
+    TimelineRestore,
+    TimelineCreateVersion,
+    TimelineCopySnippet,
+    TimelineCompare,
+    // Exports
+    ExportScript,
+    ExportBundle,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum EditTarget {
+    FigureTitle,
+    FigureXLabel,
+    FigureYLabel,
+    FigureXMin,
+    FigureXMax,
+    FigureYMin,
+    FigureYMax,
+    AnnotationSize,
+    AnnotationColor,
+    PlotLegend(usize),
+    PlotColor(usize),
+    ExportWidth,
+    ExportHeight,
+    ExportResolution,
+    ExportSaveTo,
+    WorksheetFormula,
+    WorksheetCell(u32, u32),
+    ColumnName,
+    ColumnUnits,
+    ColumnDecimals,
+    ColumnComment,
+    FillStart,
+    FillStop,
+    FillStep,
+    AnalysisParam(usize),
+    AnalysisSelect(usize),
+    ConsoleInput,
+    ExplorerFilter,
+    TimelineFilter,
+    ConsoleFilter,
+}
+
+#[derive(Clone, Debug)]
+pub struct InlineEdit {
+    pub target: EditTarget,
+    pub original: String,
+    pub text: String,
+    pub numeric: bool,
+    pub mono: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct FormField {
+    pub label: String,
+    pub value: String,
+    pub mono: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct ModalForm {
+    pub title: String,
+    pub intro: String,
+    pub fields: Vec<FormField>,
+    pub active: usize,
+    pub action: FormAction,
+    pub result: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct PickerModal {
+    pub title: String,
+    pub options: Vec<String>,
+    pub current: usize,
+    pub action: PickerAction,
+}
+
+#[derive(Clone, Debug)]
+pub struct ConfirmModal {
+    pub title: String,
+    pub message: String,
+    pub action: ConfirmAction,
+}
+
+#[derive(Clone, Debug)]
+pub struct InfoModal {
+    pub title: String,
+    pub lines: Vec<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct PaletteModal {
+    pub query: String,
+    pub selected: usize,
+}
+
+#[derive(Clone, Debug)]
+pub struct PreferencesModal {
+    pub active_field: usize,
+    pub fields: Vec<FormField>,
+    pub toggles: Vec<(String, bool)>,
+    pub active_toggle: Option<usize>,
+}
+
+#[derive(Clone, Debug)]
+pub enum Modal {
+    Palette(PaletteModal),
+    Picker(PickerModal),
+    Form(ModalForm),
+    Confirm(ConfirmModal),
+    Info(InfoModal),
+    Preferences(PreferencesModal),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum PickerAction {
+    JournalPreset,
+    PlotTheme,
+    FigurePaper,
+    GraphType,
+    Branch,
+    AnalysisSelect(usize),
+    ObjectActions,
+    AnalysisCurve,
+    AnalysisSheet,
+    AnalysisTool,
+    ProjectPicker,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum FormAction {
+    OpenProject,
+    SaveAs,
+    ImportData,
+    ExportTable,
+    TemplateSave,
+    TemplateApply,
+    Digitize,
+    LiveStart,
+    BatchImport,
+    BatchAnalysis,
+    CreateVersion,
+    RenameObject,
+    AddPlot,
+    ExportDestination,
+    ExportWorksheetCsv,
+    SaveMacro,
+    ExportAll,
+    NewProjectName,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum ConfirmAction {
+    DeleteObject,
+    CloseGraph(usize),
+    ClearRecent,
+    NewProject,
+    OpenPath(String),
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Preferences {
+    pub wheel_zoom: bool,
+    pub autosave: bool,
+    pub discard_warnings: bool,
+    pub export_dir: String,
+    pub canvas_theme: String,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -200,9 +456,16 @@ fn anchored_page_zoom(
     (new_center.0 - anchor.0, new_center.1 - anchor.1)
 }
 
+#[derive(Clone)]
+pub struct AppHistoryState {
+    pub snapshot: AppSnapshot,
+    pub figures: Vec<Figure>,
+}
+
 pub struct GraphMatrixApp {
     pub snapshot: AppSnapshot,
-    pub calibration: Figure,
+    pub figures: Vec<Figure>,
+    pub bridge: Option<BridgeClient>,
     pub workspace: Workspace,
     pub light: bool,
     pub inspector_open: bool,
@@ -214,6 +477,7 @@ pub struct GraphMatrixApp {
     pub open_menu: Option<MenuId>,
     pub export_open: bool,
     pub active_tab: usize,
+    pub selected_plot: Option<usize>,
     pub export_format: usize,
     pub status_message: Option<String>,
     pub paper_origin: (f32, f32),
@@ -227,6 +491,25 @@ pub struct GraphMatrixApp {
     pub page_pan_drag: Option<((f32, f32), (f32, f32))>,
     pub canvas_width: f32,
     pub focus_handle: FocusHandle,
+    pub editing: Option<InlineEdit>,
+    pub modal: Option<Modal>,
+    pub undo_stack: Vec<AppHistoryState>,
+    pub redo_stack: Vec<AppHistoryState>,
+    pub clipboard: String,
+    pub sheet_cache: HashMap<String, Worksheet>,
+    pub analysis_tool: String,
+    pub analysis_history: Vec<serde_json::Value>,
+    pub last_analysis: Option<serde_json::Value>,
+    pub selected_script: Option<usize>,
+    pub timeline_selected: String,
+    pub explorer_selected_kind: String,
+    pub explorer_selected_name: String,
+    pub explorer_filter: String,
+    pub timeline_filter: String,
+    pub console_filter: String,
+    pub fig_sections: [bool; 4],
+    pub prefs: Preferences,
+    pub toast: Option<(String, bool)>,
 }
 
 pub struct AppAssets;
@@ -247,7 +530,7 @@ impl gpui::AssetSource for AppAssets {
     }
 }
 
-pub fn open_app(snapshot: Option<AppSnapshot>, options: AppOptions) {
+pub fn open_app(snapshot: Option<AppSnapshot>, options: AppOptions, bridge: Option<BridgeClient>) {
     let snapshot = snapshot.unwrap_or_else(demo_snapshot);
     gpui::Application::new()
         .with_assets(AppAssets)
@@ -255,6 +538,7 @@ pub fn open_app(snapshot: Option<AppSnapshot>, options: AppOptions) {
             install_fonts(cx);
             let options_for_window = options.clone();
             let snapshot_for_window = snapshot.clone();
+            let bridge = std::cell::RefCell::new(bridge);
             let bounds = gpui::Bounds::centered(None, size(px(1440.0), px(900.0)), cx);
             cx.open_window(
                 WindowOptions {
@@ -272,6 +556,7 @@ pub fn open_app(snapshot: Option<AppSnapshot>, options: AppOptions) {
                         GraphMatrixApp::new(
                             snapshot_for_window.clone(),
                             options_for_window.clone(),
+                            bridge.take(),
                             window,
                             cx,
                         )
@@ -313,10 +598,22 @@ impl GraphMatrixApp {
     pub fn new(
         snapshot: AppSnapshot,
         options: AppOptions,
+        bridge: Option<BridgeClient>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let calibration = figure_ws::calibration_figure(&snapshot.figure);
+        let mut figures = vec![snapshot.figure.clone(), calibration];
+        if let Some(g0) = snapshot.project.graphs.first() {
+            figures[0].name = g0.name.clone();
+        }
+        if let Some(g1) = snapshot.project.graphs.get(1) {
+            figures[1].name = g1.name.clone();
+        }
+        let mut snapshot = snapshot;
+        for row in snapshot.explorer.tree.iter_mut() {
+            row.expanded = true;
+        }
         let focus_handle = cx.focus_handle();
         window.focus(&focus_handle);
         let workspace = options
@@ -332,7 +629,8 @@ impl GraphMatrixApp {
         let export_format = options.format.unwrap_or(0).min(5);
         Self {
             snapshot,
-            calibration,
+            figures,
+            bridge,
             workspace,
             light: options.light,
             inspector_open: !options.inspector_collapsed,
@@ -344,6 +642,7 @@ impl GraphMatrixApp {
             open_menu: options.menu,
             export_open: options.export_dialog,
             active_tab: options.graph_tab.unwrap_or(0).min(1),
+            selected_plot: None,
             export_format,
             status_message: None,
             paper_origin: (344.0, 264.0),
@@ -357,6 +656,31 @@ impl GraphMatrixApp {
             page_pan_drag: None,
             canvas_width: 916.0,
             focus_handle,
+            editing: None,
+            modal: None,
+            undo_stack: Vec::new(),
+            redo_stack: Vec::new(),
+            clipboard: String::new(),
+            sheet_cache: HashMap::new(),
+            analysis_tool: "peaks".into(),
+            analysis_history: Vec::new(),
+            last_analysis: None,
+            selected_script: None,
+            timeline_selected: "18".into(),
+            explorer_selected_kind: "sheet".into(),
+            explorer_selected_name: "Sheet1".into(),
+            explorer_filter: String::new(),
+            timeline_filter: String::new(),
+            console_filter: String::new(),
+            fig_sections: [true, true, true, true],
+            prefs: Preferences {
+                wheel_zoom: true,
+                autosave: true,
+                discard_warnings: true,
+                export_dir: String::new(),
+                canvas_theme: "classic-dark".into(),
+            },
+            toast: None,
         }
     }
 
@@ -365,25 +689,29 @@ impl GraphMatrixApp {
     }
 
     pub fn active_figure(&self) -> &Figure {
-        if self.active_tab == 1 {
-            &self.calibration
-        } else {
-            &self.snapshot.figure
-        }
+        self.figures
+            .get(self.active_tab)
+            .unwrap_or_else(|| &self.figures[0])
     }
 
     pub fn active_figure_mut(&mut self) -> &mut Figure {
-        if self.active_tab == 1 {
-            &mut self.calibration
-        } else {
-            &mut self.snapshot.figure
-        }
+        let idx = self.active_tab.min(self.figures.len().saturating_sub(1));
+        &mut self.figures[idx]
     }
 
     /// The figure as currently displayed, with the view zoom and pixel pan
     /// applied to its axis domains (the model keeps its base ranges).
     pub fn display_figure(&self) -> Figure {
-        gm_figure::view_figure(self.active_figure(), self.zoom as f64 / 100.0, self.pan)
+        let mut fig = gm_figure::view_figure(self.active_figure(), self.zoom as f64 / 100.0, self.pan);
+        fig.plots.retain(|p| !p.hidden);
+        let visible: Vec<String> = fig
+            .plots
+            .iter()
+            .flat_map(|p| [p.legend.clone(), p.name.clone()])
+            .collect();
+        fig.legend
+            .retain(|entry| visible.iter().any(|name| name == &entry.name || name == &entry.name));
+        fig
     }
 
     /// Combined effective zoom shown in the toolbar/status bar.
@@ -406,182 +734,6 @@ impl GraphMatrixApp {
         self.page_pan_drag = None;
     }
 
-    pub fn apply(&mut self, act: Act, cx: &mut Context<Self>) {
-        match act {
-            Act::ToggleMenu(menu) => {
-                self.open_menu = if self.open_menu == Some(menu) {
-                    None
-                } else {
-                    Some(menu)
-                };
-                self.export_open = false;
-            }
-            Act::CloseMenu => self.open_menu = None,
-            Act::CloseExport => self.export_open = false,
-            Act::OpenExport => {
-                self.open_menu = None;
-                self.export_open = true;
-            }
-            Act::Workspace(ws) => {
-                self.workspace = ws;
-                self.open_menu = None;
-                self.status_message = None;
-                self.pan_drag = None;
-                self.page_pan_drag = None;
-                self.dragging = None;
-                self.space_held = false;
-            }
-            Act::Tool(tool) => self.active_tool = tool,
-            Act::ToggleInspector => self.inspector_open = !self.inspector_open,
-            Act::ToggleReadout => self.show_readout = !self.show_readout,
-            Act::ToggleGrid => self.show_grid = !self.show_grid,
-            Act::ToggleTheme => self.light = !self.light,
-            Act::SetTheme(light) => self.light = light,
-            Act::SelectTab(tab) => {
-                self.active_tab = tab.min(1);
-                self.selected_annotation = true;
-                self.annotation_editing = None;
-                self.zoom = 100;
-                self.pan = (0.0, 0.0);
-                self.dragging = None;
-                self.pan_drag = None;
-            }
-            Act::GraphType(idx) => {
-                let names = [
-                    "Simple panel",
-                    "Stack (vertical)",
-                    "Stacked line",
-                    "Double Y (2Y)",
-                    "X-Twin",
-                    "Grid (m × n)",
-                ];
-                if let Some(name) = names.get(idx) {
-                    self.snapshot.figure.graph_type = (*name).to_string();
-                }
-                self.open_menu = None;
-            }
-            Act::ToggleLegend => {
-                self.snapshot.figure.show_legend = !self.snapshot.figure.show_legend
-            }
-            Act::ToggleMinorTicks => {
-                self.snapshot.figure.show_minor_ticks = !self.snapshot.figure.show_minor_ticks
-            }
-            Act::ToggleYAxis => {
-                self.snapshot.figure.show_y_axis = !self.snapshot.figure.show_y_axis
-            }
-            Act::ToggleBold => {
-                self.snapshot.figure.annotation.bold = !self.snapshot.figure.annotation.bold
-            }
-            Act::ToggleLeader => {
-                self.snapshot.figure.annotation.leader = !self.snapshot.figure.annotation.leader
-            }
-            Act::ToggleXScale => {
-                self.snapshot.figure.x_scale = if self.snapshot.figure.x_scale == "Linear" {
-                    "Log".into()
-                } else {
-                    "Linear".into()
-                }
-            }
-            Act::ToggleYScale => {
-                self.snapshot.figure.y_scale = if self.snapshot.figure.y_scale == "Linear" {
-                    "Log".into()
-                } else {
-                    "Linear".into()
-                }
-            }
-            Act::ToggleExportFlag(bit) => {
-                let e = &mut self.snapshot.export;
-                match bit {
-                    0 => e.preserve_zoom = !e.preserve_zoom,
-                    1 => e.transparent = !e.transparent,
-                    2 => e.white_print = !e.white_print,
-                    3 => e.include_grid = !e.include_grid,
-                    4 => e.match_aspect = !e.match_aspect,
-                    _ => {}
-                }
-            }
-            Act::SetExportFormat(idx) => {
-                if let Some(fmt) = self.snapshot.export.formats.get(idx) {
-                    self.export_format = idx;
-                    self.snapshot.export.active_format = fmt.id.clone();
-                    if let Some(path) = self.snapshot.export.save_to.rsplit_once('.') {
-                        self.snapshot.export.save_to = format!("{}.{}", path.0, fmt.id.as_str());
-                    }
-                }
-            }
-            Act::SelectWorksheetCell(row, col) => {
-                self.snapshot.worksheet.selection.active_row = row;
-                self.snapshot.worksheet.selection.active_col = col;
-                self.snapshot.worksheet.selection.row_start = row;
-                self.snapshot.worksheet.selection.row_end = row;
-                self.snapshot.worksheet.selection.col_start = col;
-                self.snapshot.worksheet.selection.col_end = col;
-                if let Some(r) = self.snapshot.worksheet.rows.iter().find(|r| r.index == row) {
-                    if let Some(v) = r.cells.get(col as usize) {
-                        self.snapshot.worksheet.formula_value = v.clone();
-                    }
-                }
-                let letter = (b'A' + col as u8) as char;
-                self.snapshot.worksheet.active_cell = format!("{letter}{row}");
-            }
-            Act::OpenGraph(index) => {
-                self.active_tab = index.min(1);
-                self.workspace = Workspace::Figure;
-                self.open_menu = None;
-                self.zoom = 100;
-                self.pan = (0.0, 0.0);
-                self.dragging = None;
-                self.pan_drag = None;
-                self.reset_page_view();
-            }
-            Act::OpenSheet(index) => {
-                if let Some(sheet) = self.snapshot.project.sheets.get(index) {
-                    self.snapshot.worksheet.sheet = sheet.name.clone();
-                }
-                self.snapshot.project.active_sheet = index;
-                self.workspace = Workspace::Worksheet;
-                self.open_menu = None;
-            }
-            Act::ZoomIn => {
-                self.zoom = (self.zoom + 25).min(800);
-            }
-            Act::ZoomOut => {
-                self.zoom = self.zoom.saturating_sub(25).max(25);
-            }
-            Act::ZoomFit => {
-                self.zoom = 100;
-                self.pan = (0.0, 0.0);
-                self.pan_drag = None;
-                self.reset_page_view();
-                self.status_message = Some("Figure fitted to window".into());
-            }
-            Act::ClearConsole => {
-                self.snapshot.console.transcript.clear();
-                self.status_message = Some("Console cleared".into());
-            }
-            Act::Noop => {}
-            Act::ConfirmExport => {
-                self.export_open = false;
-                let fmt = self
-                    .snapshot
-                    .export
-                    .formats
-                    .get(self.export_format)
-                    .map(|f| f.name.clone())
-                    .unwrap_or_else(|| "PNG".into());
-                self.status_message = Some(format!("Exported figure · {fmt} · 2126 × 1417 px"));
-            }
-            Act::Status(text) => {
-                self.status_message = Some(text.to_string());
-                self.open_menu = None;
-            }
-        }
-        if !matches!(act, Act::ToggleMenu(_) | Act::Noop) {
-            self.open_menu = None;
-        }
-        cx.notify();
-    }
-
     pub fn handle_key_down(
         &mut self,
         event: &KeyDownEvent,
@@ -590,6 +742,17 @@ impl GraphMatrixApp {
     ) {
         let key = event.keystroke.key.as_str();
         let mods = event.keystroke.modifiers;
+        let ch = event.keystroke.key_char.as_deref();
+        if self.modal.is_some() {
+            if self.handle_modal_key(key, mods, ch, cx) {
+                return;
+            }
+        }
+        if self.editing.is_some() {
+            if self.handle_inline_key(key, mods, ch, cx) {
+                return;
+            }
+        }
         if let Some(buffer) = self.annotation_editing.as_mut() {
             match key {
                 "escape" => {
@@ -599,7 +762,13 @@ impl GraphMatrixApp {
                     let text = buffer.trim().to_string();
                     if !text.is_empty() {
                         let fig = self.active_figure_mut();
-                        fig.annotation.text = text;
+                        fig.annotation.text = text.clone();
+                        let ann = fig.annotation.clone();
+                        self.bridge_best_effort(
+                            "graph.apply",
+                            serde_json::json!({"fields": {"annotation": {"text": ann.text, "x": ann.x, "y": ann.y, "size": ann.size, "bold": ann.bold, "leader": ann.leader, "color": ann.color}}}),
+                        );
+                        self.mark_dirty();
                     }
                     self.annotation_editing = None;
                     self.status_message = Some("Annotation text committed".into());
@@ -610,7 +779,7 @@ impl GraphMatrixApp {
                 "space" => buffer.push(' '),
                 _ => {
                     if !mods.control && !mods.alt {
-                        if let Some(ch) = &event.keystroke.key_char {
+                        if let Some(ch) = ch {
                             if ch.chars().count() == 1 {
                                 buffer.push_str(ch);
                             }
@@ -623,6 +792,17 @@ impl GraphMatrixApp {
             cx.notify();
             return;
         }
+        if self.export_open && !(mods.platform || mods.control) {
+            if key == "escape" {
+                self.export_open = false;
+                cx.notify();
+                return;
+            }
+            if key == "enter" {
+                self.export_figure(cx);
+                return;
+            }
+        }
         if key == "escape" {
             self.open_menu = None;
             self.export_open = false;
@@ -634,16 +814,184 @@ impl GraphMatrixApp {
             cx.notify();
             return;
         }
-        if self.export_open {
-            if key == "enter" {
-                self.export_open = false;
-                self.status_message = Some("Figure exported".into());
-                cx.notify();
+        if self.open_menu.is_some() {
+            if key == "k" && (mods.platform || mods.control) {
+                let _ = window;
+                self.open_menu = None;
+                self.apply_act(Act::ShowCommandPalette, cx);
             }
             return;
         }
-        if self.open_menu.is_some() {
-            return;
+        if mods.platform || mods.control {
+            let handled = match key {
+                "k" => {
+                    self.apply_act(Act::ShowCommandPalette, cx);
+                    true
+                }
+                "s" => {
+                    if mods.shift {
+                        self.apply_act(Act::SaveProjectAs, cx);
+                    } else {
+                        self.apply_act(Act::SaveProject, cx);
+                    }
+                    true
+                }
+                "o" => {
+                    self.apply_act(Act::OpenProject, cx);
+                    true
+                }
+                "n" => {
+                    self.apply_act(Act::NewProject, cx);
+                    true
+                }
+                "e" => {
+                    self.apply_act(Act::OpenExport, cx);
+                    true
+                }
+                "," => {
+                    self.apply_act(Act::ShowPreferences, cx);
+                    true
+                }
+                "z" => {
+                    if mods.shift {
+                        self.apply_act(Act::Redo, cx);
+                    } else {
+                        self.apply_act(Act::Undo, cx);
+                    }
+                    true
+                }
+                "y" => {
+                    self.apply_act(Act::Redo, cx);
+                    true
+                }
+                "x" => {
+                    self.apply_act(Act::Cut, cx);
+                    true
+                }
+                "c" => {
+                    self.apply_act(Act::Copy, cx);
+                    true
+                }
+                "v" => {
+                    self.apply_act(Act::Paste, cx);
+                    true
+                }
+                "f" => {
+                    self.apply_act(Act::Workspace(Workspace::Explorer), cx);
+                    true
+                }
+                "1" => {
+                    self.apply_act(Act::Workspace(Workspace::Figure), cx);
+                    true
+                }
+                "2" => {
+                    self.apply_act(Act::Workspace(Workspace::Worksheet), cx);
+                    true
+                }
+                "3" => {
+                    self.apply_act(Act::Workspace(Workspace::Explorer), cx);
+                    true
+                }
+                "4" => {
+                    self.apply_act(Act::Workspace(Workspace::Analysis), cx);
+                    true
+                }
+                "5" => {
+                    self.apply_act(Act::Workspace(Workspace::Console), cx);
+                    true
+                }
+                "6" => {
+                    self.apply_act(Act::Workspace(Workspace::Timeline), cx);
+                    true
+                }
+                "0" if self.workspace == Workspace::Figure => {
+                    self.apply_act(Act::ZoomFit, cx);
+                    true
+                }
+                "=" | "+" if self.workspace == Workspace::Figure => {
+                    self.apply_act(Act::ZoomIn, cx);
+                    true
+                }
+                "-" if self.workspace == Workspace::Figure => {
+                    self.apply_act(Act::ZoomOut, cx);
+                    true
+                }
+                _ => false,
+            };
+            if handled {
+                return;
+            }
+        }
+        if key == "delete" || key == "backspace" {
+            if self.workspace != Workspace::Figure || !self.selected_annotation || self.selected_plot.is_some() {
+                self.apply_act(Act::DeleteSelection, cx);
+                return;
+            }
+        }
+        if self.workspace == Workspace::Worksheet && !mods.control && !mods.alt {
+            if key == "enter" || key == "f2" {
+                let row = self.snapshot.worksheet.selection.active_row;
+                let col = self.snapshot.worksheet.selection.active_col;
+                self.begin_edit_target(EditTarget::WorksheetCell(row, col));
+                cx.notify();
+                return;
+            }
+            let typed = ch
+                .filter(|c| c.chars().count() == 1)
+                .map(str::to_string)
+                .or_else(|| {
+                    if key.chars().count() == 1 && !mods.shift {
+                        Some(key.to_string())
+                    } else {
+                        None
+                    }
+                });
+            if let Some(typed) = typed {
+                let row = self.snapshot.worksheet.selection.active_row;
+                let col = self.snapshot.worksheet.selection.active_col;
+                self.begin_edit_target(EditTarget::WorksheetCell(row, col));
+                self.set_edit_text(typed);
+                cx.notify();
+                return;
+            }
+        }
+        if self.workspace == Workspace::Console && !mods.control && !mods.alt {
+            if key == "enter" {
+                self.begin_console_input();
+                cx.notify();
+                return;
+            }
+            if key == "up" || key == "down" {
+                if let Some(first) = self.snapshot.console.history.first() {
+                    self.snapshot.console.input = first.command.clone();
+                    self.update_console_suggestions();
+                    cx.notify();
+                    return;
+                }
+            }
+            let typed = ch
+                .filter(|c| c.chars().count() == 1)
+                .map(str::to_string)
+                .or_else(|| {
+                    if key.chars().count() == 1 && !mods.shift {
+                        Some(key.to_string())
+                    } else {
+                        None
+                    }
+                });
+            if let Some(typed) = typed {
+                self.begin_console_input();
+                let mut text = self.snapshot.console.input.clone();
+                text.push_str(&typed);
+                self.set_edit_text(text);
+                self.snapshot.console.input = self
+                    .editing
+                    .as_ref()
+                    .map(|e| e.text.clone())
+                    .unwrap_or_default();
+                cx.notify();
+                return;
+            }
         }
         if key == "space" && self.workspace == Workspace::Figure && !self.export_open {
             self.space_held = true;
@@ -651,24 +999,7 @@ impl GraphMatrixApp {
             return;
         }
         if self.workspace == Workspace::Figure {
-            if mods.platform || mods.control {
-                match key {
-                    "0" => {
-                        self.zoom = 100;
-                        self.pan = (0.0, 0.0);
-                        self.pan_drag = None;
-                        self.reset_page_view();
-                        self.status_message = Some("Figure fitted to window".into());
-                    }
-                    "=" | "+" => {
-                        self.zoom = (self.zoom + 10).min(800);
-                    }
-                    "-" => {
-                        self.zoom = self.zoom.saturating_sub(10).max(25);
-                    }
-                    _ => {}
-                }
-            } else if self.selected_annotation && !mods.control {
+            if !mods.control && self.selected_annotation {
                 let step = if mods.shift { 10.0 } else { 1.0 };
                 match key {
                     "left" | "right" | "up" | "down" => {
@@ -696,15 +1027,15 @@ impl GraphMatrixApp {
                         self.status_message = Some(format!("Nudged annotation ({key})"));
                     }
                     "f2" | "enter" => {
+                        self.push_undo();
                         self.annotation_editing =
                             Some(self.active_figure().annotation.text.clone());
                     }
                     _ => {}
                 }
-            }
-            if key == "delete" || key == "backspace" {
-                // Reserved for object deletion parity; avoid deleting the demo
-                // annotation accidentally on Backspace.
+            } else if key == "f2" || key == "enter" {
+                self.push_undo();
+                self.annotation_editing = Some(self.active_figure().annotation.text.clone());
             }
             let _ = window;
         }
@@ -729,7 +1060,7 @@ impl GraphMatrixApp {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.workspace != Workspace::Figure || self.export_open {
+        if self.workspace != Workspace::Figure || self.export_open || !self.prefs.wheel_zoom {
             return;
         }
         let (delta, continuous) = match event.delta {
@@ -784,6 +1115,9 @@ impl GraphMatrixApp {
         if self.export_open {
             return;
         }
+        if let Some(edit) = self.editing.take() {
+            self.commit_edit(edit, cx);
+        }
         self.open_menu = None;
         let start_win = (
             event.position.x.to_f64() as f32,
@@ -814,11 +1148,39 @@ impl GraphMatrixApp {
         let local_y = (start_win.1 - self.paper_origin.1) / z;
         let display = self.display_figure();
         let layout = gm_figure::FigureLayout::compute(&display);
+        if self.active_tool == Tool::Text {
+            let plot = layout.plot;
+            let tx = ((local_x - plot.x) / plot.w).clamp(0.0, 1.0) as f64;
+            let ty = ((plot.bottom() - local_y) / plot.h).clamp(0.0, 1.0) as f64;
+            let x = display.x_range[0] + tx * (display.x_range[1] - display.x_range[0]);
+            let y = display.y_range[0] + ty * (display.y_range[1] - display.y_range[0]);
+            self.push_undo();
+            self.selected_annotation = true;
+            self.selected_plot = None;
+            self.active_tool = Tool::Select;
+            {
+                let fig = self.active_figure_mut();
+                fig.annotation.x = x;
+                fig.annotation.y = y;
+                fig.annotation.leader_x = x;
+                fig.annotation.leader_y = y;
+                if fig.annotation.text.trim().is_empty() {
+                    fig.annotation.text = "Annotation".into();
+                }
+            }
+            self.annotation_editing = Some(self.active_figure().annotation.text.clone());
+            self.mark_dirty();
+            self.status_message = Some("Annotation placed — type text, Enter commits".into());
+            cx.notify();
+            return;
+        }
         if layout.annotation.contains(local_x, local_y) {
             self.selected_annotation = true;
             if event.click_count >= 2 {
+                self.push_undo();
                 self.annotation_editing = Some(self.active_figure().annotation.text.clone());
             } else {
+                self.push_undo();
                 self.dragging = Some(DragState {
                     start_win,
                     start_ann: (
@@ -871,9 +1233,9 @@ impl GraphMatrixApp {
                 moved: drag.moved || dx.abs() > 0.5 || dy.abs() > 0.5,
                 ..drag
             });
-        } else if self.show_readout && self.active_tab == 0 {
+        } else if self.show_readout {
             if !self.pointer_over_paper(win_x, win_y) {
-                self.snapshot.figure.hover.active = false;
+                self.active_figure_mut().hover.active = false;
                 cx.notify();
                 return;
             }
@@ -896,7 +1258,7 @@ impl GraphMatrixApp {
                         y = sampled;
                     }
                 }
-                let fig = &mut self.snapshot.figure;
+                let fig = self.active_figure_mut();
                 fig.hover.active = true;
                 fig.hover.x = x;
                 fig.hover.y = y;
@@ -905,7 +1267,7 @@ impl GraphMatrixApp {
                 fig.hover.delta = y;
                 fig.hover.delta_text = format!("Δ from baseline {:+0.3}", y);
             } else {
-                self.snapshot.figure.hover.active = false;
+                self.active_figure_mut().hover.active = false;
             }
         }
         cx.notify();
@@ -920,6 +1282,12 @@ impl GraphMatrixApp {
         }
         if let Some(drag) = self.dragging.take() {
             if drag.moved {
+                let ann = self.active_figure().annotation.clone();
+                self.bridge_best_effort(
+                    "graph.apply",
+                    serde_json::json!({"fields": {"annotation": {"text": ann.text, "x": ann.x, "y": ann.y, "size": ann.size, "bold": ann.bold, "leader": ann.leader, "color": ann.color}}}),
+                );
+                self.mark_dirty();
                 self.status_message = Some("Annotation moved — layout override committed".into());
             }
         }
@@ -972,6 +1340,9 @@ impl Render for GraphMatrixApp {
         }
         if self.export_open {
             root = root.child(self.render_export_overlay(cx));
+        }
+        if self.modal.is_some() {
+            root = root.child(self.render_modal_overlay(cx));
         }
         root
     }

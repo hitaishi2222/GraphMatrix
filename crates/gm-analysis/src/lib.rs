@@ -1,12 +1,16 @@
 //! Analysis workspace: tool browser, schema-driven form, results and curve
 //! preview.
 
-use gpui::{AnyElement, Div, FontWeight, IntoElement, ParentElement, Styled, canvas, div, px, rgb};
+use gpui::prelude::*;
+use gpui::{
+    AnyElement, Div, FontWeight, InteractiveElement, IntoElement, ParentElement, Styled, canvas,
+    div, px, rgb,
+};
 
-use gm_bridge::{Analysis, FormItem, Metric, ToolGroup};
+use gm_bridge::{Analysis, Metric, ToolGroup};
 use gm_ui::{
-    BadgeTone, FONT_MONO, FONT_SANS, Theme, badge, icon, micro_small, one_line, select_box,
-    toggle_row,
+    ActionDispatch, BadgeTone, FONT_MONO, FONT_SANS, Theme, badge, click_action, icon, micro_small,
+    one_line, select_box, toggle_row,
 };
 
 fn metric_card(metric: &Metric, th: Theme) -> Div {
@@ -40,7 +44,7 @@ fn metric_card(metric: &Metric, th: Theme) -> Div {
         ))
 }
 
-fn tools_rail(analysis: &Analysis, th: Theme) -> Div {
+fn tools_rail(analysis: &Analysis, th: Theme, dispatch: &ActionDispatch) -> Div {
     let mut list = div().flex().flex_col().gap(px(1.0)).pt(px(8.0));
     for ToolGroup { label, tools } in &analysis.groups {
         list = list.child(
@@ -65,6 +69,10 @@ fn tools_rail(analysis: &Analysis, th: Theme) -> Div {
                 (None, None, th.text_secondary(), th.text_tertiary(), 500.0)
             };
             let mut row = div()
+                .id(gpui::SharedString::from(format!("ana-tool-{}", tool.id)))
+                .cursor_pointer()
+                .hover(move |s| s.bg(th.bg_hover()))
+                .on_click(click_action(dispatch, format!("ana.tool:{}", tool.id)))
                 .h(px(30.0))
                 .mx(px(8.0))
                 .px(px(10.0))
@@ -134,6 +142,9 @@ fn tools_rail(analysis: &Analysis, th: Theme) -> Div {
         .child(
             div().flex_none().p(px(8.0)).pt(px(0.0)).child(
                 div()
+                    .id("ana-digitize-card")
+                    .cursor_pointer()
+                    .on_click(click_action(dispatch, "ana.digitize"))
                     .h(px(54.0))
                     .w_full()
                     .rounded(px(8.0))
@@ -198,79 +209,65 @@ fn leak_icon(name: &str) -> &'static str {
     }
 }
 
-fn setup_panel(analysis: &Analysis, th: Theme) -> Div {
+fn setup_panel(analysis: &Analysis, th: Theme, dispatch: &ActionDispatch) -> Div {
     let tool = &analysis.selected_tool;
     let mut body = div().flex().flex_col();
-    let mut i = 0usize;
-    let items = &analysis.form;
-    while i < items.len() {
-        match items[i].kind.as_str() {
-            "section" => {
-                if i > 0 {
-                    body = body.child(div().h(px(12.0)));
-                }
-                body = body.child(
-                    div()
-                        .h(px(14.0))
-                        .flex()
-                        .items_center()
-                        .child(micro_small(&items[i].label, th.text_tertiary())),
-                );
+    for (idx, item) in analysis.form.iter().enumerate() {
+        if item.kind == "section" {
+            if idx > 0 {
                 body = body.child(div().h(px(8.0)));
-                i += 1;
             }
-            kind => {
-                // Collect runs of fields between rules.
-                let mut fields: Vec<&FormItem> = Vec::new();
-                while i < items.len() && items[i].kind != "section" {
-                    fields.push(&items[i]);
-                    i += 1;
-                }
-                for (idx, field) in fields.iter().enumerate() {
-                    let mut control = if field.kind == "number" {
-                        number_field(&field.value, &field.unit, th)
-                    } else {
-                        select_box(field.value.clone(), th)
-                    };
-                    if field.kind == "number" {
-                        control = div().flex_1().child(control);
-                    } else {
-                        control = div().flex_1().child(control);
-                    }
-                    body = body.child(
-                        div()
-                            .h(px(36.0))
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(8.0))
-                            .child(
-                                div()
-                                    .w(px(76.0))
-                                    .flex_none()
-                                    .font_family(FONT_SANS)
-                                    .text_size(px(11.0))
-                                    .text_color(th.text_secondary())
-                                    .child(field.label.clone()),
-                            )
-                            .child(control),
-                    );
-                    let _ = idx;
-                }
-                let _ = kind;
-            }
+            body = body.child(
+                div()
+                    .h(px(14.0))
+                    .flex()
+                    .items_center()
+                    .child(micro_small(&item.label, th.text_tertiary())),
+            );
+            body = body.child(div().h(px(6.0)));
+            continue;
         }
+        let control = if item.kind == "number" {
+            number_field(&item.value, &item.unit, th)
+        } else {
+            select_box(item.value.clone(), th)
+        };
+        body = body.child(
+            div()
+                .id(gpui::SharedString::from(format!("ana-field-{idx}")))
+                .cursor_pointer()
+                .hover(move |s| s.bg(th.bg_hover()))
+                .on_click(click_action(dispatch, format!("ana.form:{idx}")))
+                .h(px(36.0))
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .w(px(76.0))
+                        .flex_none()
+                        .font_family(FONT_SANS)
+                        .text_size(px(11.0))
+                        .text_color(th.text_secondary())
+                        .child(item.label.clone()),
+                )
+                .child(div().flex_1().child(control)),
+        );
     }
-
     body = body
         .child(div().h(px(10.0)))
         .child(div().h(px(1.0)).w_full().bg(th.border_subtle()))
         .child(div().h(px(10.0)));
-    for t in &analysis.toggles {
+    for (ti, t) in analysis.toggles.iter().enumerate() {
+        let label = leak_label(&t.label);
         body = body.child(
             div()
+                .id(gpui::SharedString::from(format!("ana-toggle-{ti}")))
+                .cursor_pointer()
+                .on_click(click_action(dispatch, format!("ana.toggle:{ti}")))
                 .h(px(20.0))
-                .child(toggle_row(leak_label(&t.label), t.on, th)),
+                .child(toggle_row(label, t.on, th)),
         );
     }
     body = body
@@ -291,6 +288,10 @@ fn setup_panel(analysis: &Analysis, th: Theme) -> Div {
                 .gap(px(8.0))
                 .child(
                     div()
+                        .id("ana-run")
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(th.accent()))
+                        .on_click(click_action(dispatch, "ana.run"))
                         .flex_1()
                         .h(px(32.0))
                         .rounded(px(6.0))
@@ -308,6 +309,10 @@ fn setup_panel(analysis: &Analysis, th: Theme) -> Div {
                 )
                 .child(
                     div()
+                        .id("ana-reset")
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(th.bg_hover()))
+                        .on_click(click_action(dispatch, "ana.reset"))
                         .h(px(32.0))
                         .px(px(14.0))
                         .rounded(px(6.0))
@@ -630,7 +635,7 @@ fn preview_panel(analysis: &Analysis, th: Theme) -> Div {
         )
 }
 
-fn results_panel(analysis: &Analysis, th: Theme) -> Div {
+fn results_panel(analysis: &Analysis, th: Theme, dispatch: &ActionDispatch) -> Div {
     let res = &analysis.results;
     let mut metrics = div().flex().flex_row().gap(px(8.0));
     for metric in &res.metrics {
@@ -680,6 +685,10 @@ fn results_panel(analysis: &Analysis, th: Theme) -> Div {
     for (ri, row) in res.rows.iter().enumerate() {
         let selected = ri == res.selected_row;
         let mut r = div()
+            .id(gpui::SharedString::from(format!("ana-row-{ri}")))
+            .cursor_pointer()
+            .hover(move |s| s.bg(th.bg_hover()))
+            .on_click(click_action(dispatch, format!("ana.row:{ri}")))
             .h(px(34.0))
             .w_full()
             .flex()
@@ -728,6 +737,10 @@ fn results_panel(analysis: &Analysis, th: Theme) -> Div {
     actions = actions
         .child(
             div()
+                .id("ana-add-columns")
+                .cursor_pointer()
+                .hover(move |s| s.bg(th.bg_hover()))
+                .on_click(click_action(dispatch, "ana.add_columns"))
                 .h(px(28.0))
                 .px(px(10.0))
                 .rounded(px(6.0))
@@ -745,6 +758,9 @@ fn results_panel(analysis: &Analysis, th: Theme) -> Div {
         )
         .child(
             div()
+                .id("ana-plot")
+                .cursor_pointer()
+                .on_click(click_action(dispatch, "ana.plot"))
                 .h(px(28.0))
                 .px(px(10.0))
                 .rounded(px(6.0))
@@ -761,6 +777,10 @@ fn results_panel(analysis: &Analysis, th: Theme) -> Div {
         )
         .child(
             div()
+                .id("ana-annotate")
+                .cursor_pointer()
+                .hover(move |s| s.bg(th.bg_hover()))
+                .on_click(click_action(dispatch, "ana.annotate"))
                 .h(px(28.0))
                 .px(px(10.0))
                 .rounded(px(6.0))
@@ -828,6 +848,10 @@ fn results_panel(analysis: &Analysis, th: Theme) -> Div {
                 )
                 .child(
                     div()
+                        .id("ana-export-table")
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(th.bg_hover()))
+                        .on_click(click_action(dispatch, "ana.export_table"))
                         .h(px(28.0))
                         .px(px(10.0))
                         .rounded(px(6.0))
@@ -843,7 +867,14 @@ fn results_panel(analysis: &Analysis, th: Theme) -> Div {
                         .child(icon("download", 13.0, th.text_secondary()))
                         .child("Export table"),
                 )
-                .child(icon("ellipsis", 15.0, th.text_tertiary())),
+                .child(
+                    div()
+                        .id("ana-more")
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(th.bg_hover()))
+                        .on_click(click_action(dispatch, "ana.more"))
+                        .child(icon("ellipsis", 15.0, th.text_tertiary())),
+                ),
         )
         .child(
             div()
@@ -870,11 +901,17 @@ fn results_panel(analysis: &Analysis, th: Theme) -> Div {
                         .gap(px(8.0))
                         .child(
                             div()
+                                .id("ana-curve-select")
+                                .cursor_pointer()
+                                .on_click(click_action(dispatch, "ana.curve:0"))
                                 .flex_1()
                                 .child(select_box(res.curve_selector.clone(), th)),
                         )
                         .child(
                             div()
+                                .id("ana-sheet-select")
+                                .cursor_pointer()
+                                .on_click(click_action(dispatch, "ana.sheet:0"))
                                 .flex_1()
                                 .child(select_box(res.sheet_selector.clone(), th)),
                         )
@@ -924,7 +961,7 @@ fn results_panel(analysis: &Analysis, th: Theme) -> Div {
         )
 }
 
-pub fn render(analysis: &Analysis, th: Theme) -> Div {
+pub fn render(analysis: &Analysis, th: Theme, dispatch: &ActionDispatch) -> Div {
     let header = div()
         .h(px(54.0))
         .w_full()
@@ -977,9 +1014,9 @@ pub fn render(analysis: &Analysis, th: Theme) -> Div {
         .flex_row()
         .gap(px(12.0))
         .overflow_hidden()
-        .child(tools_rail(analysis, th))
-        .child(setup_panel(analysis, th))
-        .child(results_panel(analysis, th));
+        .child(tools_rail(analysis, th, dispatch))
+        .child(setup_panel(analysis, th, dispatch))
+        .child(results_panel(analysis, th, dispatch));
 
     div()
         .size_full()

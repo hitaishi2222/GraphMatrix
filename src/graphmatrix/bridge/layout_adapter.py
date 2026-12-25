@@ -100,8 +100,12 @@ def figure_layout_dto(
                 "plot_rect": rect_dict(panel.plot_rect),
                 "x_axis": _axis_dto(panel.x_axis),
                 "y_axis": _axis_dto(panel.y_axis),
-                "y2_axis": _axis_dto(panel.y2_axis) if getattr(panel, "y2_axis", None) else None,
-                "legend": _element_dto(panel.legend) if getattr(panel, "legend", None) else None,
+                "y2_axis": _axis_dto(panel.y2_axis)
+                if getattr(panel, "y2_axis", None)
+                else None,
+                "legend": _element_dto(panel.legend)
+                if getattr(panel, "legend", None)
+                else None,
                 "grid_visible": bool(getattr(panel, "grid_visible", False)),
                 "series": [str(s.id) for s in getattr(panel, "series", [])],
             }

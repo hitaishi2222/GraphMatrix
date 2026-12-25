@@ -2,12 +2,15 @@
 //! the shell).
 
 use gpui::prelude::*;
-use gpui::{AnyElement, Div, FontWeight, IntoElement, ParentElement, Styled, div, px, rgb};
+use gpui::{
+    AnyElement, Div, FontWeight, IntoElement, ParentElement, SharedString, Stateful, Styled, div,
+    px, rgb,
+};
 
 use gm_bridge::{Metric, Worksheet};
 use gm_ui::{
-    BadgeTone, FONT_MONO, FONT_SANS, Theme, badge, icon, input_box, micro_small, one_line,
-    select_box,
+    ActionDispatch, BadgeTone, FONT_MONO, FONT_SANS, Theme, badge, click_action, icon, input_box,
+    micro_small, one_line, select_box,
 };
 
 const ROW_H: f32 = 24.0;
@@ -33,7 +36,7 @@ fn role_color(role: &str, th: Theme) -> (gpui::Rgba, gpui::Rgba) {
     }
 }
 
-pub fn render_main(w: &Worksheet, th: Theme) -> Div {
+pub fn render_main(w: &Worksheet, th: Theme, dispatch: &ActionDispatch) -> Div {
     let sel = &w.selection;
     let linked_badge = badge(
         if w.linked {
@@ -77,30 +80,41 @@ pub fn render_main(w: &Worksheet, th: Theme) -> Div {
             20.0,
         ))
         .child(div().flex_1())
-        .child(if w.linked {
-            div()
-                .h(px(20.0))
-                .px(px(7.0))
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(5.0))
-                .rounded(px(5.0))
-                .bg(th.accent_soft())
-                .border_1()
-                .border_color(th.accent_border())
-                .child(div().size(px(5.0)).rounded_full().bg(th.accent()))
-                .child(one_line(
-                    "Linked brushing on",
-                    10.0,
-                    600.0,
-                    th.accent_text(),
-                ))
-        } else {
-            linked_badge
-        })
         .child(
             div()
+                .id("ws-linked")
+                .cursor_pointer()
+                .on_click(click_action(dispatch, "ws.linked"))
+                .child(if w.linked {
+                    div()
+                        .h(px(20.0))
+                        .px(px(7.0))
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(5.0))
+                        .rounded(px(5.0))
+                        .bg(th.accent_soft())
+                        .border_1()
+                        .border_color(th.accent_border())
+                        .child(div().size(px(5.0)).rounded_full().bg(th.accent()))
+                        .child(one_line(
+                            "Linked brushing on",
+                            10.0,
+                            600.0,
+                            th.accent_text(),
+                        ))
+                } else {
+                    linked_badge
+                }),
+        )
+        .child(
+            div()
+                .id("ws-more")
+                .cursor_pointer()
+                .hover(move |s| s.bg(th.bg_hover()))
+                .rounded(px(6.0))
+                .on_click(click_action(dispatch, "ws.more"))
                 .size(px(28.0))
                 .flex()
                 .items_center()
@@ -126,6 +140,9 @@ pub fn render_main(w: &Worksheet, th: Theme) -> Div {
         .border_color(th.border_subtle())
         .child(
             div()
+                .id("ws-active-cell")
+                .cursor_pointer()
+                .on_click(click_action(dispatch, "ws.field:cell"))
                 .w(px(64.0))
                 .h(px(28.0))
                 .rounded(px(6.0))
@@ -143,6 +160,9 @@ pub fn render_main(w: &Worksheet, th: Theme) -> Div {
         )
         .child(
             div()
+                .id("ws-fx")
+                .cursor_pointer()
+                .on_click(click_action(dispatch, "ws.field:formula"))
                 .w(px(30.0))
                 .h(px(28.0))
                 .rounded(px(6.0))
@@ -160,6 +180,9 @@ pub fn render_main(w: &Worksheet, th: Theme) -> Div {
         )
         .child(
             div()
+                .id("ws-formula-input")
+                .cursor_pointer()
+                .on_click(click_action(dispatch, "ws.field:formula"))
                 .flex_1()
                 .h(px(28.0))
                 .rounded(px(6.0))
@@ -191,6 +214,9 @@ pub fn render_main(w: &Worksheet, th: Theme) -> Div {
         )
         .child(
             div()
+                .id("ws-value-box")
+                .cursor_pointer()
+                .on_click(click_action(dispatch, "ws.field:cell"))
                 .w(px(84.0))
                 .h(px(28.0))
                 .rounded(px(6.0))
@@ -213,6 +239,10 @@ pub fn render_main(w: &Worksheet, th: Theme) -> Div {
         )
         .child(
             div()
+                .id("ws-formula-cancel")
+                .cursor_pointer()
+                .hover(move |s| s.bg(th.bg_hover()))
+                .on_click(click_action(dispatch, "ws.formula.cancel"))
                 .size(px(28.0))
                 .rounded(px(6.0))
                 .flex()
@@ -222,6 +252,10 @@ pub fn render_main(w: &Worksheet, th: Theme) -> Div {
         )
         .child(
             div()
+                .id("ws-formula-apply")
+                .cursor_pointer()
+                .hover(move |s| s.bg(th.accent_soft()))
+                .on_click(click_action(dispatch, "ws.formula.apply"))
                 .size(px(28.0))
                 .rounded(px(6.0))
                 .bg(th.accent_soft())
@@ -322,6 +356,9 @@ pub fn render_main(w: &Worksheet, th: Theme) -> Div {
         let units = column.units.clone();
         header_row.push(
             div()
+                .id(SharedString::from(format!("ws-col-header-{index}")))
+                .cursor_pointer()
+                .on_click(click_action(dispatch, format!("ws.col:{index}")))
                 .w(px(width))
                 .h(px(HEADER_H))
                 .flex_none()
@@ -424,6 +461,9 @@ pub fn render_main(w: &Worksheet, th: Theme) -> Div {
             let active = r == sel.active_row && c_index == sel.active_col as usize;
             let tinted = row_selected && in_cols && !active;
             let mut cell = div()
+                .id(SharedString::from(format!("ws-cell-{r}-{c_index}")))
+                .cursor_pointer()
+                .on_click(click_action(dispatch, format!("ws.cell:{r}:{c_index}")))
                 .w(px(width))
                 .h(px(23.0))
                 .flex_none()
@@ -549,7 +589,15 @@ pub fn render_main(w: &Worksheet, th: Theme) -> Div {
         } else {
             div()
         })
-        .when(active, |el| el.child(icon("x", 10.0, th.text_tertiary())))
+        .when(active, |el| {
+            el.child(
+                div()
+                    .id(SharedString::from(format!("ws-tab-close-{name}")))
+                    .cursor_pointer()
+                    .on_click(click_action(dispatch, "ws.delete_sheet"))
+                    .child(icon("x", 10.0, th.text_tertiary())),
+            )
+        })
     };
 
     let mut tabs = div()
@@ -563,11 +611,22 @@ pub fn render_main(w: &Worksheet, th: Theme) -> Div {
         .border_t_1()
         .border_color(th.border_subtle());
     for (i, name) in w.sheet_names.iter().enumerate() {
-        tabs = tabs.child(tab(name, i == 0, None));
+        let active = i == w.sheet_names.iter().position(|s| s == &w.sheet).unwrap_or(0);
+        tabs = tabs.child(
+            div()
+                .id(SharedString::from(format!("ws-tab-{i}")))
+                .cursor_pointer()
+                .on_click(click_action(dispatch, format!("ws.tab:{i}")))
+                .child(tab(name, active, None)),
+        );
     }
     tabs = tabs
         .child(
             div()
+                .id("ws-tab-add")
+                .cursor_pointer()
+                .hover(move |s| s.bg(th.bg_hover()))
+                .on_click(click_action(dispatch, "ws.add_sheet"))
                 .size(px(26.0))
                 .flex()
                 .items_center()
@@ -625,7 +684,7 @@ fn metric_tile(metric: &Metric, th: Theme) -> Div {
         )
 }
 
-pub fn render_inspector(w: &Worksheet, th: Theme) -> Div {
+pub fn render_inspector(w: &Worksheet, th: Theme, dispatch: &ActionDispatch) -> Div {
     let p = &w.column_props;
     let section_label = |label: &'static str| -> Div {
         div()
@@ -654,6 +713,9 @@ pub fn render_inspector(w: &Worksheet, th: Theme) -> Div {
                 )
                 .child(
                     div()
+                        .id("ws-col-name")
+                        .cursor_pointer()
+                        .on_click(click_action(dispatch, "ws.field:name"))
                         .flex_1()
                         .child(input_box(p.name.clone(), th, false, false)),
                 ),
@@ -673,14 +735,21 @@ pub fn render_inspector(w: &Worksheet, th: Theme) -> Div {
                         .text_color(th.text_secondary())
                         .child("Type"),
                 )
-                .child(div().flex_1().child(select_box(
-                    format!(
-                        "{} · {}",
-                        p.kind.chars().next().unwrap_or('Y').to_uppercase(),
-                        p.kind
-                    ),
-                    th,
-                ))),
+                .child(
+                    div()
+                        .id("ws-col-type")
+                        .cursor_pointer()
+                        .on_click(click_action(dispatch, "ws.col_type"))
+                        .flex_1()
+                        .child(select_box(
+                            format!(
+                                "{} · {}",
+                                p.kind.chars().next().unwrap_or('Y').to_uppercase(),
+                                p.kind
+                            ),
+                            th,
+                        )),
+                ),
         )
         .child(
             div()
@@ -699,6 +768,9 @@ pub fn render_inspector(w: &Worksheet, th: Theme) -> Div {
                 )
                 .child(
                     div()
+                        .id("ws-col-units")
+                        .cursor_pointer()
+                        .on_click(click_action(dispatch, "ws.field:units"))
                         .flex_1()
                         .child(input_box(p.units.clone(), th, false, false)),
                 ),
@@ -720,6 +792,9 @@ pub fn render_inspector(w: &Worksheet, th: Theme) -> Div {
                 )
                 .child(
                     div()
+                        .id("ws-col-decimals")
+                        .cursor_pointer()
+                        .on_click(click_action(dispatch, "ws.field:decimals"))
                         .flex_1()
                         .h(px(28.0))
                         .rounded(px(6.0))
@@ -766,6 +841,9 @@ pub fn render_inspector(w: &Worksheet, th: Theme) -> Div {
                 )
                 .child(
                     div()
+                        .id("ws-col-comment")
+                        .cursor_pointer()
+                        .on_click(click_action(dispatch, "ws.field:comment"))
                         .flex_1()
                         .child(input_box(p.comment.clone(), th, false, false)),
                 ),
@@ -822,7 +900,14 @@ pub fn render_inspector(w: &Worksheet, th: Theme) -> Div {
                         .child("B · SIGNAL"),
                 )
                 .child(div().flex_1())
-                .child(icon("panel-right-close", 15.0, th.text_tertiary())),
+                .child(
+                    div()
+                        .id("ws-inspector-close")
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(th.bg_hover()))
+                        .on_click(click_action(dispatch, "ws.inspector.close"))
+                        .child(icon("panel-right-close", 15.0, th.text_tertiary())),
+                ),
         )
         .child(
             div()
@@ -837,6 +922,9 @@ pub fn render_inspector(w: &Worksheet, th: Theme) -> Div {
                 .child(section_label("FORMULA"))
                 .child(
                     div()
+                        .id("ws-formula-display")
+                        .cursor_pointer()
+                        .on_click(click_action(dispatch, "ws.field:formula"))
                         .rounded(px(6.0))
                         .border_1()
                         .border_color(th.border_subtle())
@@ -871,6 +959,10 @@ pub fn render_inspector(w: &Worksheet, th: Theme) -> Div {
                         .gap(px(6.0))
                         .child(
                             div()
+                                .id("ws-formula-preview")
+                                .cursor_pointer()
+                                .hover(move |s| s.bg(th.bg_hover()))
+                                .on_click(click_action(dispatch, "ws.formula.preview"))
                                 .h(px(28.0))
                                 .px(px(14.0))
                                 .flex()
@@ -888,6 +980,10 @@ pub fn render_inspector(w: &Worksheet, th: Theme) -> Div {
                         )
                         .child(
                             div()
+                                .id("ws-formula-commit")
+                                .cursor_pointer()
+                                .hover(move |s| s.bg(th.accent_soft()))
+                                .on_click(click_action(dispatch, "ws.formula.apply"))
                                 .h(px(28.0))
                                 .px(px(14.0))
                                 .flex()
@@ -912,9 +1008,9 @@ pub fn render_inspector(w: &Worksheet, th: Theme) -> Div {
                         .flex()
                         .flex_row()
                         .gap(px(6.0))
-                        .child(fill_box("Start", &p.fill_start, th))
-                        .child(fill_box("Stop", &p.fill_stop, th))
-                        .child(fill_box("Step", &p.fill_step, th)),
+                        .child(fill_box("Start", &p.fill_start, th, dispatch, "ws.field:fill_start"))
+                        .child(fill_box("Stop", &p.fill_stop, th, dispatch, "ws.field:fill_stop"))
+                        .child(fill_box("Step", &p.fill_step, th, dispatch, "ws.field:fill_step")),
                 )
                 .child(
                     div()
@@ -926,6 +1022,10 @@ pub fn render_inspector(w: &Worksheet, th: Theme) -> Div {
                 )
                 .child(
                     div()
+                        .id("ws-fill-column")
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(th.bg_hover()))
+                        .on_click(click_action(dispatch, "ws.fill"))
                         .mt(px(6.0))
                         .h(px(28.0))
                         .w_full()
@@ -950,8 +1050,8 @@ pub fn render_inspector(w: &Worksheet, th: Theme) -> Div {
                         .flex()
                         .flex_row()
                         .gap(px(6.0))
-                        .child(panel_action("arrow-left", "Insert left", th))
-                        .child(panel_action("arrow-right", "Insert right", th)),
+                        .child(panel_action("arrow-left", "Insert left", th, dispatch, "ws.insert_col"))
+                        .child(panel_action("arrow-right", "Insert right", th, dispatch, "ws.insert_col_right")),
                 )
                 .child(div().h(px(6.0)))
                 .child(
@@ -959,12 +1059,16 @@ pub fn render_inspector(w: &Worksheet, th: Theme) -> Div {
                         .flex()
                         .flex_row()
                         .gap(px(6.0))
-                        .child(panel_action("move", "Move left", th))
-                        .child(panel_action("move", "Move right", th)),
+                        .child(panel_action("move", "Move left", th, dispatch, "ws.move_col_left"))
+                        .child(panel_action("move", "Move right", th, dispatch, "ws.move_col_right")),
                 )
                 .child(div().h(px(6.0)))
                 .child(
                     div()
+                        .id("ws-delete-column")
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(th.danger_soft()))
+                        .on_click(click_action(dispatch, "ws.delete_col"))
                         .h(px(28.0))
                         .w_full()
                         .rounded(px(6.0))
@@ -988,8 +1092,17 @@ pub fn render_inspector(w: &Worksheet, th: Theme) -> Div {
         )
 }
 
-fn fill_box(label: &'static str, value: &str, th: Theme) -> Div {
+fn fill_box(
+    label: &'static str,
+    value: &str,
+    th: Theme,
+    dispatch: &ActionDispatch,
+    action: &'static str,
+) -> Stateful<Div> {
     div()
+        .id(SharedString::from(format!("fill-{action}")))
+        .cursor_pointer()
+        .on_click(click_action(dispatch, action))
         .flex_1()
         .h(px(38.0))
         .rounded(px(6.0))
@@ -1016,8 +1129,18 @@ fn fill_box(label: &'static str, value: &str, th: Theme) -> Div {
         )
 }
 
-fn panel_action(icon_name: &'static str, label: &'static str, th: Theme) -> Div {
+fn panel_action(
+    icon_name: &'static str,
+    label: &'static str,
+    th: Theme,
+    dispatch: &ActionDispatch,
+    action: &'static str,
+) -> Stateful<Div> {
     div()
+        .id(SharedString::from(format!("panel-{action}")))
+        .cursor_pointer()
+        .hover(move |s| s.bg(th.bg_hover()))
+        .on_click(click_action(dispatch, action))
         .flex_1()
         .h(px(28.0))
         .rounded(px(6.0))

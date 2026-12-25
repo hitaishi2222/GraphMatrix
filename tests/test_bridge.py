@@ -44,12 +44,20 @@ def test_bridge_modules_are_qt_and_toolkit_free():
         "print(bad)"
     )
     env = dict(os.environ, PYTHONPATH=str(ROOT / "src"))
-    proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=env, check=True)  # noqa: S603
+    proc = subprocess.run(  # noqa: S603
+        [sys.executable, "-c", code],
+        capture_output=True,
+        text=True,
+        env=env,
+        check=True,
+    )
     assert proc.stdout.strip() == "[]"
 
 
 def test_demo_snapshot_matches_golden_contract_fixture(runtime):
-    fixture = json.loads((ROOT / "contracts" / "demo_snapshot.json").read_text(encoding="utf-8"))
+    fixture = json.loads(
+        (ROOT / "contracts" / "demo_snapshot.json").read_text(encoding="utf-8")
+    )
     assert runtime.snapshot_full() == fixture
     assert build_demo_snapshot() == fixture
     assert tuple(fixture) == SNAPSHOT_KEYS
@@ -83,7 +91,9 @@ def test_unknown_method_returns_protocol_error():
 
 def test_graph_apply_updates_revision_and_figure(runtime):
     revision = runtime.revision
-    result = runtime.graph_apply({"fields": {"title": "Relaxation", "x_label": "t (s)"}})
+    result = runtime.graph_apply(
+        {"fields": {"title": "Relaxation", "x_label": "t (s)"}}
+    )
     assert result["revision"] == revision + 1
     assert result["figure"]["title"] == "Relaxation"
     assert result["figure"]["x_label"] == "t (s)"
@@ -112,7 +122,9 @@ def test_analysis_tools_and_peak_run(runtime):
     assert peaks["title"] == "Peak analysis"
     assert any(item["id"] == "prominence" for item in peaks["inputs"])
 
-    result = runtime.analysis_run({"tool": "peaks", "prominence": 0.08, "distance": 6, "width": 0.1})
+    result = runtime.analysis_run(
+        {"tool": "peaks", "prominence": 0.08, "distance": 6, "width": 0.1}
+    )
     assert result["summary"]["Peaks"] == 4
     table = result["tables"]["Peaks"]
     assert len(table) == 5  # header + 4 peaks
@@ -144,7 +156,9 @@ def test_timeline_goto_and_versions(runtime):
     assert step12["state"] == "current"
     created = runtime.versions_create({"name": "v2.0 · test", "step": 12})["version"]
     assert created["name"] == "v2.0 · test"
-    assert runtime.versions_restore({"name": "v2.0 · test"})["restored"] == "v2.0 · test"
+    assert (
+        runtime.versions_restore({"name": "v2.0 · test"})["restored"] == "v2.0 · test"
+    )
     deleted = runtime.versions_delete({"name": "v2.0 · test"})
     assert deleted["deleted"] == 1
 
@@ -158,7 +172,16 @@ def test_layout_adapter_emits_stable_hit_ids():
     assert dto["version"] == LAYOUT_DTO_VERSION
     assert dto["graph"] == "Graph1"
     ids = {element["id"] for element in dto["elements"]}
-    for expected in ("title", "panel:0", "axis:0:x", "axis:0:y", "legend:0", "annotation:0", "plot:0:0", "plot:0:1"):
+    for expected in (
+        "title",
+        "panel:0",
+        "axis:0:x",
+        "axis:0:y",
+        "legend:0",
+        "annotation:0",
+        "plot:0:0",
+        "plot:0:1",
+    ):
         assert expected in ids
     assert dto["panels"] and dto["panels"][0]["plot_rect"]["width"] > 0
     assert dto["series"] and len(dto["series"][0]["points"]) > 10
@@ -168,7 +191,13 @@ def test_layout_adapter_emits_stable_hit_ids():
 def test_export_graph_and_bundle(runtime, tmp_path):
     png = tmp_path / "figure.png"
     result = runtime.export_graph(
-        {"path": str(png), "width_mm": 50, "height_mm": 35, "dpi": 72, "white_background": True}
+        {
+            "path": str(png),
+            "width_mm": 50,
+            "height_mm": 35,
+            "dpi": 72,
+            "white_background": True,
+        }
     )
     assert Path(result["path"]) == png
     assert png.stat().st_size > 1000
@@ -206,7 +235,15 @@ def test_sidecar_framing_handshake_and_snapshot_roundtrip():
     )
     assert proc.stdin is not None and proc.stdout is not None
     try:
-        proc.stdin.write(_frame({"id": 1, "method": "app.handshake", "params": {"protocol_version": PROTOCOL_VERSION}}))
+        proc.stdin.write(
+            _frame(
+                {
+                    "id": 1,
+                    "method": "app.handshake",
+                    "params": {"protocol_version": PROTOCOL_VERSION},
+                }
+            )
+        )
         proc.stdin.write(_frame({"id": 2, "method": "snapshot.full", "params": {}}))
         proc.stdin.write(_frame({"id": 3, "method": "does.not.exist", "params": {}}))
         proc.stdin.flush()

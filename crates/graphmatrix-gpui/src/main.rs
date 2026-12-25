@@ -100,11 +100,11 @@ fn parse_args() -> AppOptions {
     options
 }
 
-fn try_bridge() -> Option<AppSnapshot> {
+fn try_bridge() -> Option<(AppSnapshot, BridgeClient)> {
     let mut client = BridgeClient::spawn().ok()?;
     client.handshake().ok()?;
     let snapshot = client.full_snapshot().ok()?;
-    Some(snapshot)
+    Some((snapshot, client))
 }
 
 fn main() {
@@ -112,24 +112,24 @@ fn main() {
     let use_bridge = std::env::var("GRAPHMATRIX_NO_BRIDGE")
         .map(|v| !(v == "1" || v == "true"))
         .unwrap_or(true);
-    let snapshot = if use_bridge {
+    let (snapshot, bridge) = if use_bridge {
         match try_bridge() {
-            Some(snapshot) => {
+            Some((snapshot, client)) => {
                 eprintln!(
                     "graphmatrix-gpui: connected to Python bridge (revision {})",
                     snapshot.revision
                 );
-                Some(snapshot)
+                (Some(snapshot), Some(client))
             }
             None => {
                 eprintln!(
                     "graphmatrix-gpui: Python bridge unavailable, using embedded demo snapshot"
                 );
-                None
+                (None, None)
             }
         }
     } else {
-        None
+        (None, None)
     };
-    gm_app::open_app(snapshot, options);
+    gm_app::open_app(snapshot, options, bridge);
 }

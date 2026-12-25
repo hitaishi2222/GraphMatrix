@@ -12,7 +12,14 @@ Handler = Callable[[dict[str, Any]], dict[str, Any]]
 #: Method groups advertised in ``app.capabilities``.
 METHOD_GROUPS: dict[str, tuple[str, ...]] = {
     "app": ("app.handshake", "app.capabilities", "prefs.get", "prefs.set"),
-    "project": ("project.new", "project.open", "project.save", "project.save_as", "snapshot.full", "snapshot.delta"),
+    "project": (
+        "project.new",
+        "project.open",
+        "project.save",
+        "project.save_as",
+        "snapshot.full",
+        "snapshot.delta",
+    ),
     "graph": (
         "graph.apply",
         "graph.add_layer",
@@ -58,7 +65,13 @@ METHOD_GROUPS: dict[str, tuple[str, ...]] = {
         "macro.save",
         "macro.run",
     ),
-    "timeline": ("timeline.state", "timeline.goto", "versions.create", "versions.restore", "versions.delete"),
+    "timeline": (
+        "timeline.state",
+        "timeline.goto",
+        "versions.create",
+        "versions.restore",
+        "versions.delete",
+    ),
     "io": (
         "import.preview",
         "import.run",
@@ -98,7 +111,9 @@ class HandlerRegistry:
     def methods(self) -> list[str]:
         return sorted(self._handlers)
 
-    def dispatch(self, method: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+    def dispatch(
+        self, method: str, params: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
         params = params or {}
         if not isinstance(params, dict):
             raise BridgeError("params must be a JSON object", code=-32602)

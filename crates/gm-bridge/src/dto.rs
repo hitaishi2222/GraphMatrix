@@ -197,6 +197,8 @@ pub struct Plot {
     pub symbol: String,
     #[serde(default)]
     pub points: Vec<[f64; 2]>,
+    #[serde(default)]
+    pub hidden: bool,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]

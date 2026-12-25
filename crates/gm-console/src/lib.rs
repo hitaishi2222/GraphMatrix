@@ -1,13 +1,17 @@
 //! Embedded Python console workspace: scripts/macros, transcript, prompt with
 //! completions and the live session inspector.
 
+use gpui::prelude::*;
 use gpui::{
     AnyElement, Div, FontWeight, IntoElement, ParentElement, Rgba, SharedString, Styled, div, px,
     rgb,
 };
 
 use gm_bridge::{Console, ConsoleBlock};
-use gm_ui::{BadgeTone, FONT_MONO, FONT_SANS, Theme, badge, icon, micro_small, one_line};
+use gm_ui::{
+    ActionDispatch, BadgeTone, FONT_MONO, FONT_SANS, Theme, badge, click_action, icon, micro_small,
+    one_line,
+};
 
 fn panel_header(
     icon_name: &'static str,
@@ -36,10 +40,14 @@ fn panel_header(
     row
 }
 
-fn scripts_panel(c: &Console, th: Theme) -> Div {
+fn scripts_panel(c: &Console, th: Theme, dispatch: &ActionDispatch, filter: &str) -> Div {
     let mut list = div().flex().flex_col().pt(px(4.0));
     let mut current_group = "";
-    for card in &c.scripts {
+    let q = filter.trim().to_lowercase();
+    for (idx, card) in c.scripts.iter().enumerate() {
+        if !q.is_empty() && !card.name.to_lowercase().contains(&q) && !card.meta.to_lowercase().contains(&q) {
+            continue;
+        }
         let group = if card.kind == "macro" {
             "MACROS"
         } else {
@@ -84,6 +92,10 @@ fn scripts_panel(c: &Console, th: Theme) -> Div {
             )
         };
         let mut row = div()
+            .id(SharedString::from(format!("con-script-{}", idx)))
+            .cursor_pointer()
+            .hover(move |s| s.bg(th.bg_hover()))
+            .on_click(click_action(dispatch, format!("con.script:{idx}")))
             .h(px(42.0))
             .mx(px(8.0))
             .mb(px(1.0))
@@ -136,6 +148,10 @@ fn scripts_panel(c: &Console, th: Theme) -> Div {
     for (i, entry) in c.history.iter().enumerate() {
         let selected = i == 0;
         let mut row = div()
+            .id(SharedString::from(format!("con-history-{i}")))
+            .cursor_pointer()
+            .hover(move |s| s.bg(th.bg_hover()))
+            .on_click(click_action(dispatch, format!("con.history:{i}")))
             .h(px(24.0))
             .mx(px(8.0))
             .px(px(8.0))
@@ -210,6 +226,10 @@ fn scripts_panel(c: &Console, th: Theme) -> Div {
         )
         .child(
             div()
+                .id("con-open-folder")
+                .cursor_pointer()
+                .hover(move |s| s.bg(th.bg_hover()))
+                .on_click(click_action(dispatch, "con.folder"))
                 .mt(px(2.0))
                 .h(px(26.0))
                 .w_full()
@@ -248,7 +268,13 @@ fn scripts_panel(c: &Console, th: Theme) -> Div {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(icon("plus", 14.0, th.text_tertiary()))
+                    .child(
+                        div()
+                            .id("con-script-add")
+                            .cursor_pointer()
+                            .on_click(click_action(dispatch, "con.script.add"))
+                            .child(icon("plus", 14.0, th.text_tertiary())),
+                    )
                     .into_any_element(),
             ),
         ))
@@ -272,7 +298,26 @@ fn scripts_panel(c: &Console, th: Theme) -> Div {
                         .gap(px(7.0))
                         .px(px(8.0))
                         .child(icon("search", 13.0, th.text_tertiary()))
-                        .child(one_line("Filter scripts…", 11.0, 400.0, th.text_tertiary())),
+                        .child(
+                            div()
+                                .id("con-filter")
+                                .cursor_pointer()
+                                .on_click(click_action(dispatch, "con.field:filter"))
+                                .child(one_line(
+                                    if filter.is_empty() {
+                                        "Filter scripts…".to_string()
+                                    } else {
+                                        format!("{filter}|")
+                                    },
+                                    11.0,
+                                    400.0,
+                                    if filter.is_empty() {
+                                        th.text_tertiary()
+                                    } else {
+                                        th.text_primary()
+                                    },
+                                )),
+                        ),
                 ),
         )
         .child(div().flex_1().min_h(px(0.0)).overflow_hidden().child(list))
@@ -415,7 +460,7 @@ fn mono_table_row(cells: &[String], header: bool, th: Theme) -> Div {
     row
 }
 
-fn console_pane(c: &Console, th: Theme) -> Div {
+fn console_pane(c: &Console, th: Theme, dispatch: &ActionDispatch) -> Div {
     let header = div()
         .h(px(42.0))
         .w_full()
@@ -447,18 +492,28 @@ fn console_pane(c: &Console, th: Theme) -> Div {
         )
         .child(
             div()
+                .id("con-copy")
+                .cursor_pointer()
+                .hover(move |s| s.bg(th.bg_hover()))
+                .on_click(click_action(dispatch, "con.copy"))
                 .size(px(26.0))
                 .flex()
                 .items_center()
                 .justify_center()
+                .rounded(px(6.0))
                 .child(icon("copy", 14.0, th.text_tertiary())),
         )
         .child(
             div()
+                .id("con-trash")
+                .cursor_pointer()
+                .hover(move |s| s.bg(th.bg_hover()))
+                .on_click(click_action(dispatch, "con.trash"))
                 .size(px(26.0))
                 .flex()
                 .items_center()
                 .justify_center()
+                .rounded(px(6.0))
                 .child(icon("trash-2", 14.0, th.text_tertiary())),
         );
 
@@ -558,6 +613,9 @@ fn console_pane(c: &Console, th: Theme) -> Div {
     for (i, s) in c.suggestions.iter().enumerate() {
         let active = i == 0;
         let mut row = div()
+            .id(SharedString::from(format!("con-suggest-{i}")))
+            .cursor_pointer()
+            .on_click(click_action(dispatch, format!("con.suggest:{i}")))
             .h(px(26.0))
             .px(px(8.0))
             .rounded(px(5.0))
@@ -600,6 +658,9 @@ fn console_pane(c: &Console, th: Theme) -> Div {
     }
 
     let input_el = div()
+        .id("con-input")
+        .cursor_pointer()
+        .on_click(click_action(dispatch, "con.input"))
         .absolute()
         .left(px(14.0))
         .right(px(14.0))
@@ -639,6 +700,9 @@ fn console_pane(c: &Console, th: Theme) -> Div {
         .child(div().w(px(2.0)).h(px(18.0)).bg(th.accent()))
         .child(
             div()
+                .id("con-run")
+                .cursor_pointer()
+                .on_click(click_action(dispatch, "con.run"))
                 .h(px(32.0))
                 .px(px(12.0))
                 .rounded(px(6.0))
@@ -719,7 +783,7 @@ fn console_pane(c: &Console, th: Theme) -> Div {
         .child(prompt_area)
 }
 
-fn session_panel(c: &Console, th: Theme) -> Div {
+fn session_panel(c: &Console, th: Theme, dispatch: &ActionDispatch) -> Div {
     let s = &c.session;
     let mut runtime = div()
         .w_full()
@@ -801,9 +865,13 @@ fn session_panel(c: &Console, th: Theme) -> Div {
         .bg(th.bg_input())
         .flex()
         .flex_col();
-    for r in &c.api_refs {
+    for (ri, r) in c.api_refs.iter().enumerate() {
         api_refs = api_refs.child(
             div()
+                .id(SharedString::from(format!("con-api-{ri}")))
+                .cursor_pointer()
+                .hover(move |s| s.bg(th.bg_hover()))
+                .on_click(click_action(dispatch, format!("con.api:{ri}")))
                 .h(px(27.0))
                 .px(px(10.0))
                 .flex()
@@ -943,6 +1011,9 @@ fn session_panel(c: &Console, th: Theme) -> Div {
                         .gap(px(6.0))
                         .child(
                             div()
+                                .id("con-record-session")
+                                .cursor_pointer()
+                                .on_click(click_action(dispatch, "con.record"))
                                 .h(px(28.0))
                                 .px(px(10.0))
                                 .rounded(px(6.0))
@@ -957,10 +1028,18 @@ fn session_panel(c: &Console, th: Theme) -> Div {
                                 .font_weight(FontWeight(600.0))
                                 .text_color(th.amber())
                                 .child(icon("circle-dot", 13.0, th.amber()))
-                                .child("Record"),
+                                .child(if s.recorder_state.contains("REC") {
+                                    "Stop"
+                                } else {
+                                    "Record"
+                                }),
                         )
                         .child(
                             div()
+                                .id("con-run-script")
+                                .cursor_pointer()
+                                .hover(move |s| s.bg(th.bg_hover()))
+                                .on_click(click_action(dispatch, "con.run_script_dialog"))
                                 .flex_1()
                                 .h(px(28.0))
                                 .rounded(px(6.0))
@@ -987,14 +1066,14 @@ fn session_panel(c: &Console, th: Theme) -> Div {
         )
 }
 
-pub fn render(c: &Console, th: Theme) -> Div {
+pub fn render(c: &Console, th: Theme, dispatch: &ActionDispatch, filter: &str) -> Div {
     div()
         .size_full()
         .flex()
         .flex_row()
         .overflow_hidden()
         .bg(th.bg_base())
-        .child(scripts_panel(c, th))
-        .child(console_pane(c, th))
-        .child(session_panel(c, th))
+        .child(scripts_panel(c, th, dispatch, filter))
+        .child(console_pane(c, th, dispatch))
+        .child(session_panel(c, th, dispatch))
 }

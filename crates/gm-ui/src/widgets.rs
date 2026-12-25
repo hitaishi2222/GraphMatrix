@@ -439,3 +439,21 @@ pub fn swatch(hex: u32) -> Div {
         .border_1()
         .border_color(c(0x3A4A60))
 }
+
+/// Callback type used by presentational workspace crates to report user
+/// actions back to the application shell.
+pub type ActionDispatch = std::rc::Rc<dyn Fn(&str, &mut gpui::Window, &mut gpui::App)>;
+
+/// Build an `.on_click(...)` closure that forwards a static action string to
+/// the shell's dispatcher.
+pub fn click_action(
+    dispatch: &ActionDispatch,
+    action: impl Into<String>,
+) -> impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static {
+    let dispatch = dispatch.clone();
+    let action = action.into();
+    move |_event, window, cx| {
+        dispatch(&action, window, cx);
+        cx.stop_propagation();
+    }
+}

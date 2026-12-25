@@ -29,7 +29,9 @@ def _json_default(value: Any) -> Any:
 
 
 def encode_frame(payload: dict[str, Any]) -> bytes:
-    body = json.dumps(payload, ensure_ascii=False, default=_json_default).encode("utf-8")
+    body = json.dumps(payload, ensure_ascii=False, default=_json_default).encode(
+        "utf-8"
+    )
     if len(body) > MAX_FRAME_BYTES:
         raise ValueError("bridge message exceeds maximum frame size")
     return struct.pack("<I", len(body)) + body
@@ -58,11 +60,18 @@ def write_frame(stream: BinaryIO, payload: dict[str, Any]) -> None:
     stream.flush()
 
 
-def handle_message(registry: HandlerRegistry, message: dict[str, Any]) -> dict[str, Any]:
+def handle_message(
+    registry: HandlerRegistry, message: dict[str, Any]
+) -> dict[str, Any]:
     request_id = message.get("id")
     method = message.get("method")
     if not isinstance(method, str) or not method:
-        return {"id": request_id, "ok": False, "error": "missing method", "code": -32600}
+        return {
+            "id": request_id,
+            "ok": False,
+            "error": "missing method",
+            "code": -32600,
+        }
     try:
         result = registry.dispatch(method, message.get("params") or {})
     except BridgeError as exc:
@@ -92,23 +101,43 @@ def serve(
         except EOFError:
             break
         except Exception as exc:  # noqa: BLE001
-            print(f"graphmatrix.bridge: framing error: {exc}", file=sys.stderr, flush=True)
+            print(
+                f"graphmatrix.bridge: framing error: {exc}", file=sys.stderr, flush=True
+            )
             break
         if frame is None:
             break
         try:
             message = json.loads(frame.decode("utf-8"))
         except Exception as exc:  # noqa: BLE001
-            write_frame(out_stream, {"id": None, "ok": False, "error": f"invalid JSON: {exc}", "code": -32700})
+            write_frame(
+                out_stream,
+                {
+                    "id": None,
+                    "ok": False,
+                    "error": f"invalid JSON: {exc}",
+                    "code": -32700,
+                },
+            )
             continue
         if not isinstance(message, dict):
-            write_frame(out_stream, {"id": None, "ok": False, "error": "request must be an object", "code": -32600})
+            write_frame(
+                out_stream,
+                {
+                    "id": None,
+                    "ok": False,
+                    "error": "request must be an object",
+                    "code": -32600,
+                },
+            )
             continue
         response = handle_message(registry, message)
         try:
             write_frame(out_stream, response)
         except Exception as exc:  # noqa: BLE001
-            print(f"graphmatrix.bridge: write error: {exc}", file=sys.stderr, flush=True)
+            print(
+                f"graphmatrix.bridge: write error: {exc}", file=sys.stderr, flush=True
+            )
             break
     return 0
 

@@ -33,7 +33,9 @@ FIELD_TO_TOKEN = {
 
 
 def _palette(name: str) -> dict[str, str]:
-    match = re.search(rf"pub const {name}: Palette = Palette \{{(.*?)\}};", TOKENS, re.S)
+    match = re.search(
+        rf"pub const {name}: Palette = Palette \{{(.*?)\}};", TOKENS, re.S
+    )
     assert match, f"missing {name} palette in tokens.rs"
     return dict(re.findall(r"(\w+):\s*0x([0-9A-Fa-f]{6})", match.group(1)))
 
@@ -43,7 +45,11 @@ def test_rust_dark_and_light_palettes_match_python_design_tokens():
         rust = _palette(rust_name)
         for field, token in FIELD_TO_TOKEN.items():
             assert field in rust, (rust_name, field)
-            assert "#" + rust[field].upper() == python_table[token].upper(), (rust_name, field, token)
+            assert "#" + rust[field].upper() == python_table[token].upper(), (
+                rust_name,
+                field,
+                token,
+            )
     dark = _palette("DARK")
     light = _palette("LIGHT")
     assert "#" + dark["grid_minor"].upper() == design.DARK["canvas.grid"].upper()

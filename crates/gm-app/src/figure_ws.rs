@@ -5,6 +5,8 @@ use gpui::{
     AnyElement, Div, FontWeight, Hsla, IntoElement, MouseButton, ParentElement, SharedString,
     Stateful, Styled, div, px, rgb,
 };
+use std::rc::Rc;
+use gm_ui::ActionDispatch;
 
 use gm_bridge::{Figure, Plot};
 use gm_figure::{FigureLayout, FigureRenderOptions, PAPER_H, PAPER_W, render_paper};
@@ -13,8 +15,8 @@ use gm_ui::{
     segmented, select_box, toggle,
 };
 
-use crate::chrome::on;
-use crate::{Act, GraphMatrixApp};
+use crate::chrome::{on, on_ui};
+use crate::{Act, EditTarget, GraphMatrixApp};
 
 fn parse_hex(value: &str, fallback: u32) -> u32 {
     u32::from_str_radix(value.trim_start_matches('#'), 16).unwrap_or(fallback)
@@ -60,6 +62,7 @@ pub(crate) fn calibration_figure(base: &Figure) -> Figure {
                     [x, f(x)]
                 })
                 .collect(),
+            hidden: false,
         };
     fig.plots = vec![
         make(
@@ -152,7 +155,28 @@ fn field_row(label: &'static str, control: impl IntoElement, th: Theme) -> Div {
         .child(div().flex_1().min_w(px(0.0)).child(control))
 }
 
-fn range_row(label: &'static str, a: String, b: String, th: Theme) -> Div {
+fn editable_range_row(
+    label: &'static str,
+    cx: &mut gpui::Context<GraphMatrixApp>,
+    app: &GraphMatrixApp,
+    left_target: &EditTarget,
+    right_target: &EditTarget,
+    a: String,
+    b: String,
+    th: Theme,
+) -> Div {
+    let left_action = match left_target {
+        EditTarget::FigureXMin => "fig.field:x_min",
+        EditTarget::FigureYMin => "fig.field:y_min",
+        _ => "fig.field:x_min",
+    };
+    let right_action = match right_target {
+        EditTarget::FigureXMax => "fig.field:x_max",
+        EditTarget::FigureYMax => "fig.field:y_max",
+        _ => "fig.field:x_max",
+    };
+    let a_val = edit_value(app, left_target, a);
+    let b_val = edit_value(app, right_target, b);
     div()
         .h(px(28.0))
         .w_full()
@@ -174,13 +198,52 @@ fn range_row(label: &'static str, a: String, b: String, th: Theme) -> Div {
                 .flex_1()
                 .flex()
                 .flex_row()
-                .child(div().w(px(100.0)).child(input_box(a, th, false, true)))
-                .child(div().w(px(100.0)).child(input_box(b, th, false, true))),
+                .child(
+                    div()
+                        .id(SharedString::from(format!("{label}-min")))
+                        .w(px(100.0))
+                        .cursor_pointer()
+                        .on_click(on_ui(cx, left_action))
+                        .child(input_box(a_val, th, editing(app, left_target), true)),
+                )
+                .child(
+                    div()
+                        .id(SharedString::from(format!("{label}-max")))
+                        .w(px(100.0))
+                        .cursor_pointer()
+                        .on_click(on_ui(cx, right_action))
+                        .child(input_box(b_val, th, editing(app, right_target), true)),
+                ),
         )
 }
 
+
 fn inspector_section_fields() -> Div {
     div().flex().flex_col().gap(px(5.0)).pt(px(7.0)).pb(px(6.0))
+}
+
+fn edit_value(app: &GraphMatrixApp, target: &EditTarget, fallback: String) -> String {
+    if let Some(edit) = app.editing.as_ref() {
+        if &edit.target == target {
+            return format!("{}|", edit.text);
+        }
+    }
+    fallback
+}
+
+fn editing(app: &GraphMatrixApp, target: &EditTarget) -> bool {
+    app.editing
+        .as_ref()
+        .map(|e| &e.target == target)
+        .unwrap_or(false)
+}
+
+fn fmt_num(v: f64) -> String {
+    if (v - v.round()).abs() < 1e-9 {
+        format!("{}", v.round() as i64)
+    } else {
+        format!("{v:.3}")
+    }
 }
 
 impl GraphMatrixApp {
@@ -189,7 +252,7 @@ impl GraphMatrixApp {
         let fig = self.display_figure();
         let opts = FigureRenderOptions {
             selected: self.selected_annotation,
-            show_readout: self.show_readout && self.active_tab == 0,
+            show_readout: self.show_readout,
             editing: self.annotation_editing.is_some(),
             edit_text: self.annotation_editing.clone(),
             handle_labels: false,
@@ -214,7 +277,7 @@ impl GraphMatrixApp {
             .bg(th.bg_chrome())
             .border_b_1()
             .border_color(th.border_subtle());
-        for (i, graph) in self.snapshot.project.graphs.iter().enumerate() {
+        for (i, fig_item) in self.figures.iter().enumerate() {
             let active = i == self.active_tab;
             let mut tab = div()
                 .id(SharedString::from(format!("graph-tab-{}", i)))
@@ -246,12 +309,26 @@ impl GraphMatrixApp {
                         } else {
                             th.text_secondary()
                         })
-                        .child(graph.name.clone()),
+                        .child(fig_item.name.clone()),
                 );
             if active {
                 tab = tab
                     .child(div().size(px(5.0)).rounded_full().bg(th.amber()))
-                    .child(icon("x", 10.0, th.text_tertiary()));
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("graph-tab-close-{i}")))
+                            .cursor_pointer()
+                            .on_click(on(cx, Act::CloseTab(i)))
+                            .child(icon("x", 10.0, th.text_tertiary())),
+                    );
+            } else {
+                tab = tab.child(
+                    div()
+                        .id(SharedString::from(format!("graph-tab-x-{i}")))
+                        .cursor_pointer()
+                        .on_click(on(cx, Act::CloseTab(i)))
+                        .child(icon("x", 10.0, th.text_tertiary())),
+                );
             }
             tabs = tabs.child(tab);
         }
@@ -265,7 +342,7 @@ impl GraphMatrixApp {
                     .items_center()
                     .justify_center()
                     .cursor_pointer()
-                    .on_click(on(cx, Act::Status("New graph from data")))
+                    .on_click(on(cx, Act::NewGraph))
                     .child(icon("plus", 13.0, th.text_tertiary())),
             )
             .child(div().flex_1())
@@ -278,36 +355,48 @@ impl GraphMatrixApp {
                     .pr(px(10.0))
                     .child(
                         div()
-                            .h(px(22.0))
-                            .px(px(8.0))
-                            .rounded(px(5.0))
-                            .border_1()
-                            .border_color(th.border_subtle())
-                            .bg(th.bg_input())
-                            .flex()
-                            .items_center()
-                            .font_family(FONT_MONO)
-                            .text_size(px(9.5))
-                            .text_color(th.text_tertiary())
-                            .child(fig.graph_type.to_lowercase()),
+                            .id("fig-type-chip")
+                            .cursor_pointer()
+                            .on_click(on(cx, Act::OpenGraphTypePicker))
+                            .child(
+                                div()
+                                    .h(px(22.0))
+                                    .px(px(8.0))
+                                    .rounded(px(5.0))
+                                    .border_1()
+                                    .border_color(th.border_subtle())
+                                    .bg(th.bg_input())
+                                    .flex()
+                                    .items_center()
+                                    .font_family(FONT_MONO)
+                                    .text_size(px(9.5))
+                                    .text_color(th.text_tertiary())
+                                    .child(fig.graph_type.to_lowercase()),
+                            ),
                     )
                     .child(
                         div()
-                            .h(px(22.0))
-                            .px(px(8.0))
-                            .rounded(px(5.0))
-                            .border_1()
-                            .border_color(th.border_subtle())
-                            .bg(th.bg_input())
-                            .flex()
-                            .items_center()
-                            .font_family(FONT_MONO)
-                            .text_size(px(9.5))
-                            .text_color(th.text_tertiary())
-                            .child(format!(
-                                "{} × {} mm",
-                                fig.width_mm as i32, fig.height_mm as i32
-                            )),
+                            .id("fig-paper-chip")
+                            .cursor_pointer()
+                            .on_click(on(cx, Act::OpenPaperPicker))
+                            .child(
+                                div()
+                                    .h(px(22.0))
+                                    .px(px(8.0))
+                                    .rounded(px(5.0))
+                                    .border_1()
+                                    .border_color(th.border_subtle())
+                                    .bg(th.bg_input())
+                                    .flex()
+                                    .items_center()
+                                    .font_family(FONT_MONO)
+                                    .text_size(px(9.5))
+                                    .text_color(th.text_tertiary())
+                                    .child(format!(
+                                        "{} × {} mm",
+                                        fig.width_mm as i32, fig.height_mm as i32
+                                    )),
+                            ),
                     )
                     .child(
                         div()
@@ -389,10 +478,7 @@ impl GraphMatrixApp {
                 .line_height(px(12.0 * page_z))
                 .text_color(th.text_tertiary())
                 .whitespace_nowrap()
-                .child(format!(
-                    "FIGURE {} · PAPER",
-                    if self.active_tab == 0 { 1 } else { 2 }
-                ))
+                .child(format!("FIGURE {} · PAPER", self.active_tab + 1))
                 .child(format!(
                     "{} × {} mm · {} DPI",
                     fig.width_mm as i32, fig.height_mm as i32, fig.dpi
@@ -516,11 +602,7 @@ impl GraphMatrixApp {
             .child(icon("sliders-horizontal", 15.0, th.text_secondary()))
             .child(one_line("Properties", 12.5, 600.0, th.text_primary()))
             .child(one_line(
-                if self.active_tab == 0 {
-                    "Graph 1"
-                } else {
-                    "Graph 2"
-                },
+                self.active_figure().name.clone(),
                 10.5,
                 400.0,
                 th.text_tertiary(),
@@ -541,40 +623,82 @@ impl GraphMatrixApp {
             );
 
         // FIGURE section.
+        let title_focus = editing(self, &EditTarget::FigureTitle);
         let figure_fields = inspector_section_fields()
             .child(field_row(
                 "Title",
-                input_box(fig.title.clone(), th, false, false),
+                div()
+                    .id("fig-title")
+                    .cursor_pointer()
+                    .on_click(on_ui(cx, "fig.field:title"))
+                    .child(input_box(
+                        edit_value(self, &EditTarget::FigureTitle, fig.title.clone()),
+                        th,
+                        title_focus,
+                        false,
+                    )),
                 th,
             ))
             .child(field_row(
                 "Type",
-                select_box(fig.graph_type.clone(), th),
+                div()
+                    .id("fig-type")
+                    .cursor_pointer()
+                    .on_click(on(cx, Act::OpenGraphTypePicker))
+                    .child(select_box(fig.graph_type.clone(), th)),
                 th,
             ))
             .child(field_row(
                 "Journal",
-                select_box(fig.journal.clone(), th),
+                div()
+                    .id("fig-journal")
+                    .cursor_pointer()
+                    .on_click(on(cx, Act::OpenJournalPicker))
+                    .child(select_box(fig.journal.clone(), th)),
                 th,
             ))
             .child(field_row(
                 "Paper",
-                select_box(fig.paper_label.clone(), th),
+                div()
+                    .id("fig-paper")
+                    .cursor_pointer()
+                    .on_click(on(cx, Act::OpenPaperPicker))
+                    .child(select_box(fig.paper_label.clone(), th)),
                 th,
             ));
 
         // AXES section.
         let x_linear = fig.x_scale != "Log";
         let y_linear = fig.y_scale != "Log";
+        let xlabel_focus = editing(self, &EditTarget::FigureXLabel);
+        let ylabel_focus = editing(self, &EditTarget::FigureYLabel);
         let axes_fields = inspector_section_fields()
             .child(field_row(
                 "X label",
-                input_box(fig.x_label.clone(), th, false, false),
+                div()
+                    .id("fig-xlabel")
+                    .cursor_pointer()
+                    .on_click(on_ui(cx, "fig.field:x_label"))
+                    .child(input_box(
+                        edit_value(self, &EditTarget::FigureXLabel, fig.x_label.clone()),
+                        th,
+                        xlabel_focus,
+                        false,
+                    )),
                 th,
             ))
             .child(field_row(
                 "Y label",
-                input_box(fig.y_label.clone(), th, false, false),
+                div()
+                    .id("fig-ylabel")
+                    .cursor_pointer()
+                    .on_click(on_ui(cx, "fig.field:y_label"))
+                    .child(input_box(
+                        edit_value(self, &EditTarget::FigureYLabel, fig.y_label.clone()),
+                        th,
+                        ylabel_focus,
+                        false,
+                    )),
                 th,
             ))
             .child(field_row(
@@ -595,14 +719,22 @@ impl GraphMatrixApp {
                     .child(segmented("Linear", "Log", y_linear, th)),
                 th,
             ))
-            .child(range_row(
+            .child(editable_range_row(
                 "X range",
-                format!("{}", fig.x_range[0]),
-                format!("{}", fig.x_range[1]),
+                cx,
+                self,
+                &EditTarget::FigureXMin,
+                &EditTarget::FigureXMax,
+                fmt_num(fig.x_range[0]),
+                fmt_num(fig.x_range[1]),
                 th,
             ))
-            .child(range_row(
+            .child(editable_range_row(
                 "Y range",
+                cx,
+                self,
+                &EditTarget::FigureYMin,
+                &EditTarget::FigureYMax,
                 tick_value(fig.y_range[0]),
                 tick_value(fig.y_range[1]),
                 th,
@@ -664,24 +796,55 @@ impl GraphMatrixApp {
                 400.0,
                 th.text_tertiary(),
             ))
-            .child(icon("copy", 13.0, th.text_tertiary()))
-            .child(icon("trash-2", 13.0, th.danger()));
+            .child(
+                div()
+                    .id("ann-copy")
+                    .cursor_pointer()
+                    .on_click(on_ui(cx, "fig.ann_copy"))
+                    .child(icon("copy", 13.0, th.text_tertiary())),
+            )
+            .child(
+                div()
+                    .id("ann-delete")
+                    .cursor_pointer()
+                    .on_click(on_ui(cx, "fig.ann_delete"))
+                    .child(icon("trash-2", 13.0, th.danger())),
+            );
 
+        let ann_text_display = if let Some(buf) = &self.annotation_editing {
+            format!("{buf}|")
+        } else {
+            annotation.text.clone()
+        };
+        let ann_text_focus = self.annotation_editing.is_some();
         let text_input = div()
-            .h(px(28.0))
-            .w_full()
-            .px(px(8.0))
-            .flex()
-            .items_center()
-            .rounded(px(6.0))
-            .border(px(1.25))
-            .border_color(th.accent())
-            .bg(th.bg_input())
-            .font_family(FONT_SANS)
-            .text_size(px(11.5))
-            .text_color(th.text_primary())
-            .child(annotation.text.clone());
+            .id("ann-text")
+            .cursor_pointer()
+            .on_click(on_ui(cx, "fig.field:ann_text"))
+            .child(
+                div()
+                    .h(px(28.0))
+                    .w_full()
+                    .px(px(8.0))
+                    .flex()
+                    .items_center()
+                    .rounded(px(6.0))
+                    .border(px(if ann_text_focus { 2.0 } else { 1.25 }))
+                    .border_color(th.accent())
+                    .bg(th.bg_input())
+                    .font_family(FONT_SANS)
+                    .text_size(px(11.5))
+                    .text_color(th.text_primary())
+                    .whitespace_nowrap()
+                    .overflow_hidden()
+                    .child(ann_text_display),
+            );
 
+        let size_val = edit_value(
+            self,
+            &EditTarget::AnnotationSize,
+            format!("{}", annotation.size as i32),
+        );
         let style_row = div()
             .h(px(28.0))
             .w_full()
@@ -691,55 +854,71 @@ impl GraphMatrixApp {
             .gap(px(6.0))
             .child(
                 div()
-                    .w(px(100.0))
-                    .h(px(28.0))
-                    .rounded(px(6.0))
-                    .border_1()
-                    .border_color(th.border_subtle())
-                    .bg(th.bg_input())
-                    .px(px(8.0))
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(6.0))
+                    .id("ann-size")
+                    .cursor_pointer()
+                    .on_click(on_ui(cx, "fig.field:ann_size"))
                     .child(
                         div()
-                            .flex_1()
-                            .font_family(FONT_MONO)
-                            .text_size(px(11.5))
-                            .text_color(th.text_primary())
-                            .child(format!("{}", annotation.size as i32)),
-                    )
-                    .child(one_line("pt", 10.0, 400.0, th.text_tertiary()))
-                    .child(icon("chevrons-up-down", 12.0, th.text_tertiary())),
+                            .w(px(100.0))
+                            .h(px(28.0))
+                            .rounded(px(6.0))
+                            .border_1()
+                            .border_color(if editing(self, &EditTarget::AnnotationSize) {
+                                th.accent()
+                            } else {
+                                th.border_subtle()
+                            })
+                            .bg(th.bg_input())
+                            .px(px(8.0))
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(6.0))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .font_family(FONT_MONO)
+                                    .text_size(px(11.5))
+                                    .text_color(th.text_primary())
+                                    .child(size_val),
+                            )
+                            .child(one_line("pt", 10.0, 400.0, th.text_tertiary()))
+                            .child(icon("chevrons-up-down", 12.0, th.text_tertiary())),
+                    ),
             )
             .child(
                 div()
-                    .w(px(100.0))
-                    .h(px(28.0))
-                    .rounded(px(6.0))
-                    .border_1()
-                    .border_color(th.border_subtle())
-                    .bg(th.bg_input())
-                    .px(px(8.0))
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(6.0))
+                    .id("ann-color")
+                    .cursor_pointer()
+                    .on_click(on_ui(cx, "fig.field:ann_color"))
                     .child(
                         div()
-                            .size(px(14.0))
-                            .rounded(px(3.0))
-                            .bg(rgb(parse_hex(&annotation.color, 0x18222F)))
+                            .w(px(100.0))
+                            .h(px(28.0))
+                            .rounded(px(6.0))
                             .border_1()
-                            .border_color(th.border_strong()),
-                    )
-                    .child(
-                        div()
-                            .font_family(FONT_MONO)
-                            .text_size(px(10.5))
-                            .text_color(th.text_secondary())
-                            .child(color_hex),
+                            .border_color(th.border_subtle())
+                            .bg(th.bg_input())
+                            .px(px(8.0))
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(6.0))
+                            .child(
+                                div()
+                                    .size(px(14.0))
+                                    .rounded(px(3.0))
+                                    .bg(rgb(parse_hex(&annotation.color, 0x18222F)))
+                                    .border_1()
+                                    .border_color(th.border_strong()),
+                            )
+                            .child(
+                                div()
+                                    .font_family(FONT_MONO)
+                                    .text_size(px(10.5))
+                                    .text_color(th.text_secondary())
+                                    .child(color_hex),
+                            ),
                     ),
             );
 
@@ -780,7 +959,13 @@ impl GraphMatrixApp {
             .flex_row()
             .items_center()
             .gap(px(6.0))
-            .child(icon("eye", 13.0, th.text_secondary()))
+            .child(
+                div()
+                    .id("fig-layer-eye")
+                    .cursor_pointer()
+                    .on_click(on_ui(cx, "fig.layer_eye"))
+                    .child(icon("eye", 13.0, th.text_secondary())),
+            )
             .child(one_line(
                 fig.layer_name.clone(),
                 11.5,
@@ -794,8 +979,20 @@ impl GraphMatrixApp {
                 th,
                 20.0,
             ))
-            .child(icon("plus", 14.0, th.text_secondary()))
-            .child(icon("ellipsis", 14.0, th.text_tertiary()));
+            .child(
+                div()
+                    .id("layer-add")
+                    .cursor_pointer()
+                    .on_click(on_ui(cx, "fig.add_layer"))
+                    .child(icon("plus", 14.0, th.text_secondary())),
+            )
+            .child(
+                div()
+                    .id("layer-more")
+                    .cursor_pointer()
+                    .on_click(on_ui(cx, "fig.remove_layer"))
+                    .child(icon("ellipsis", 14.0, th.text_tertiary())),
+            );
         let _ = &mut layer_header;
 
         let mut layers_fields = inspector_section_fields()
@@ -827,35 +1024,74 @@ impl GraphMatrixApp {
                         .border_color(color),
                 );
             }
-            layers_fields = layers_fields.child(
-                div()
-                    .id(SharedString::from(format!("plot-{}", i)))
-                    .h(px(32.0))
-                    .w_full()
-                    .rounded(px(6.0))
-                    .border_1()
-                    .border_color(th.border_subtle())
-                    .bg(th.bg_input())
-                    .px(px(8.0))
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(8.0))
-                    .cursor_pointer()
-                    .on_click(on(cx, Act::Status("Plot selected")))
-                    .child(glyph)
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.0))
-                            .flex()
-                            .flex_col()
-                            .gap(px(0.0))
-                            .child(one_line(plot.name.clone(), 11.5, 600.0, th.text_primary()))
-                            .child(one_line(plot.style.clone(), 9.0, 400.0, th.text_tertiary())),
-                    )
-                    .child(icon("eye", 13.0, th.text_tertiary())),
+            let legend_display = edit_value(
+                self,
+                &EditTarget::PlotLegend(i),
+                plot.name.clone(),
             );
+            let selected_plot = self.selected_plot == Some(i);
+            let mut row = div()
+                .id(SharedString::from(format!("plot-{}", i)))
+                .h(px(32.0))
+                .w_full()
+                .rounded(px(6.0))
+                .border_1()
+                .border_color(if selected_plot {
+                    th.accent_border()
+                } else {
+                    th.border_subtle()
+                })
+                .when(selected_plot, |d| d.bg(th.accent_soft()))
+                .bg(if selected_plot {
+                    th.accent_soft()
+                } else {
+                    th.bg_input()
+                })
+                .px(px(8.0))
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(8.0))
+                .cursor_pointer()
+                .on_click(on_ui(cx, format!("fig.plot:{i}")))
+                .child(
+                    div()
+                        .id(SharedString::from(format!("plot-color-{i}")))
+                        .cursor_pointer()
+                        .on_click(on_ui(cx, format!("fig.plot_color:{i}")))
+                        .child(glyph),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .flex()
+                        .flex_col()
+                        .gap(px(0.0))
+                        .child(
+                            one_line(legend_display, 11.5, 600.0, th.text_primary())
+                                .whitespace_nowrap()
+                                .overflow_hidden(),
+                        )
+                        .child(one_line(plot.style.clone(), 9.0, 400.0, th.text_tertiary())),
+                )
+                .child(
+                    div()
+                        .id(SharedString::from(format!("plot-eye-{i}")))
+                        .cursor_pointer()
+                        .on_click(on_ui(cx, format!("fig.plot_toggle:{i}")))
+                        .child(icon(
+                            if plot.hidden { "eye-off" } else { "eye" },
+                            13.0,
+                            if plot.hidden {
+                                th.text_muted()
+                            } else {
+                                th.text_tertiary()
+                            },
+                        )),
+                );
+            let _ = &mut row;
+            layers_fields = layers_fields.child(row);
         }
         layers_fields = layers_fields.child(
             div()
@@ -870,7 +1106,7 @@ impl GraphMatrixApp {
                 .justify_center()
                 .gap(px(6.0))
                 .cursor_pointer()
-                .on_click(on(cx, Act::Status("Add plot or layer")))
+                .on_click(on_ui(cx, "fig.add_plot"))
                 .font_family(FONT_SANS)
                 .text_size(px(11.5))
                 .font_weight(FontWeight(500.0))
@@ -894,29 +1130,53 @@ impl GraphMatrixApp {
             .child(
                 div()
                     .px(px(14.0))
-                    .child(section_header("FIGURE", true, th))
-                    .child(figure_fields),
+                    .child(
+                        div()
+                            .id("fig-sec-0")
+                            .cursor_pointer()
+                            .on_click(on_ui(cx, "fig.section:0"))
+                            .child(section_header("FIGURE", self.fig_sections[0], th)),
+                    )
+                    .when(self.fig_sections[0], |d| d.child(figure_fields)),
             )
             .child(div().h(px(1.0)).w_full().flex_none().bg(th.border_subtle()))
             .child(
                 div()
                     .px(px(14.0))
-                    .child(section_header("AXES", true, th))
-                    .child(axes_fields),
+                    .child(
+                        div()
+                            .id("fig-sec-1")
+                            .cursor_pointer()
+                            .on_click(on_ui(cx, "fig.section:1"))
+                            .child(section_header("AXES", self.fig_sections[1], th)),
+                    )
+                    .when(self.fig_sections[1], |d| d.child(axes_fields)),
             )
             .child(div().h(px(1.0)).w_full().flex_none().bg(th.border_subtle()))
             .child(
                 div()
                     .px(px(14.0))
-                    .child(section_header("SELECTION", true, th))
-                    .child(selection_fields),
+                    .child(
+                        div()
+                            .id("fig-sec-2")
+                            .cursor_pointer()
+                            .on_click(on_ui(cx, "fig.section:2"))
+                            .child(section_header("SELECTION", self.fig_sections[2], th)),
+                    )
+                    .when(self.fig_sections[2], |d| d.child(selection_fields)),
             )
             .child(div().h(px(1.0)).w_full().flex_none().bg(th.border_subtle()))
             .child(
                 div()
                     .px(px(14.0))
-                    .child(section_header("LAYERS & PLOTS", true, th))
-                    .child(layers_fields),
+                    .child(
+                        div()
+                            .id("fig-sec-3")
+                            .cursor_pointer()
+                            .on_click(on_ui(cx, "fig.section:3"))
+                            .child(section_header("LAYERS & PLOTS", self.fig_sections[3], th)),
+                    )
+                    .when(self.fig_sections[3], |d| d.child(layers_fields)),
             )
     }
 
@@ -924,9 +1184,15 @@ impl GraphMatrixApp {
         &mut self,
         cx: &mut gpui::Context<Self>,
     ) -> AnyElement {
-        let _ = cx;
         let th = self.theme();
-        let main = gm_worksheet::render_main(&self.snapshot.worksheet, th);
+        let view = cx.entity().downgrade();
+        let dispatch: ActionDispatch = Rc::new(move |id, window, cx| {
+            view.update(cx, |this, cx| {
+                this.handle_ui_action(id, window, cx);
+            })
+            .ok();
+        });
+        let main = gm_worksheet::render_main(&self.snapshot.worksheet, th, &dispatch);
         if self.inspector_open {
             div()
                 .flex_1()
@@ -943,10 +1209,38 @@ impl GraphMatrixApp {
                         .h_full()
                         .border_l_1()
                         .border_color(th.border_subtle())
-                        .child(gm_worksheet::render_inspector(&self.snapshot.worksheet, th)),
+                        .child(gm_worksheet::render_inspector(
+                            &self.snapshot.worksheet,
+                            th,
+                            &dispatch,
+                        )),
                 )
                 .into_any_element()
         } else {
+            let rail = div()
+                .w(px(42.0))
+                .flex_none()
+                .h_full()
+                .bg(th.bg_panel())
+                .border_l_1()
+                .border_color(th.border_subtle())
+                .flex()
+                .flex_col()
+                .items_center()
+                .pt(px(7.0))
+                .child(
+                    div()
+                        .id("ws-inspector-expand")
+                        .size(px(26.0))
+                        .rounded(px(6.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(th.bg_hover()))
+                        .on_click(on(cx, Act::ToggleInspector))
+                        .child(icon("panel-right-open", 15.0, th.accent_text())),
+                );
             div()
                 .flex_1()
                 .min_w(px(0.0))
@@ -955,6 +1249,7 @@ impl GraphMatrixApp {
                 .flex_row()
                 .overflow_hidden()
                 .child(main)
+                .child(rail)
                 .into_any_element()
         }
     }

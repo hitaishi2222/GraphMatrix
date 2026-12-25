@@ -1,9 +1,13 @@
 //! Timeline workspace: branching undo history tree and selected step details.
 
+use gpui::prelude::*;
 use gpui::{AnyElement, Div, FontWeight, IntoElement, ParentElement, Styled, div, px};
 
 use gm_bridge::{Timeline, TimelineStep, UsedBy};
-use gm_ui::{BadgeTone, FONT_MONO, FONT_SANS, Theme, badge, icon, micro_small, one_line};
+use gm_ui::{
+    ActionDispatch, BadgeTone, FONT_MONO, FONT_SANS, Theme, badge, click_action, icon, micro_small,
+    one_line,
+};
 
 fn step_icon(name: &str) -> &'static str {
     match name {
@@ -28,7 +32,8 @@ fn step_row(
     is_last: bool,
     branch: bool,
     timelineless: bool,
-) -> Div {
+    dispatch: &ActionDispatch,
+) -> gpui::Stateful<Div> {
     let side = step.state == "side" || branch;
     let current = step.state == "current";
     let future = step.state == "future";
@@ -159,6 +164,21 @@ fn step_row(
         th.text_tertiary()
     };
     let row = div()
+        .id(gpui::SharedString::from(format!(
+            "tl-step-{}-{}",
+            if branch { "side" } else { "main" },
+            step.number
+        )))
+        .cursor_pointer()
+        .hover(move |s| s.bg(th.bg_hover()))
+        .on_click(click_action(
+            dispatch,
+            format!(
+                "{}:{}",
+                if branch { "tl.branch_step" } else { "tl.step" },
+                step.number
+            ),
+        ))
         .h(px(44.0))
         .w_full()
         .flex()
@@ -236,7 +256,7 @@ fn step_row(
     row
 }
 
-fn history_card(tl: &Timeline, th: Theme) -> Div {
+fn history_card(tl: &Timeline, th: Theme, dispatch: &ActionDispatch, filter: &str) -> Div {
     let header = div()
         .h(px(44.0))
         .w_full()
@@ -293,9 +313,40 @@ fn history_card(tl: &Timeline, th: Theme) -> Div {
                 .gap(px(6.0))
                 .px(px(6.0))
                 .child(icon("search", 12.0, th.text_tertiary()))
-                .child(one_line("Filter steps…", 10.5, 400.0, th.text_tertiary())),
+                .child(
+                    div()
+                        .id("tl-filter")
+                        .cursor_pointer()
+                        .on_click(click_action(dispatch, "tl.field:filter"))
+                        .child(one_line(
+                            if filter.is_empty() {
+                                "Filter steps…".to_string()
+                            } else {
+                                format!("{filter}|")
+                            },
+                            10.5,
+                            400.0,
+                            if filter.is_empty() {
+                                th.text_tertiary()
+                            } else {
+                                th.text_primary()
+                            },
+                        )),
+                ),
         );
 
+    let q = filter.trim().to_lowercase();
+    let shown_count = tl
+        .steps
+        .iter()
+        .chain(tl.side_steps.iter())
+        .filter(|s| {
+            q.is_empty()
+                || s.title.to_lowercase().contains(&q)
+                || s.subtitle.to_lowercase().contains(&q)
+                || s.number.to_lowercase().contains(&q)
+        })
+        .count();
     let mut rows: Vec<AnyElement> = Vec::new();
     rows.push(
         div()
@@ -316,14 +367,26 @@ fn history_card(tl: &Timeline, th: Theme) -> Div {
                     .font_family(FONT_MONO)
                     .text_size(px(9.0))
                     .text_color(th.text_muted())
-                    .child(format!("{} shown", tl.steps.len())),
+                    .child(format!("{shown_count} shown")),
             )
             .into_any_element(),
     );
-    for (i, step) in tl.steps.iter().enumerate() {
+    let main_steps: Vec<&TimelineStep> = tl
+        .steps
+        .iter()
+        .filter(|s| {
+            q.is_empty()
+                || s.title.to_lowercase().contains(&q)
+                || s.subtitle.to_lowercase().contains(&q)
+                || s.number.to_lowercase().contains(&q)
+        })
+        .collect();
+    for (i, step) in main_steps.iter().enumerate() {
         let is_first = i == 0;
-        let is_last = i + 1 == tl.steps.len() && !step.tag.is_empty() || i + 1 == tl.steps.len();
-        rows.push(step_row(step, th, is_first, is_last, false, false).into_any_element());
+        let is_last = i + 1 == main_steps.len();
+        rows.push(
+            step_row(step, th, is_first, is_last, false, false, dispatch).into_any_element(),
+        );
     }
     // Side branch header.
     rows.push(
@@ -354,10 +417,20 @@ fn history_card(tl: &Timeline, th: Theme) -> Div {
             .child(div().w(px(6.0)))
             .into_any_element(),
     );
-    for (i, step) in tl.side_steps.iter().enumerate() {
+    let side_steps: Vec<&TimelineStep> = tl
+        .side_steps
+        .iter()
+        .filter(|s| {
+            q.is_empty()
+                || s.title.to_lowercase().contains(&q)
+                || s.subtitle.to_lowercase().contains(&q)
+                || s.number.to_lowercase().contains(&q)
+        })
+        .collect();
+    for (i, step) in side_steps.iter().enumerate() {
         let is_first = i == 0;
-        let is_last = i + 1 == tl.side_steps.len();
-        rows.push(step_row(step, th, is_first, is_last, true, false).into_any_element());
+        let is_last = i + 1 == side_steps.len();
+        rows.push(step_row(step, th, is_first, is_last, true, false, dispatch).into_any_element());
     }
 
     let footer = div()
@@ -457,7 +530,7 @@ fn affects_card(item: &UsedBy, th: Theme) -> Div {
         .child(icon("arrow-up-right", 12.0, th.text_tertiary()))
 }
 
-fn details_card(tl: &Timeline, th: Theme) -> Div {
+fn details_card(tl: &Timeline, th: Theme, dispatch: &ActionDispatch) -> Div {
     let d = &tl.selected;
     let header = div()
         .h(px(44.0))
@@ -543,14 +616,27 @@ fn details_card(tl: &Timeline, th: Theme) -> Div {
     }
 
     let mut affects = div().flex().flex_col().gap(px(6.0));
-    for item in &d.affects {
-        affects = affects.child(affects_card(item, th));
+    for (ai, item) in d.affects.iter().enumerate() {
+        affects = affects.child(
+            div()
+                .id(gpui::SharedString::from(format!("tl-affect-{ai}")))
+                .cursor_pointer()
+                .on_click(click_action(dispatch, format!("tl.affect:{ai}")))
+                .child(affects_card(item, th)),
+        );
     }
 
     let mut versions = div().flex().flex_col().gap(px(6.0));
     for v in &tl.versions {
         versions = versions.child(
             div()
+                .id(gpui::SharedString::from(format!("tl-version-{}", v.name.replace(' ', "-"))))
+                .cursor_pointer()
+                .hover(move |s| s.bg(th.bg_hover()))
+                .on_click(click_action(
+                    dispatch,
+                    format!("tl.version:{}", v.name.replace(' ', "%20")),
+                ))
                 .h(px(38.0))
                 .w_full()
                 .rounded(px(7.0))
@@ -661,6 +747,9 @@ fn details_card(tl: &Timeline, th: Theme) -> Div {
                 .child(div().h(px(4.0)))
                 .child(
                     div()
+                        .id("tl-create-version")
+                        .cursor_pointer()
+                        .on_click(click_action(dispatch, "tl.create_version"))
                         .h(px(30.0))
                         .w_full()
                         .rounded(px(6.0))
@@ -680,6 +769,10 @@ fn details_card(tl: &Timeline, th: Theme) -> Div {
                 )
                 .child(
                     div()
+                        .id("tl-copy-snippet")
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(th.bg_hover()))
+                        .on_click(click_action(dispatch, "tl.copy_snippet"))
                         .h(px(30.0))
                         .w_full()
                         .rounded(px(6.0))
@@ -707,7 +800,7 @@ fn details_card(tl: &Timeline, th: Theme) -> Div {
         )
 }
 
-pub fn render(tl: &Timeline, th: Theme) -> Div {
+pub fn render(tl: &Timeline, th: Theme, dispatch: &ActionDispatch, filter: &str) -> Div {
     let header = div()
         .h(px(56.0))
         .w_full()
@@ -756,7 +849,7 @@ pub fn render(tl: &Timeline, th: Theme) -> Div {
                 .flex_row()
                 .gap(px(12.0))
                 .overflow_hidden()
-                .child(history_card(tl, th))
-                .child(details_card(tl, th)),
+                .child(history_card(tl, th, dispatch, filter))
+                .child(details_card(tl, th, dispatch)),
         )
 }

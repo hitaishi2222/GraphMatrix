@@ -15,6 +15,8 @@ use gm_ui::{
 
 use crate::chrome::on;
 use crate::{Act, GraphMatrixApp, Workspace};
+use gm_ui::{ActionDispatch, click_action};
+use std::rc::Rc;
 
 fn metric_tile(metric: &Metric, th: Theme) -> Div {
     div()
@@ -65,6 +67,13 @@ impl GraphMatrixApp {
     pub(crate) fn render_explorer_workspace(&mut self, cx: &mut gpui::Context<Self>) -> AnyElement {
         let th = self.theme();
         let snapshot = self.snapshot.clone();
+        let view = cx.entity().downgrade();
+        let dispatch: ActionDispatch = Rc::new(move |id, window, cx| {
+            view.update(cx, |this, cx| {
+                this.handle_ui_action(id, window, cx);
+            })
+            .ok();
+        });
 
         // Header.
         let header = div()
@@ -91,11 +100,18 @@ impl GraphMatrixApp {
             )
             .child(
                 div()
+                    .id("exp-filter")
+                    .cursor_pointer()
+                    .on_click(click_action(&dispatch, "exp.field:filter"))
                     .w(px(236.0))
                     .h(px(30.0))
                     .rounded(px(7.0))
                     .border_1()
-                    .border_color(th.border_subtle())
+                    .border_color(if self.editing.as_ref().map(|e| &e.target) == Some(&crate::EditTarget::ExplorerFilter) {
+                        th.accent()
+                    } else {
+                        th.border_subtle()
+                    })
                     .bg(th.bg_input())
                     .flex()
                     .flex_row()
@@ -108,8 +124,16 @@ impl GraphMatrixApp {
                             .flex_1()
                             .font_family(FONT_SANS)
                             .text_size(px(11.5))
-                            .text_color(th.text_tertiary())
-                            .child("Filter project…"),
+                            .text_color(if self.explorer_filter.is_empty() {
+                                th.text_tertiary()
+                            } else {
+                                th.text_primary()
+                            })
+                            .child(if self.explorer_filter.is_empty() {
+                                "Filter project…".to_string()
+                            } else {
+                                format!("{}|", self.explorer_filter)
+                            }),
                     )
                     .child(
                         div()
@@ -130,7 +154,28 @@ impl GraphMatrixApp {
 
         // Project tree card.
         let mut tree_rows: Vec<AnyElement> = Vec::new();
+        let filter_q = self.explorer_filter.trim().to_lowercase();
+        let mut visible_tree: Vec<gm_bridge::TreeRow> = Vec::new();
+        let mut skip_depth: Option<u32> = None;
         for row in &snapshot.explorer.tree {
+            if let Some(depth) = skip_depth {
+                if row.depth > depth {
+                    continue;
+                }
+                skip_depth = None;
+            }
+            if !filter_q.is_empty()
+                && !row.label.to_lowercase().contains(&filter_q)
+                && !matches!(row.kind.as_str(), "project" | "group" | "workbook")
+            {
+                continue;
+            }
+            if matches!(row.kind.as_str(), "project" | "group" | "workbook") && !row.expanded {
+                skip_depth = Some(row.depth);
+            }
+            visible_tree.push(row.clone());
+        }
+        for row in &visible_tree {
             let kind = row.kind.as_str();
             let selected = row.selected;
             let made: AnyElement = match kind {
@@ -146,7 +191,12 @@ impl GraphMatrixApp {
                     .items_center()
                     .gap(px(6.0))
                     .cursor_pointer()
-                    .child(icon("chevron-down", 12.0, th.text_tertiary()))
+                    .on_click(click_action(&dispatch, format!("exp.tree:project:{}", row.label)))
+                    .child(icon(
+                        if row.expanded { "chevron-down" } else { "chevron-right" },
+                        12.0,
+                        th.text_tertiary(),
+                    ))
                     .child(icon("folder", 13.0, th.text_secondary()))
                     .child(
                         div()
@@ -157,7 +207,13 @@ impl GraphMatrixApp {
                             .text_color(th.text_primary())
                             .child(row.label.clone()),
                     )
-                    .child(icon("ellipsis", 12.0, th.text_tertiary()))
+                    .child(
+                        div()
+                            .id("exp-tree-more")
+                            .cursor_pointer()
+                            .on_click(click_action(&dispatch, "exp.action:more"))
+                            .child(icon("ellipsis", 12.0, th.text_tertiary())),
+                    )
                     .into_any_element(),
                 "group" => div()
                     .id(SharedString::from(format!("tree-group-{}", row.label)))
@@ -169,6 +225,8 @@ impl GraphMatrixApp {
                     .flex_row()
                     .items_center()
                     .justify_between()
+                    .cursor_pointer()
+                    .on_click(click_action(&dispatch, format!("exp.tree:group:{}", row.label)))
                     .child(
                         div()
                             .flex()
@@ -195,25 +253,7 @@ impl GraphMatrixApp {
                     )
                     .into_any_element(),
                 "graph" | "sheet" | "script" => {
-                    let act = if kind == "graph" {
-                        let idx = snapshot
-                            .project
-                            .graphs
-                            .iter()
-                            .position(|g| g.name == row.label)
-                            .unwrap_or(0);
-                        Act::OpenGraph(idx)
-                    } else if kind == "sheet" {
-                        let idx = snapshot
-                            .project
-                            .sheets
-                            .iter()
-                            .position(|s| s.name == row.label)
-                            .unwrap_or(0);
-                        Act::OpenSheet(idx)
-                    } else {
-                        Act::Status("Script selected")
-                    };
+                    let _ = snapshot;
                     let icon_color = if selected {
                         th.accent_text()
                     } else if kind == "script" {
@@ -232,7 +272,7 @@ impl GraphMatrixApp {
                         .items_center()
                         .gap(px(6.0))
                         .cursor_pointer()
-                        .on_click(on(cx, act))
+                        .on_click(click_action(&dispatch, format!("exp.tree:{kind}:{}", row.label)))
                         .child(icon(
                             match kind {
                                 "graph" => "chart-spline",
@@ -290,6 +330,8 @@ impl GraphMatrixApp {
                     .flex_row()
                     .items_center()
                     .gap(px(6.0))
+                    .cursor_pointer()
+                    .on_click(click_action(&dispatch, format!("exp.tree:workbook:{}", row.label)))
                     .child(icon(
                         if row.expanded {
                             "chevron-down"
@@ -361,7 +403,11 @@ impl GraphMatrixApp {
                     .child(one_line("Project tree", 12.5, 600.0, th.text_primary()))
                     .child(div().flex_1())
                     .child(badge(
-                        "2 graphs · 2 workbooks",
+                        format!(
+                            "{} graphs · {} workbooks",
+                            snapshot.project.graphs.len(),
+                            snapshot.project.sheets.len()
+                        ),
                         BadgeTone::Neutral,
                         th,
                         20.0,
@@ -392,7 +438,7 @@ impl GraphMatrixApp {
                     .justify_center()
                     .gap(px(3.0))
                     .child(one_line(
-                        "Object selected · Sheet1",
+                        snapshot.explorer.selected_footer.clone(),
                         10.5,
                         600.0,
                         th.text_secondary(),
@@ -610,15 +656,11 @@ impl GraphMatrixApp {
                         th,
                         Act::Workspace(Workspace::Worksheet),
                     ))
-                    .child(action_btn(
-                        cx,
-                        "exp-plot",
-                        "Plot",
-                        Some("chart-spline"),
-                        ButtonKind::Outline,
-                        th,
-                        Act::Workspace(Workspace::Figure),
-                    ))
+                    .child(
+                        button("exp-plot", "Plot", Some("chart-spline"), ButtonKind::Outline, th)
+                            .flex_none()
+                            .on_click(click_action(&dispatch, "exp.plot_col:0")),
+                    )
                     .child(
                         div()
                             .id("exp-more")
@@ -628,7 +670,7 @@ impl GraphMatrixApp {
                             .items_center()
                             .justify_center()
                             .cursor_pointer()
-                            .on_click(on(cx, Act::Status("More object actions")))
+                            .on_click(click_action(&dispatch, "exp.action:more"))
                             .child(icon("ellipsis", 14.0, th.text_tertiary())),
                     ),
             )
@@ -684,25 +726,17 @@ impl GraphMatrixApp {
                                 th,
                                 Act::Workspace(Workspace::Figure),
                             ))
-                            .child(action_btn(
-                                cx,
-                                "exp-rename",
-                                "Rename",
-                                Some("square-pen"),
-                                ButtonKind::Outline,
-                                th,
-                                Act::Status("Rename object"),
-                            ))
+                            .child(
+                                button("exp-rename", "Rename", Some("square-pen"), ButtonKind::Outline, th)
+                                    .flex_none()
+                                    .on_click(click_action(&dispatch, "exp.action:rename")),
+                            )
                             .child(div().flex_1())
-                            .child(action_btn(
-                                cx,
-                                "exp-delete",
-                                "Delete…",
-                                Some("trash-2"),
-                                ButtonKind::Danger,
-                                th,
-                                Act::Status("Delete worksheet — confirm"),
-                            )),
+                            .child(
+                                button("exp-delete", "Delete…", Some("trash-2"), ButtonKind::Danger, th)
+                                    .flex_none()
+                                    .on_click(click_action(&dispatch, "exp.action:delete")),
+                            ),
                     ),
             );
 
@@ -710,6 +744,9 @@ impl GraphMatrixApp {
         let mut recent_rows: Vec<AnyElement> = Vec::new();
         for (i, recent) in snapshot.explorer.recent.iter().enumerate() {
             let mut row = div()
+                .id(SharedString::from(format!("exp-recent-{i}")))
+                .cursor_pointer()
+                .on_click(click_action(&dispatch, format!("exp.recent:{i}")))
                 .h(px(58.0))
                 .w_full()
                 .flex()
@@ -830,9 +867,18 @@ impl GraphMatrixApp {
                     .child(icon("clock", 15.0, th.text_secondary()))
                     .child(one_line("Recent projects", 12.5, 600.0, th.text_primary()))
                     .child(div().flex_1())
-                    .child(one_line("3 of 8", 10.5, 400.0, th.text_tertiary()))
+                    .child(one_line(
+                        format!("{} recent", snapshot.explorer.recent.len()),
+                        10.5,
+                        400.0,
+                        th.text_tertiary(),
+                    ))
                     .child(
                         div()
+                            .id("exp-clear-recent")
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(th.bg_hover()))
+                            .on_click(on(cx, Act::ClearRecent))
                             .h(px(24.0))
                             .px(px(8.0))
                             .rounded(px(6.0))
@@ -847,7 +893,24 @@ impl GraphMatrixApp {
                             .child("Clear"),
                     ),
             )
-            .child(div().flex().flex_col().children(recent_rows))
+            .child(
+                if recent_rows.is_empty() {
+                    div()
+                        .px(px(14.0))
+                        .py(px(18.0))
+                        .font_family(FONT_SANS)
+                        .text_size(px(11.0))
+                        .text_color(th.text_tertiary())
+                        .child("No recent projects.")
+                        .into_any_element()
+                } else {
+                    div()
+                        .flex()
+                        .flex_col()
+                        .children(recent_rows)
+                        .into_any_element()
+                },
+            )
             .child(div().flex_1())
             .child(
                 div()
@@ -943,7 +1006,7 @@ impl GraphMatrixApp {
         }
 
         let mut used_by = div().flex().flex_col().gap(px(6.0));
-        for item in &snapshot.explorer.used_by {
+        for (ui, item) in snapshot.explorer.used_by.iter().enumerate() {
             let (fg, bg) = if item.tone == "violet" {
                 (th.violet(), th.violet_soft())
             } else {
@@ -951,6 +1014,9 @@ impl GraphMatrixApp {
             };
             used_by = used_by.child(
                 div()
+                    .id(SharedString::from(format!("exp-used-by-{ui}")))
+                    .cursor_pointer()
+                    .on_click(click_action(&dispatch, format!("exp.used_by:{ui}")))
                     .h(px(42.0))
                     .w_full()
                     .rounded(px(8.0))
@@ -1067,16 +1133,29 @@ impl GraphMatrixApp {
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .child(icon("table-2", 18.0, th.accent_text())),
+                                    .child(icon(
+                                        if obj.kind == "GRAPH" {
+                                            "chart-spline"
+                                        } else {
+                                            "table-2"
+                                        },
+                                        18.0,
+                                        th.accent_text(),
+                                    )),
                             )
                             .child(
                                 div()
                                     .flex()
                                     .flex_col()
                                     .gap(px(2.0))
-                                    .child(one_line("Sheet1", 13.0, 600.0, th.text_primary()))
                                     .child(one_line(
-                                        "Worksheet · Book1 · active sheet",
+                                        obj.title.clone(),
+                                        13.0,
+                                        600.0,
+                                        th.text_primary(),
+                                    ))
+                                    .child(one_line(
+                                        format!("{} · {} · selected object", obj.kind, obj.book),
                                         10.5,
                                         400.0,
                                         th.text_tertiary(),
@@ -1097,7 +1176,19 @@ impl GraphMatrixApp {
                                     .text_color(th.text_secondary())
                                     .child("Name"),
                             )
-                            .child(div().flex_1().child(input_box("Sheet1", th, false, false))),
+                            .child(
+                                div()
+                                    .id("exp-name-input")
+                                    .cursor_pointer()
+                                    .on_click(click_action(&dispatch, "exp.field:name"))
+                                    .flex_1()
+                                    .child(input_box(
+                                        snapshot.explorer.object.title.clone(),
+                                        th,
+                                        false,
+                                        false,
+                                    )),
+                            ),
                     )
                     .child(div().h(px(6.0)))
                     .child(
@@ -1115,9 +1206,18 @@ impl GraphMatrixApp {
                             )
                             .child(
                                 div()
+                                    .id("exp-sheet-select")
+                                    .cursor_pointer()
+                                    .on_click(click_action(&dispatch, "exp.next_sheet"))
                                     .flex_1()
                                     .font_family(FONT_MONO)
-                                    .child(select_box("Book1/Sheet1", th)),
+                                    .child(select_box(
+                                        format!(
+                                            "{}/{}",
+                                            snapshot.worksheet.book, snapshot.worksheet.sheet
+                                        ),
+                                        th,
+                                    )),
                             ),
                     )
                     .child(div().h(px(8.0)))
@@ -1152,7 +1252,7 @@ impl GraphMatrixApp {
                                 )
                                 .flex_1()
                                 .justify_center()
-                                .on_click(on(cx, Act::Workspace(Workspace::Figure))),
+                                .on_click(click_action(&dispatch, "exp.plot_col:0")),
                             ),
                     )
                     .child(div().h(px(6.0)))
@@ -1171,7 +1271,7 @@ impl GraphMatrixApp {
                                 )
                                 .flex_1()
                                 .justify_center()
-                                .on_click(on(cx, Act::Status("Rename object"))),
+                                .on_click(click_action(&dispatch, "exp.action:rename")),
                             )
                             .child(
                                 button(
@@ -1183,7 +1283,7 @@ impl GraphMatrixApp {
                                 )
                                 .flex_1()
                                 .justify_center()
-                                .on_click(on(cx, Act::Status("Duplicate object"))),
+                                .on_click(click_action(&dispatch, "exp.action:duplicate")),
                             ),
                     )
                     .child(div().h(px(6.0)))
@@ -1197,7 +1297,7 @@ impl GraphMatrixApp {
                         )
                         .w_full()
                         .justify_center()
-                        .on_click(on(cx, Act::Status("Delete worksheet — confirm"))),
+                        .on_click(click_action(&dispatch, "exp.action:delete")),
                     )
                     .child(div().h(px(10.0)))
                     .child(div().h(px(1.0)).w_full().bg(th.border_subtle()))
@@ -1207,16 +1307,54 @@ impl GraphMatrixApp {
                     .child(used_by),
             );
 
-        div()
-            .flex_1()
-            .min_w(px(0.0))
-            .h_full()
-            .flex()
-            .flex_row()
-            .overflow_hidden()
-            .bg(th.bg_base())
-            .child(main)
-            .child(inspector)
-            .into_any_element()
+        if self.inspector_open {
+            div()
+                .flex_1()
+                .min_w(px(0.0))
+                .h_full()
+                .flex()
+                .flex_row()
+                .overflow_hidden()
+                .bg(th.bg_base())
+                .child(main)
+                .child(inspector)
+                .into_any_element()
+        } else {
+            let rail = div()
+                .w(px(42.0))
+                .flex_none()
+                .h_full()
+                .bg(th.bg_panel())
+                .border_l_1()
+                .border_color(th.border_subtle())
+                .flex()
+                .flex_col()
+                .items_center()
+                .pt(px(7.0))
+                .child(
+                    div()
+                        .id("exp-inspector-expand")
+                        .size(px(26.0))
+                        .rounded(px(6.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(th.bg_hover()))
+                        .on_click(on(cx, Act::ToggleInspector))
+                        .child(icon("panel-right-open", 15.0, th.accent_text())),
+                );
+            div()
+                .flex_1()
+                .min_w(px(0.0))
+                .h_full()
+                .flex()
+                .flex_row()
+                .overflow_hidden()
+                .bg(th.bg_base())
+                .child(main)
+                .child(rail)
+                .into_any_element()
+        }
     }
 }

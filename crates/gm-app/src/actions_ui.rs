@@ -1,0 +1,2322 @@
+//! UI action dispatch and panel-level features for analysis, explorer and
+//! graph editing.
+
+use gpui::{Context, Window};
+use gm_bridge::{Column, Plot};
+use serde_json::{Value, json};
+
+use crate::{
+    Act, ConfirmAction, ConfirmModal, EditTarget, FormAction, FormField, GraphMatrixApp,
+    InfoModal, Modal, ModalForm, PickerAction, PickerModal, PreferencesModal, Tool, Workspace,
+};
+
+fn analysis_form_for(id: &str, app: &GraphMatrixApp) -> Vec<gm_bridge::FormItem> {
+    let ws = &app.snapshot.worksheet;
+    let sheet = format!("{} / {}", ws.book, ws.sheet);
+    let x_col = ws
+        .columns
+        .iter()
+        .find(|c| c.role == "X")
+        .or_else(|| ws.columns.first())
+        .map(|c| format!("{} · {}", c.name, c.units))
+        .unwrap_or_else(|| "X".into());
+    let y_col = ws
+        .columns
+        .iter()
+        .skip(1)
+        .map(|c| format!("{} · {}", c.name, c.units))
+        .next()
+        .unwrap_or_else(|| "Signal · a.u.".into());
+    let item = |kind: &str, label: &str, value: &str, unit: &str| gm_bridge::FormItem {
+        kind: kind.into(),
+        label: label.into(),
+        value: value.into(),
+        unit: unit.into(),
+    };
+    let mut form = vec![
+        item("section", "INPUT DATA", "", ""),
+        item("select", "Sheet", &sheet, ""),
+        item("select", "X column", &x_col, ""),
+        item("select", "Y column", &y_col, ""),
+        item("section", "METHOD", "", ""),
+    ];
+    match id {
+        "peaks" | "deconv" => {
+            form.push(item("select", "Detect", "Prominence & width", ""));
+            form.push(item("select", "Baseline", "SNIP · 32 pts", ""));
+            form.push(item("select", "Smoothing", "Savitzky–Golay (11, 3)", ""));
+            form.push(item("section", "PARAMETERS", "", ""));
+            form.push(item("number", "Prominence", "0.08", "a.u."));
+            form.push(item("number", "Min distance", "6", "pts"));
+            form.push(item("number", "Min width", "0.10", "s"));
+            form.push(item("number", "Max peaks", "8", "peaks"));
+        }
+        "linear" => {
+            form.push(item("select", "Fit", "Ordinary least squares", ""));
+            form.push(item("section", "PARAMETERS", "", ""));
+            form.push(item("number", "Confidence", "0.95", "level"));
+        }
+        "nls" => {
+            form.push(item("select", "Model", "pseudo-Voigt", ""));
+            form.push(item("select", "Loss", "linear", ""));
+            form.push(item("section", "PARAMETERS", "", ""));
+            form.push(item("number", "Max iterations", "200", "iter"));
+        }
+        "smooth" | "signals" => {
+            form.push(item("select", "Method", "Savitzky–Golay", ""));
+            form.push(item("section", "PARAMETERS", "", ""));
+            form.push(item("number", "Window", "11", "pts"));
+            form.push(item("number", "Order", "3", "poly"));
+        }
+        "describe" => {
+            form.push(item("select", "Summary", "Full statistics", ""));
+            form.push(item("section", "PARAMETERS", "", ""));
+            form.push(item("number", "Quantiles", "4", "q"));
+        }
+        "correlate" => {
+            form.push(item("select", "Method", "Pearson", ""));
+            form.push(item("section", "PARAMETERS", "", ""));
+            form.push(item("number", "Threshold", "0.05", "p"));
+        }
+        "histogram" => {
+            form.push(item("select", "Bins", "Sturges", ""));
+            form.push(item("section", "PARAMETERS", "", ""));
+            form.push(item("number", "Bin count", "20", "bins"));
+        }
+        "slope" => {
+            form.push(item("select", "Window", "Selected range", ""));
+            form.push(item("section", "PARAMETERS", "", ""));
+            form.push(item("number", "Start", "0", "s"));
+            form.push(item("number", "Stop", "10", "s"));
+        }
+        "anova" => {
+            form.push(item("select", "Test", "One-way ANOVA", ""));
+            form.push(item("section", "PARAMETERS", "", ""));
+            form.push(item("number", "Alpha", "0.05", "level"));
+        }
+        "batch" => {
+            form.push(item("select", "Scope", "All sheets", ""));
+            form.push(item("section", "PARAMETERS", "", ""));
+            form.push(item("number", "Max rows", "10000", "rows"));
+        }
+        _ => {
+            form.push(item("select", "Method", "Default", ""));
+            form.push(item("section", "PARAMETERS", "", ""));
+            form.push(item("number", "Max iterations", "100", "iter"));
+        }
+    }
+    form
+}
+
+fn analysis_toggles_for(id: &str) -> Vec<gm_bridge::ToggleItem> {
+    let toggle = |label: &str, on: bool| gm_bridge::ToggleItem {
+        label: label.into(),
+        on,
+    };
+    match id {
+        "peaks" | "deconv" => vec![
+            toggle("Subtract baseline", true),
+            toggle("Detect negative peaks", false),
+            toggle("Refine peak centres", true),
+        ],
+        _ => vec![toggle("Subtract baseline", false)],
+    }
+}
+
+impl GraphMatrixApp {
+    pub(crate) fn apply_with_window(
+        &mut self,
+        act: Act,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        window.focus(&self.focus_handle);
+        if let Some(edit) = self.editing.take() {
+            self.commit_edit(edit, cx);
+        }
+        match act {
+            Act::MinimizeWindow => {
+                window.minimize_window();
+                return;
+            }
+            Act::MaximizeWindow => {
+                window.zoom_window();
+                return;
+            }
+            Act::CloseWindow => {
+                window.remove_window();
+                return;
+            }
+            _ => {}
+        }
+        self.apply_act(act, cx);
+    }
+
+    pub(crate) fn apply_act(&mut self, act: Act, cx: &mut Context<Self>) {
+        match act {
+            Act::ToggleMenu(menu) => {
+                self.open_menu = if self.open_menu == Some(menu) {
+                    None
+                } else {
+                    Some(menu)
+                };
+                self.export_open = false;
+                self.modal = None;
+            }
+            Act::CloseMenu => self.open_menu = None,
+            Act::CloseExport => self.export_open = false,
+            Act::OpenExport => {
+                self.open_menu = None;
+                self.export_open = true;
+            }
+            Act::Workspace(ws) => {
+                self.workspace = ws;
+                self.open_menu = None;
+                self.modal = None;
+                self.status_message = None;
+                self.pan_drag = None;
+                self.page_pan_drag = None;
+                self.dragging = None;
+                self.space_held = false;
+                self.editing = None;
+            }
+            Act::Tool(tool) => {
+                self.active_tool = tool;
+                if tool == Tool::Text {
+                    self.selected_annotation = true;
+                }
+            }
+            Act::ToggleInspector => self.inspector_open = !self.inspector_open,
+            Act::ToggleReadout => self.show_readout = !self.show_readout,
+            Act::ToggleGrid => self.show_grid = !self.show_grid,
+            Act::ToggleTheme => self.light = !self.light,
+            Act::SetTheme(light) => self.light = light,
+            Act::SelectTab(tab) => self.switch_graph(tab, cx),
+            Act::CloseTab(tab) => {
+                self.modal = Some(Modal::Confirm(ConfirmModal {
+                    title: "Close graph".into(),
+                    message: format!(
+                        "Close “{}” and remove it from this project?",
+                        self.figures
+                            .get(tab)
+                            .map(|f| f.name.clone())
+                            .unwrap_or_default()
+                    ),
+                    action: ConfirmAction::CloseGraph(tab),
+                }));
+            }
+            Act::NewGraph => self.new_graph(cx),
+            Act::GraphType(idx) => {
+                let names = [
+                    "Simple panel",
+                    "Stack (vertical)",
+                    "Stacked line",
+                    "Double Y (2Y)",
+                    "X-Twin",
+                    "Grid (m × n)",
+                ];
+                if let Some(name) = names.get(idx) {
+                    self.push_undo();
+                    self.active_figure_mut().graph_type = (*name).to_string();
+                    self.bridge_best_effort("graph.apply", json!({"fields": {"graph_type": name}}));
+                    self.mark_dirty();
+                    self.status_message = Some(format!("Graph type → {name}"));
+                }
+                self.open_menu = None;
+            }
+            Act::ToggleLegend => {
+                self.push_undo();
+                let value = {
+                    let fig = self.active_figure_mut();
+                    fig.show_legend = !fig.show_legend;
+                    fig.show_legend
+                };
+                self.bridge_best_effort("graph.apply", json!({"fields": {"show_legend": value}}));
+                self.mark_dirty();
+            }
+            Act::ToggleMinorTicks => {
+                self.push_undo();
+                let value = {
+                    let fig = self.active_figure_mut();
+                    fig.show_minor_ticks = !fig.show_minor_ticks;
+                    fig.show_minor_ticks
+                };
+                self.bridge_best_effort("graph.apply", json!({"fields": {"minor_ticks": value}}));
+                self.mark_dirty();
+            }
+            Act::ToggleYAxis => {
+                self.push_undo();
+                let value = {
+                    let fig = self.active_figure_mut();
+                    fig.show_y_axis = !fig.show_y_axis;
+                    fig.show_y_axis
+                };
+                self.bridge_best_effort("graph.apply", json!({"fields": {"show_y_axis": value}}));
+                self.mark_dirty();
+            }
+            Act::ToggleBold => {
+                self.push_undo();
+                let fig = self.active_figure_mut();
+                fig.annotation.bold = !fig.annotation.bold;
+                self.mark_dirty();
+            }
+            Act::ToggleLeader => {
+                self.push_undo();
+                let fig = self.active_figure_mut();
+                fig.annotation.leader = !fig.annotation.leader;
+                self.mark_dirty();
+            }
+            Act::ToggleXScale => {
+                self.push_undo();
+                let value = {
+                    let fig = self.active_figure_mut();
+                    fig.x_scale = if fig.x_scale == "Linear" {
+                        "Log".into()
+                    } else {
+                        "Linear".into()
+                    };
+                    fig.x_scale.clone()
+                };
+                self.bridge_best_effort("graph.apply", json!({"fields": {"x_scale": value}}));
+                self.mark_dirty();
+            }
+            Act::ToggleYScale => {
+                self.push_undo();
+                let value = {
+                    let fig = self.active_figure_mut();
+                    fig.y_scale = if fig.y_scale == "Linear" {
+                        "Log".into()
+                    } else {
+                        "Linear".into()
+                    };
+                    fig.y_scale.clone()
+                };
+                self.bridge_best_effort("graph.apply", json!({"fields": {"y_scale": value}}));
+                self.mark_dirty();
+            }
+            Act::ToggleExportFlag(bit) => {
+                let e = &mut self.snapshot.export;
+                match bit {
+                    0 => e.preserve_zoom = !e.preserve_zoom,
+                    1 => e.transparent = !e.transparent,
+                    2 => e.white_print = !e.white_print,
+                    3 => e.include_grid = !e.include_grid,
+                    4 => e.match_aspect = !e.match_aspect,
+                    _ => {}
+                }
+            }
+            Act::SetExportFormat(idx) => {
+                if let Some(fmt) = self.snapshot.export.formats.get(idx).cloned() {
+                    self.export_format = idx;
+                    self.snapshot.export.active_format = fmt.id.clone();
+                    for (i, f) in self.snapshot.export.formats.iter_mut().enumerate() {
+                        f.active = i == idx;
+                    }
+                    if let Some(path) = self.snapshot.export.save_to.rsplit_once('.') {
+                        self.snapshot.export.save_to = format!("{}.{}", path.0, fmt.id.as_str());
+                    }
+                }
+            }
+            Act::SelectWorksheetCell(row, col) => self.select_cell(row, col, cx),
+            Act::OpenGraph(index) => self.switch_graph(index, cx),
+            Act::OpenSheet(index) => self.switch_sheet(index, cx),
+            Act::ZoomIn => self.zoom = (self.zoom + 25).min(800),
+            Act::ZoomOut => self.zoom = self.zoom.saturating_sub(25).max(25),
+            Act::ZoomFit => {
+                self.zoom = 100;
+                self.pan = (0.0, 0.0);
+                self.pan_drag = None;
+                self.reset_page_view();
+                self.status_message = Some("Figure fitted to window".into());
+            }
+            Act::ClearConsole => self.clear_console(cx),
+            Act::Noop => {}
+            Act::ConfirmExport => self.export_figure(cx),
+            Act::Status(text) => {
+                self.status_message = Some(text.to_string());
+                self.open_menu = None;
+            }
+            Act::SaveProject => {
+                self.save_project_to(None, cx);
+            }
+            Act::SaveProjectAs => self.save_project_as(cx),
+            Act::NewProject => self.new_project(cx),
+            Act::OpenProject => {
+                self.modal = Some(Modal::Form(ModalForm {
+                    title: "Open project".into(),
+                    intro: "Enter the project path (.rsproj).".into(),
+                    fields: vec![FormField {
+                        label: "Project path".into(),
+                        value: self.snapshot.project.path.clone(),
+                        mono: true,
+                    }],
+                    active: 0,
+                    action: FormAction::OpenProject,
+                    result: None,
+                }));
+            }
+            Act::ShowPreferences => self.open_preferences_modal(),
+            Act::ShowShortcuts => {
+                self.modal = Some(Modal::Info(InfoModal {
+                    title: "Keyboard shortcuts".into(),
+                    lines: vec![
+                        "⌘K · Command palette".into(),
+                        "⌘S / ⌘⇧S · Save / Save as".into(),
+                        "⌘O / ⌘N · Open / New project".into(),
+                        "⌘E · Export figure".into(),
+                        "⌘Z / ⌘⇧Z · Undo / Redo".into(),
+                        "⌘C / ⌘X / ⌘V / Del · Copy / Cut / Paste / Delete".into(),
+                        "⌘1 … ⌘6 · Switch workspace".into(),
+                        "⌘0 / ⌘+ / ⌘− · Fit / Zoom in / Zoom out".into(),
+                        "Space + drag · Pan figure · Scroll · Zoom".into(),
+                        "F2 / Enter · Edit annotation or cell · Esc cancel".into(),
+                        "⌘, · Preferences".into(),
+                    ],
+                }));
+            }
+            Act::ShowDocs => {
+                self.modal = Some(Modal::Info(InfoModal {
+                    title: "GraphMatrix documentation".into(),
+                    lines: vec![
+                        "GraphMatrix is a scientific data analysis and graphing GUI.".into(),
+                        "Workspaces: Figure, Worksheet, Explorer, Analysis, Console, Timeline.".into(),
+                        "Import CSV/TSV/Excel data via File → Import data.".into(),
+                        "Analysis tools produce result tables you can add as columns or plot.".into(),
+                        "The embedded Python console exposes the GraphMatrixAPI (api, np).".into(),
+                        "See docs/USAGE.md and docs/RUST_GPUI.md in the repository.".into(),
+                    ],
+                }));
+            }
+            Act::ShowAbout => {
+                self.modal = Some(Modal::Info(InfoModal {
+                    title: "About GraphMatrix".into(),
+                    lines: vec![
+                        "GraphMatrix 0.1 — Rust GPUI frontend".into(),
+                        "Precision Instrument design system".into(),
+                        "Scientific core: Python bridge sidecar".into(),
+                        format!("Project: {}", self.snapshot.project.name),
+                        format!(
+                            "Bridge: {}",
+                            if self.bridge.is_some() {
+                                "connected"
+                            } else {
+                                "offline (embedded demo)"
+                            }
+                        ),
+                    ],
+                }));
+            }
+            Act::ShowCommandPalette => {
+                self.modal = Some(Modal::Palette(crate::PaletteModal {
+                    query: String::new(),
+                    selected: 0,
+                }));
+            }
+            Act::ShowExportAll => self.export_all_graphs(cx),
+            Act::Undo => self.do_undo(cx),
+            Act::Redo => self.do_redo(cx),
+            Act::Cut => self.edit_cut(cx),
+            Act::Copy => self.edit_copy(cx),
+            Act::Paste => self.edit_paste(cx),
+            Act::DeleteSelection => self.delete_selection(cx),
+            Act::AddWorkbook => self.add_workbook(cx),
+            Act::AddSheet => self.add_sheet(cx),
+            Act::ImportData => {
+                self.modal = Some(Modal::Form(ModalForm {
+                    title: "Import data".into(),
+                    intro: "Enter a CSV or TSV file path to import as a new worksheet.".into(),
+                    fields: vec![FormField {
+                        label: "File path".into(),
+                        value: String::new(),
+                        mono: true,
+                    }],
+                    active: 0,
+                    action: FormAction::ImportData,
+                    result: None,
+                }));
+            }
+            Act::ExportCsv => self.export_worksheet_csv(cx),
+            Act::AddSampleData => self.add_sample_data(cx),
+            Act::AnalysisTool(id) => {
+                self.select_analysis_tool(id);
+                self.workspace = Workspace::Analysis;
+            }
+            Act::OpenRecent(index) => {
+                let recent = self
+                    .snapshot
+                    .project
+                    .recent
+                    .get(index)
+                    .cloned()
+                    .or_else(|| self.snapshot.explorer.recent.get(index).cloned());
+                if let Some(recent) = recent {
+                    if !recent.open {
+                        self.open_project_path(&recent.path, cx);
+                    } else {
+                        self.status_message = Some(format!("{} is already open", recent.name));
+                    }
+                }
+            }
+            Act::ToggleProjectSwitcher => {
+                let mut options = vec!["New project…".to_string(), "Open project…".to_string()];
+                options.extend(self.snapshot.project.recent.iter().map(|r| r.name.clone()));
+                options.extend(
+                    self.snapshot
+                        .explorer
+                        .recent
+                        .iter()
+                        .filter(|r| !self.snapshot.project.recent.iter().any(|p| p.name == r.name))
+                        .map(|r| r.name.clone()),
+                );
+                self.modal = Some(Modal::Picker(PickerModal {
+                    title: "Project".into(),
+                    options,
+                    current: 0,
+                    action: PickerAction::ProjectPicker,
+                }));
+            }
+            Act::ToggleLiveFeed => self.toggle_live(cx),
+            Act::AddLayer => self.add_layer(cx),
+            Act::AddPlot => self.open_add_plot_modal(),
+            Act::AddAnnotation => self.add_annotation(cx),
+            Act::AddHLine => self.add_refline("h", cx),
+            Act::AddVLine => self.add_refline("v", cx),
+            Act::SaveTemplate => {
+                self.modal = Some(Modal::Form(ModalForm {
+                    title: "Save style template".into(),
+                    intro: "Save the active graph style as a reusable template.".into(),
+                    fields: vec![
+                        FormField {
+                            label: "Template name".into(),
+                            value: self.active_figure().title.clone(),
+                            mono: false,
+                        },
+                        FormField {
+                            label: "Path".into(),
+                            value: "style.gmtemplate".into(),
+                            mono: true,
+                        },
+                    ],
+                    active: 0,
+                    action: FormAction::TemplateSave,
+                    result: None,
+                }));
+            }
+            Act::ApplyTemplate => {
+                self.modal = Some(Modal::Form(ModalForm {
+                    title: "Apply style template".into(),
+                    intro: "Enter the template file path to apply to the active graph.".into(),
+                    fields: vec![FormField {
+                        label: "Template path".into(),
+                        value: "style.gmtemplate".into(),
+                        mono: true,
+                    }],
+                    active: 0,
+                    action: FormAction::TemplateApply,
+                    result: None,
+                }));
+            }
+            Act::OpenJournalPicker => self.open_picker(
+                "Journal preset",
+                PickerAction::JournalPreset,
+                &[
+                    "Nature · 1 column",
+                    "Science · 1 column",
+                    "Nature · 2 column",
+                    "Science · 2 column",
+                    "IEEE · 1 column",
+                    "IEEE · 2 column",
+                    "ACS · 1 column",
+                    "ACS · 2 column",
+                    "Default · 1 column",
+                ],
+            ),
+            Act::OpenThemePicker => self.open_picker(
+                "Plot theme",
+                PickerAction::PlotTheme,
+                &[
+                    "Classic",
+                    "Precision Instrument",
+                    "Colorblind-safe",
+                    "Monochrome",
+                    "Solarized",
+                ],
+            ),
+            Act::OpenPaperPicker => self.open_picker(
+                "Paper size",
+                PickerAction::FigurePaper,
+                &[
+                    "Light · 180 × 120 mm",
+                    "Dark · 180 × 120 mm",
+                    "White · 180 × 120 mm",
+                    "Light · 90 × 60 mm",
+                    "Dark · 90 × 60 mm",
+                    "A4 · 210 × 297 mm",
+                    "Letter · 216 × 279 mm",
+                ],
+            ),
+            Act::OpenGraphTypePicker => self.open_picker(
+                "Graph type",
+                PickerAction::GraphType,
+                &[
+                    "Simple panel",
+                    "Stack (vertical)",
+                    "Stacked line",
+                    "Double Y (2Y)",
+                    "X-Twin",
+                    "Grid (m × n)",
+                ],
+            ),
+            Act::OpenPalettePicker => self.open_picker(
+                "Series palette",
+                PickerAction::PlotTheme,
+                &[
+                    "Precision Instrument",
+                    "Colorblind-safe",
+                    "Monochrome",
+                    "Solarized",
+                    "Vivid",
+                ],
+            ),
+            Act::ShowResultsLog => self.show_results_log(),
+            Act::ShowDigitize => {
+                self.modal = Some(Modal::Form(ModalForm {
+                    title: "Digitize from image".into(),
+                    intro: "Extract (x, y) points from a plot image.".into(),
+                    fields: vec![FormField {
+                        label: "Image path".into(),
+                        value: String::new(),
+                        mono: true,
+                    }],
+                    active: 0,
+                    action: FormAction::Digitize,
+                    result: None,
+                }));
+            }
+            Act::ShowLiveData => {
+                let live = &self.snapshot.project.live;
+                self.modal = Some(Modal::Form(ModalForm {
+                    title: "Live data".into(),
+                    intro: "Configure the file/sensor source feeding the active worksheet.".into(),
+                    fields: vec![
+                        FormField {
+                            label: "Source".into(),
+                            value: live.source.clone(),
+                            mono: true,
+                        },
+                        FormField {
+                            label: "Target".into(),
+                            value: live.target.clone(),
+                            mono: false,
+                        },
+                        FormField {
+                            label: "Rate (Hz)".into(),
+                            value: "2".into(),
+                            mono: true,
+                        },
+                        FormField {
+                            label: "Batch rows".into(),
+                            value: "100".into(),
+                            mono: true,
+                        },
+                    ],
+                    active: 0,
+                    action: FormAction::LiveStart,
+                    result: None,
+                }));
+            }
+            Act::ShowBatchImport => {
+                self.modal = Some(Modal::Form(ModalForm {
+                    title: "Batch import".into(),
+                    intro: "Comma-separated list of CSV/TSV files.".into(),
+                    fields: vec![FormField {
+                        label: "Files".into(),
+                        value: String::new(),
+                        mono: true,
+                    }],
+                    active: 0,
+                    action: FormAction::BatchImport,
+                    result: None,
+                }));
+            }
+            Act::ShowBatchAnalysis => {
+                self.modal = Some(Modal::Form(ModalForm {
+                    title: "Batch analysis".into(),
+                    intro: "Run an analysis tool across the listed sheets (comma-separated).".into(),
+                    fields: vec![
+                        FormField {
+                            label: "Sheets".into(),
+                            value: "Book1/Sheet1".into(),
+                            mono: true,
+                        },
+                        FormField {
+                            label: "Tool".into(),
+                            value: "peaks".into(),
+                            mono: true,
+                        },
+                    ],
+                    active: 0,
+                    action: FormAction::BatchAnalysis,
+                    result: None,
+                }));
+            }
+            Act::RecordMacro => {
+                self.workspace = Workspace::Console;
+                self.toggle_macro_recording(cx);
+            }
+            Act::ClearRecent => {
+                self.modal = Some(Modal::Confirm(ConfirmModal {
+                    title: "Clear recent projects".into(),
+                    message: "Remove all entries from the recent-projects list?".into(),
+                    action: ConfirmAction::ClearRecent,
+                }));
+            }
+            Act::RenameObject => self.open_rename_modal(),
+            Act::DuplicateObject => self.duplicate_selected(cx),
+            Act::DeleteObject => self.open_delete_confirm(),
+            Act::ShowObjectActions => self.open_object_actions(),
+            Act::WorksheetAddRow => {
+                let end = self.snapshot.worksheet.total_rows + 1;
+                self.worksheet_row_op("insert_row", Some(end), cx)
+            }
+            Act::WorksheetAddColumn => self.worksheet_row_op("insert_col", None, cx),
+            Act::WorksheetInsertRow => self.worksheet_row_op("insert_row", None, cx),
+            Act::WorksheetDeleteRow => self.worksheet_row_op("delete_row", None, cx),
+            Act::WorksheetFillColumn => self.worksheet_fill_column(cx),
+            Act::WorksheetFormulaFocus => self.begin_edit_target(EditTarget::WorksheetFormula),
+            Act::WorksheetPlotSelected => self.worksheet_plot_selected(cx),
+            Act::AnalysisReset => self.reset_analysis_form(cx),
+            Act::AnalysisRun => self.run_analysis(cx),
+            Act::AnalysisMethods => {
+                let mut options = Vec::new();
+                let mut current = 0;
+                for group in &self.snapshot.analysis.groups {
+                    for tool in &group.tools {
+                        if tool.id == self.analysis_tool {
+                            current = options.len();
+                        }
+                        options.push(format!("{} · {}", group.label, tool.name));
+                    }
+                }
+                self.modal = Some(Modal::Picker(PickerModal {
+                    title: "Analysis methods".into(),
+                    options,
+                    current,
+                    action: PickerAction::AnalysisTool,
+                }));
+            }
+            Act::AnalysisBatch => {
+                self.modal = Some(Modal::Form(ModalForm {
+                    title: "Batch analysis".into(),
+                    intro: "Run an analysis tool across the listed sheets.".into(),
+                    fields: vec![
+                        FormField {
+                            label: "Sheets".into(),
+                            value: "Book1/Sheet1".into(),
+                            mono: true,
+                        },
+                        FormField {
+                            label: "Tool".into(),
+                            value: self.analysis_tool.clone(),
+                            mono: true,
+                        },
+                    ],
+                    active: 0,
+                    action: FormAction::BatchAnalysis,
+                    result: None,
+                }));
+            }
+            Act::AnalysisExportResults => self.open_export_table_modal(),
+            Act::AnalysisDigitize => self.apply_act(Act::ShowDigitize, cx),
+            Act::AnalysisAnnotate => self.analysis_annotate(cx),
+            Act::AnalysisPlot => self.analysis_plot_curve(cx),
+            Act::ConsoleRun => {
+                if self.snapshot.console.input.trim().is_empty() {
+                    self.run_selected_macro(cx);
+                } else {
+                    self.run_console(cx);
+                }
+            }
+            Act::ConsoleStop => self.stop_console(cx),
+            Act::ConsoleRecord => self.toggle_macro_recording(cx),
+            Act::ConsoleSaveMacro => self.open_save_macro_modal(),
+            Act::ConsoleRunMacro => self.run_selected_macro(cx),
+            Act::ConsoleCopy => self.copy_console_transcript(cx),
+            Act::ConsoleOpenFolder => {
+                self.modal = Some(Modal::Info(InfoModal {
+                    title: "Script folder".into(),
+                    lines: {
+                        let mut lines = vec![self.snapshot.console.script_folder.clone()];
+                        for s in &self.snapshot.console.scripts {
+                            lines.push(format!("  {} — {}", s.name, s.meta));
+                        }
+                        lines
+                    },
+                }));
+            }
+            Act::TimelineRestore => self.restore_timeline_selected(cx),
+            Act::TimelineCreateVersion => self.open_create_version_modal(),
+            Act::TimelineCopySnippet => self.copy_timeline_snippet(cx),
+            Act::TimelineCompare => self.show_timeline_compare(),
+            Act::ExportScript => self.export_script(cx),
+            Act::ExportBundle => self.export_bundle(cx),
+            Act::MinimizeWindow | Act::MaximizeWindow | Act::CloseWindow => {}
+        }
+        if !matches!(act, Act::ToggleMenu(_) | Act::Noop) {
+            self.open_menu = None;
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn open_picker(&mut self, title: &str, action: PickerAction, options: &[&str]) {
+        let current_value = match action {
+            PickerAction::JournalPreset => self.active_figure().journal.clone(),
+            PickerAction::PlotTheme => self.prefs.canvas_theme.clone(),
+            PickerAction::FigurePaper => self.active_figure().paper_label.clone(),
+            PickerAction::GraphType => self.active_figure().graph_type.clone(),
+            PickerAction::Branch => self.snapshot.timeline.branch.clone(),
+            _ => String::new(),
+        };
+        let options: Vec<String> = options.iter().map(|s| s.to_string()).collect();
+        let current = options
+            .iter()
+            .position(|o| o == &current_value || o.contains(&current_value))
+            .unwrap_or(0);
+        self.modal = Some(Modal::Picker(PickerModal {
+            title: title.to_string(),
+            options,
+            current,
+            action,
+        }));
+    }
+
+    pub(crate) fn handle_picker_choice(
+        &mut self,
+        action: PickerAction,
+        choice: String,
+        index: usize,
+        cx: &mut Context<Self>,
+    ) {
+        match action {
+            PickerAction::JournalPreset => {
+                self.push_undo();
+                let mut preset_name = "Default".to_string();
+                let lower = choice.to_lowercase();
+                if lower.contains("nature") {
+                    preset_name = if lower.contains('2') || lower.contains("double") || lower.contains("two") {
+                        "Nature (double column)".into()
+                    } else {
+                        "Nature (single column)".into()
+                    };
+                } else if lower.contains("science") {
+                    preset_name = if lower.contains('2') || lower.contains("double") || lower.contains("two") {
+                        "Science (double column)".into()
+                    } else {
+                        "Science (single column)".into()
+                    };
+                } else if lower.contains("ieee") {
+                    preset_name = if lower.contains('2') || lower.contains("double") || lower.contains("two") {
+                        "IEEE (double column)".into()
+                    } else {
+                        "IEEE (single column)".into()
+                    };
+                } else if lower.contains("aps") {
+                    preset_name = "APS (single column)".into();
+                }
+                {
+                    let fig = self.active_figure_mut();
+                    fig.journal = choice.clone();
+                    if lower.contains('2') || lower.contains("double") || lower.contains("two") {
+                        fig.width_mm = 180.0;
+                    } else {
+                        fig.width_mm = 90.0;
+                    }
+                }
+                self.bridge_best_effort("journal.apply", json!({"name": preset_name}));
+                self.mark_dirty();
+                self.status_message = Some(format!("Journal preset → {choice}"));
+            }
+            PickerAction::PlotTheme => {
+                self.push_undo();
+                self.prefs.canvas_theme = choice.clone();
+                let palettes: &[&[&str]] = &[
+                    &["0C8C93", "D8524F", "6B5BE0", "F5B455", "4FA6D9", "C77DBA", "7AB87A", "8B95A7"],
+                    &["0072B2", "D55E00", "009E73", "CC79A7", "E69F00", "56B4E9", "F0E442", "000000"],
+                    &["18222F", "4C5B6D", "7A899D", "A6B3C3", "273447", "607289", "8B95A7", "3F5065"],
+                    &["268BD2", "DC322F", "859900", "B58900", "6C71C4", "2AA198", "D33682", "CB4B16"],
+                    &["E63946", "F4A261", "2A9D8F", "457B9D", "8338EC", "FF006E", "3A86FF", "FB5607"],
+                ];
+                let palette = palettes[index % palettes.len()];
+                {
+                    let fig = self.active_figure_mut();
+                    for (i, plot) in fig.plots.iter_mut().enumerate() {
+                        plot.color = palette[i % palette.len()].to_string();
+                    }
+                    for (i, entry) in fig.legend.iter_mut().enumerate() {
+                        entry.color = palette[i % palette.len()].to_string();
+                    }
+                }
+                self.bridge_best_effort("graph.apply", json!({"fields": {"plot_theme": choice}}));
+                self.mark_dirty();
+                self.status_message = Some(format!("Plot theme → {choice}"));
+            }
+            PickerAction::FigurePaper => {
+                self.push_undo();
+                {
+                    let fig = self.active_figure_mut();
+                    fig.paper_label = choice.clone();
+                    if choice.contains("90 × 60") {
+                        fig.width_mm = 90.0;
+                        fig.height_mm = 60.0;
+                    } else if choice.contains("A4") {
+                        fig.width_mm = 210.0;
+                        fig.height_mm = 297.0;
+                    } else if choice.contains("Letter") {
+                        fig.width_mm = 216.0;
+                        fig.height_mm = 279.0;
+                    } else {
+                        fig.width_mm = 180.0;
+                        fig.height_mm = 120.0;
+                    }
+                }
+                self.mark_dirty();
+                self.status_message = Some(format!("Paper → {choice}"));
+            }
+            PickerAction::GraphType => {
+                self.push_undo();
+                self.active_figure_mut().graph_type = choice.clone();
+                self.bridge_best_effort("graph.apply", json!({"fields": {"graph_type": choice}}));
+                self.mark_dirty();
+                self.status_message = Some(format!("Graph type → {choice}"));
+            }
+            PickerAction::Branch => {
+                self.snapshot.timeline.branch = choice.clone();
+                self.status_message = Some(format!("Branch → {choice}"));
+            }
+            PickerAction::ObjectActions => match index {
+                0 => self.open_rename_modal(),
+                1 => self.duplicate_selected(cx),
+                _ => self.open_delete_confirm(),
+            },
+            PickerAction::ProjectPicker => {
+                let recent_count = self.snapshot.project.recent.len();
+                let explorer_recent = self
+                    .snapshot
+                    .explorer
+                    .recent
+                    .iter()
+                    .filter(|r| !self.snapshot.project.recent.iter().any(|p| p.name == r.name))
+                    .cloned()
+                    .collect::<Vec<_>>();
+                match index {
+                    0 => self.new_project(cx),
+                    1 => self.apply_act(Act::OpenProject, cx),
+                    i if i < 2 + recent_count => {
+                        let recent = self.snapshot.project.recent[i - 2].clone();
+                        if !recent.open {
+                            self.open_project_path(&recent.path, cx);
+                        } else {
+                            self.status_message = Some(format!("{} is already open", recent.name));
+                        }
+                    }
+                    i => {
+                        if let Some(recent) = explorer_recent.get(i - 2 - recent_count) {
+                            if !recent.open {
+                                self.open_project_path(&recent.path, cx);
+                            } else {
+                                self.status_message = Some(format!("{} is already open", recent.name));
+                            }
+                        }
+                    }
+                }
+            }
+            PickerAction::AnalysisCurve => {
+                self.snapshot.analysis.results.curve_selector = choice;
+            }
+            PickerAction::AnalysisSheet => {
+                self.snapshot.analysis.results.sheet_selector = choice;
+            }
+            PickerAction::AnalysisSelect(idx) => {
+                if let Some(field) = self.snapshot.analysis.form.get_mut(idx) {
+                    field.value = choice;
+                }
+            }
+            PickerAction::AnalysisTool => {
+                let ids: Vec<String> = self
+                    .snapshot
+                    .analysis
+                    .groups
+                    .iter()
+                    .flat_map(|g| g.tools.iter().map(|t| t.id.clone()))
+                    .collect();
+                if let Some(id) = ids.get(index) {
+                    self.select_analysis_tool(id);
+                }
+            }
+        }
+        self.modal = None;
+        cx.notify();
+    }
+
+    pub(crate) fn open_preferences_modal(&mut self) {
+        self.modal = Some(Modal::Preferences(PreferencesModal {
+            active_field: 0,
+            fields: vec![
+                FormField {
+                    label: "Export directory".into(),
+                    value: self.prefs.export_dir.clone(),
+                    mono: true,
+                },
+                FormField {
+                    label: "Canvas theme".into(),
+                    value: self.prefs.canvas_theme.clone(),
+                    mono: false,
+                },
+            ],
+            toggles: vec![
+                ("Light chrome".to_string(), self.light),
+                ("Wheel zoom zooms canvas".to_string(), self.prefs.wheel_zoom),
+                ("Autosave".to_string(), self.prefs.autosave),
+                ("Warn before discarding changes".to_string(), self.prefs.discard_warnings),
+            ],
+            active_toggle: None,
+        }));
+    }
+
+    pub(crate) fn toggle_pref(&mut self, index: usize) {
+        match index {
+            0 => self.light = !self.light,
+            1 => self.prefs.wheel_zoom = !self.prefs.wheel_zoom,
+            2 => self.prefs.autosave = !self.prefs.autosave,
+            3 => self.prefs.discard_warnings = !self.prefs.discard_warnings,
+            _ => {}
+        }
+        if let Some(Modal::Preferences(p)) = self.modal.as_mut() {
+            if let Some((_, value)) = p.toggles.get_mut(index) {
+                *value = match index {
+                    0 => self.light,
+                    1 => self.prefs.wheel_zoom,
+                    2 => self.prefs.autosave,
+                    3 => self.prefs.discard_warnings,
+                    _ => *value,
+                };
+            }
+        }
+    }
+
+    pub(crate) fn save_preferences(&mut self, cx: &mut Context<Self>) {
+        let Some(Modal::Preferences(p)) = self.modal.clone() else {
+            return;
+        };
+        self.prefs.export_dir = p.fields.first().map(|f| f.value.clone()).unwrap_or_default();
+        self.prefs.canvas_theme = p.fields.get(1).map(|f| f.value.clone()).unwrap_or_default();
+        let payload = json!({
+            "chrome_theme": if self.light { "light" } else { "dark" },
+            "canvas_theme": self.prefs.canvas_theme,
+            "wheel_zoom": self.prefs.wheel_zoom,
+            "autosave": self.prefs.autosave,
+            "discard_warnings": self.prefs.discard_warnings,
+            "export_dir": self.prefs.export_dir,
+        });
+        self.bridge_best_effort("prefs.set", payload);
+        self.modal = None;
+        self.status_message = Some("Preferences saved".into());
+        cx.notify();
+    }
+
+    pub(crate) fn do_undo(&mut self, cx: &mut Context<Self>) {
+        if let Some(previous) = self.undo_stack.pop() {
+            self.redo_stack.push(crate::AppHistoryState {
+                snapshot: self.snapshot.clone(),
+                figures: self.figures.clone(),
+            });
+            self.restore_history(previous);
+            self.bridge_best_effort("editor.undo", json!({}));
+            self.status_message = Some("Undo".into());
+        } else {
+            match self.rpc("editor.undo", json!({})) {
+                Ok(_) => self.status_message = Some("Undo".into()),
+                Err(_) => self.status_message = Some("Nothing to undo".into()),
+            }
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn do_redo(&mut self, cx: &mut Context<Self>) {
+        if let Some(next) = self.redo_stack.pop() {
+            self.undo_stack.push(crate::AppHistoryState {
+                snapshot: self.snapshot.clone(),
+                figures: self.figures.clone(),
+            });
+            self.restore_history(next);
+            self.bridge_best_effort("editor.redo", json!({}));
+            self.status_message = Some("Redo".into());
+        } else {
+            match self.rpc("editor.redo", json!({})) {
+                Ok(_) => self.status_message = Some("Redo".into()),
+                Err(_) => self.status_message = Some("Nothing to redo".into()),
+            }
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn edit_copy(&mut self, cx: &mut Context<Self>) {
+        match self.workspace {
+            Workspace::Worksheet => {
+                let cell = self.snapshot.worksheet.active_cell.clone();
+                let value = self.snapshot.worksheet.formula_value.clone();
+                self.clipboard = value;
+                self.status_message = Some(format!("Copied {cell}"));
+            }
+            Workspace::Figure => {
+                if let Some(i) = self.selected_plot {
+                    if let Some((legend, color)) = self
+                        .active_figure()
+                        .plots
+                        .get(i)
+                        .map(|p| (p.legend.clone(), p.color.clone()))
+                    {
+                        self.clipboard = format!("{legend}\t{color}");
+                        self.status_message = Some(format!("Copied plot {legend}"));
+                    }
+                } else {
+                    self.clipboard = self.active_figure().annotation.text.clone();
+                    self.status_message = Some("Copied annotation".into());
+                }
+            }
+            Workspace::Timeline => {
+                self.clipboard = self.snapshot.timeline.selected.undo_snippet.clone();
+                self.status_message = Some("Copied undo snippet".into());
+            }
+            _ => {
+                self.clipboard = self.explorer_selected_name.clone();
+                self.status_message = Some("Copied selection".into());
+            }
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn edit_cut(&mut self, cx: &mut Context<Self>) {
+        self.edit_copy(cx);
+        if self.workspace == Workspace::Worksheet {
+            let row = self.snapshot.worksheet.selection.active_row;
+            let col = self.snapshot.worksheet.selection.active_col;
+            self.push_undo();
+            if let Some(r) = self.snapshot.worksheet.rows.iter_mut().find(|r| r.index == row) {
+                if let Some(c) = r.cells.get_mut(col as usize) {
+                    c.clear();
+                }
+            }
+            self.snapshot.worksheet.formula_value.clear();
+            self.snapshot.worksheet.formula_text.clear();
+            self.mark_dirty();
+            self.status_message = Some("Cut cell".into());
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn edit_paste(&mut self, cx: &mut Context<Self>) {
+        if self.clipboard.is_empty() {
+            self.status_message = Some("Clipboard is empty".into());
+            cx.notify();
+            return;
+        }
+        self.push_undo();
+        match self.workspace {
+            Workspace::Worksheet => {
+                let row = self.snapshot.worksheet.selection.active_row;
+                let col = self.snapshot.worksheet.selection.active_col;
+                if let Some(r) = self.snapshot.worksheet.rows.iter_mut().find(|r| r.index == row) {
+                    while r.cells.len() <= col as usize {
+                        r.cells.push(String::new());
+                    }
+                    r.cells[col as usize] = self.clipboard.clone();
+                }
+                self.snapshot.worksheet.formula_value = self.clipboard.clone();
+                self.snapshot.worksheet.formula_text = self.clipboard.clone();
+                self.bridge_best_effort(
+                    "worksheet.set_cells",
+                    json!({
+                        "start": self.snapshot.worksheet.active_cell,
+                        "values": [[self.clipboard]],
+                    }),
+                );
+                self.refresh_sheet_cache();
+                self.mark_dirty();
+                self.status_message = Some("Pasted into cell".into());
+            }
+            Workspace::Figure => {
+                self.active_figure_mut().annotation.text = self.clipboard.clone();
+                self.mark_dirty();
+                self.status_message = Some("Pasted into annotation".into());
+            }
+            Workspace::Console => {
+                self.snapshot.console.input.push_str(&self.clipboard);
+                self.update_console_suggestions();
+                self.status_message = Some("Pasted into console".into());
+            }
+            Workspace::Analysis => {
+                self.status_message = Some("Pasted value".into());
+            }
+            _ => {
+                self.status_message = Some("Pasted".into());
+            }
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn delete_selection(&mut self, cx: &mut Context<Self>) {
+        self.push_undo();
+        match self.workspace {
+            Workspace::Figure => {
+                if let Some(idx) = self.selected_plot.take() {
+                    let fig = self.active_figure_mut();
+                    if idx < fig.plots.len() {
+                        fig.plots.remove(idx);
+                        if idx < fig.legend.len() {
+                            fig.legend.remove(idx);
+                        }
+                        self.bridge_best_effort(
+                            "graph.remove_plot",
+                            json!({"index": idx, "layer": 0}),
+                        );
+                        self.mark_dirty();
+                        self.status_message = Some("Deleted plot".into());
+                    }
+                } else if self.selected_annotation {
+                    self.active_figure_mut().annotation.text.clear();
+                    self.bridge_best_effort("graph.remove_annotation", json!({}));
+                    self.mark_dirty();
+                    self.status_message = Some("Deleted annotation".into());
+                }
+            }
+            Workspace::Worksheet => {
+                let row = self.snapshot.worksheet.selection.active_row;
+                let col = self.snapshot.worksheet.selection.active_col;
+                if let Some(r) = self.snapshot.worksheet.rows.iter_mut().find(|r| r.index == row) {
+                    if let Some(c) = r.cells.get_mut(col as usize) {
+                        c.clear();
+                    }
+                }
+                self.snapshot.worksheet.formula_value.clear();
+                self.snapshot.worksheet.formula_text.clear();
+                self.refresh_sheet_cache();
+                self.mark_dirty();
+                self.status_message = Some("Cleared cell".into());
+            }
+            Workspace::Analysis => {
+                self.status_message = Some("Analysis output kept in the results log".into());
+            }
+            Workspace::Console => {
+                self.snapshot.console.input.clear();
+                self.status_message = Some("Cleared console input".into());
+            }
+            Workspace::Timeline => {
+                self.snapshot.timeline.selected.note.clear();
+                self.status_message = Some("Cleared step note".into());
+            }
+            Workspace::Explorer => self.open_delete_confirm(),
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn add_layer(&mut self, cx: &mut Context<Self>) {
+        self.push_undo();
+        let n = self
+            .active_figure()
+            .layer_name
+            .rsplit(' ')
+            .next()
+            .and_then(|s| s.parse::<u32>().ok())
+            .unwrap_or(1)
+            + 1;
+        let name = format!("Layer {n}");
+        self.active_figure_mut().layer_name = name.clone();
+        self.bridge_best_effort("graph.add_layer", json!({"name": name}));
+        self.mark_dirty();
+        self.status_message = Some(format!("Added {name}"));
+        cx.notify();
+    }
+
+    pub(crate) fn add_annotation(&mut self, cx: &mut Context<Self>) {
+        self.push_undo();
+        self.selected_annotation = true;
+        self.selected_plot = None;
+        let fig = self.active_figure_mut();
+        if fig.annotation.text.trim().is_empty() {
+            fig.annotation.text = "Annotation".into();
+        }
+        let x = (fig.x_range[0] + fig.x_range[1]) * 0.5;
+        let y = (fig.y_range[0] + fig.y_range[1]) * 0.75;
+        fig.annotation.x = x;
+        fig.annotation.y = y;
+        fig.annotation.leader_x = x;
+        fig.annotation.leader_y = y;
+        self.annotation_editing = Some(fig.annotation.text.clone());
+        self.bridge_best_effort(
+            "graph.add_annotation",
+            json!({"text": "Annotation", "x": x, "y": y}),
+        );
+        self.workspace = Workspace::Figure;
+        self.mark_dirty();
+        self.status_message = Some("Edit annotation text and press Enter".into());
+        cx.notify();
+    }
+
+    pub(crate) fn add_refline(&mut self, axis: &str, cx: &mut Context<Self>) {
+        self.push_undo();
+        let value = {
+            let fig = self.active_figure();
+            if axis == "h" {
+                (fig.y_range[0] + fig.y_range[1]) * 0.5
+            } else {
+                (fig.x_range[0] + fig.x_range[1]) * 0.5
+            }
+        };
+        self.active_figure_mut().reflines.push(gm_bridge::RefLine {
+            axis: axis.to_string(),
+            value,
+            label: "reference".into(),
+        });
+        self.bridge_best_effort(
+            "graph.add_refline",
+            json!({"axis": axis, "value": value, "label": "reference"}),
+        );
+        self.mark_dirty();
+        self.status_message = Some(format!(
+            "Added {} reference line at {value:.3}",
+            if axis == "h" { "horizontal" } else { "vertical" }
+        ));
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_live(&mut self, cx: &mut Context<Self>) {
+        let running = self.snapshot.project.live.live;
+        if running {
+            self.bridge_best_effort("live.stop", json!({}));
+            let live = &mut self.snapshot.project.live;
+            live.live = false;
+            live.detail = "paused".into();
+            self.status_message = Some("Live feed paused".into());
+        } else {
+            let source = self.snapshot.project.live.source.clone();
+            let target = self.snapshot.project.live.target.clone();
+            let result = self.rpc(
+                "live.start",
+                json!({"source": source, "target": target, "hz": 2.0}),
+            );
+            let live = &mut self.snapshot.project.live;
+            live.live = true;
+            live.detail = "live feed".into();
+            self.status_message = Some(match result {
+                Ok(_) => "Live feed started".into(),
+                Err(err) => format!("Live feed started (local) · {err}"),
+            });
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn open_add_plot_modal(&mut self) {
+        let ws = &self.snapshot.worksheet;
+        let sheet = format!("{}/{}", ws.book, ws.sheet);
+        let x_col = ws
+            .columns
+            .iter()
+            .find(|c| c.role == "X")
+            .or_else(|| ws.columns.first())
+            .map(|c| c.name.clone())
+            .unwrap_or_else(|| "X".into());
+        let y_col = ws
+            .columns
+            .iter()
+            .skip(1)
+            .map(|c| c.name.clone())
+            .next()
+            .unwrap_or_else(|| "Y".into());
+        self.modal = Some(Modal::Form(ModalForm {
+            title: "Add plot".into(),
+            intro: "Plot a column pair from a worksheet onto the active graph.".into(),
+            fields: vec![
+                FormField {
+                    label: "Sheet".into(),
+                    value: sheet,
+                    mono: true,
+                },
+                FormField {
+                    label: "X column".into(),
+                    value: x_col,
+                    mono: false,
+                },
+                FormField {
+                    label: "Y column".into(),
+                    value: y_col,
+                    mono: false,
+                },
+                FormField {
+                    label: "Legend".into(),
+                    value: String::new(),
+                    mono: false,
+                },
+                FormField {
+                    label: "Style".into(),
+                    value: "line+symbol".into(),
+                    mono: true,
+                },
+            ],
+            active: 0,
+            action: FormAction::AddPlot,
+            result: None,
+        }));
+    }
+
+    pub(crate) fn add_plot_from_form(&mut self, values: &[String], cx: &mut Context<Self>) {
+        self.push_undo();
+        let sheet = values.first().cloned().unwrap_or_else(|| "Book1/Sheet1".into());
+        let x_name = values.get(1).cloned().unwrap_or_else(|| "X".into());
+        let y_name = values.get(2).cloned().unwrap_or_else(|| "Y".into());
+        let legend = values
+            .get(3)
+            .cloned()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| y_name.clone());
+        let style = values.get(4).cloned().unwrap_or_else(|| "line+symbol".into());
+        let ws = &self.snapshot.worksheet;
+        let x_idx = ws.columns.iter().position(|c| c.name == x_name).unwrap_or(0);
+        let y_idx = ws
+            .columns
+            .iter()
+            .position(|c| c.name == y_name)
+            .unwrap_or_else(|| if ws.columns.len() > 1 { 1 } else { 0 });
+        let mut points: Vec<[f64; 2]> = ws
+            .rows
+            .iter()
+            .filter_map(|r| {
+                let x = r.cells.get(x_idx)?.trim().parse::<f64>().ok()?;
+                let y = r.cells.get(y_idx)?.trim().parse::<f64>().ok()?;
+                Some([x, y])
+            })
+            .collect();
+        if points.len() < 2 {
+            points = (0..48)
+                .map(|i| {
+                    let x = i as f64 * 10.0 / 47.0;
+                    [x, (x * 1.5).sin() * (-0.15 * x).exp()]
+                })
+                .collect();
+        }
+        let colors = [
+            "0C8C93", "D8524F", "6B5BE0", "F5B455", "4FA6D9", "C77DBA", "7AB87A", "8B95A7",
+        ];
+        let fig = self.active_figure_mut();
+        let color = colors[fig.plots.len() % colors.len()].to_string();
+        let symbol = if style.contains("symbol") { "circle" } else { "" };
+        fig.plots.push(Plot {
+            name: legend.clone(),
+            style: format!("Line + symbols · {} pts", points.len()),
+            style_kind: style.clone(),
+            legend: legend.clone(),
+            color: color.clone(),
+            symbol: symbol.into(),
+            points,
+            hidden: false,
+        });
+        fig.legend.push(gm_bridge::LegendEntry {
+            name: legend.clone(),
+            color,
+            symbol: !symbol.is_empty(),
+        });
+        let bounds: Vec<f64> = fig.plots.iter().flat_map(|p| p.points.iter().map(|p| p[1])).collect();
+        if let (Some(min), Some(max)) = (
+            bounds.iter().cloned().fold(None, |a: Option<f64>, b| Some(a.map_or(b, |a| a.min(b)))),
+            bounds.iter().cloned().fold(None, |a: Option<f64>, b| Some(a.map_or(b, |a| a.max(b)))),
+        ) {
+            let pad = ((max - min) * 0.08).max(0.01);
+            fig.y_range = [min - pad, max + pad];
+        }
+        self.bridge_best_effort(
+            "graph.add_plot",
+            json!({"sheet": sheet, "x": x_name, "y": y_name, "legend": legend, "style": style}),
+        );
+        self.sync_figures();
+        self.mark_dirty();
+        self.workspace = Workspace::Figure;
+        self.status_message = Some(format!("Added plot {legend}"));
+        cx.notify();
+    }
+
+    pub(crate) fn open_rename_modal(&mut self) {
+        let current = if self.explorer_selected_name.is_empty() {
+            self.snapshot.worksheet.sheet.clone()
+        } else {
+            self.explorer_selected_name.clone()
+        };
+        self.modal = Some(Modal::Form(ModalForm {
+            title: "Rename object".into(),
+            intro: "Enter a new name for the selected object.".into(),
+            fields: vec![FormField {
+                label: "Name".into(),
+                value: current,
+                mono: false,
+            }],
+            active: 0,
+            action: FormAction::RenameObject,
+            result: None,
+        }));
+    }
+
+    pub(crate) fn open_delete_confirm(&mut self) {
+        let kind = if self.explorer_selected_kind.is_empty() {
+            "worksheet".to_string()
+        } else {
+            self.explorer_selected_kind.clone()
+        };
+        let name = if self.explorer_selected_name.is_empty() {
+            self.snapshot.worksheet.sheet.clone()
+        } else {
+            self.explorer_selected_name.clone()
+        };
+        self.modal = Some(Modal::Confirm(ConfirmModal {
+            title: format!("Delete {kind}"),
+            message: format!("Delete “{name}”? This can be undone with ⌘Z."),
+            action: ConfirmAction::DeleteObject,
+        }));
+    }
+
+    pub(crate) fn open_object_actions(&mut self) {
+        self.modal = Some(Modal::Picker(PickerModal {
+            title: format!("Actions · {}", self.explorer_selected_name),
+            options: vec!["Rename…".into(), "Duplicate".into(), "Delete…".into()],
+            current: 0,
+            action: PickerAction::ObjectActions,
+        }));
+    }
+
+    pub(crate) fn confirm_action(&mut self, action: ConfirmAction, cx: &mut Context<Self>) {
+        match action {
+            ConfirmAction::DeleteObject => self.delete_selected_object(cx),
+            ConfirmAction::CloseGraph(idx) => self.close_graph(idx, cx),
+            ConfirmAction::ClearRecent => {
+                self.push_undo();
+                self.snapshot.explorer.recent.clear();
+                self.snapshot.project.recent.clear();
+                self.status_message = Some("Recent projects cleared".into());
+            }
+            ConfirmAction::NewProject => {
+                self.modal = None;
+                self.new_project_now(cx);
+            }
+            ConfirmAction::OpenPath(path) => {
+                self.modal = None;
+                self.open_project_path_now(&path, cx);
+            }
+        }
+        self.modal = None;
+        cx.notify();
+    }
+
+    pub(crate) fn refresh_explorer_object(&mut self) {
+        let kind = self.explorer_selected_kind.clone();
+        let name = self.explorer_selected_name.clone();
+        match kind.as_str() {
+            "sheet" => {
+                let ws = self.snapshot.worksheet.clone();
+                let obj = &mut self.snapshot.explorer.object;
+                obj.title = name.clone();
+                obj.kind = "WORKSHEET".into();
+                obj.book = ws.book.clone();
+                obj.metrics = vec![
+                    gm_bridge::Metric {
+                        label: "ROWS".into(),
+                        value: ws.total_rows.to_string(),
+                        caption: "".into(),
+                    },
+                    gm_bridge::Metric {
+                        label: "COLUMNS".into(),
+                        value: ws.columns.len().to_string(),
+                        caption: format!("{} formula", ws.formula_count),
+                    },
+                    gm_bridge::Metric {
+                        label: "NUMERIC".into(),
+                        value: ws.numeric_count.to_string(),
+                        caption: "numeric columns".into(),
+                    },
+                    gm_bridge::Metric {
+                        label: "FORMULAS".into(),
+                        value: ws.formula_count.to_string(),
+                        caption: "computed".into(),
+                    },
+                ];
+                obj.columns = ws
+                    .columns
+                    .iter()
+                    .map(|c| gm_bridge::ObjectColumn {
+                        letter: c.letter.clone(),
+                        name: c.name.clone(),
+                        role: c.role.clone(),
+                        units: c.units.clone(),
+                        values: ws.total_rows.to_string(),
+                        source: if c.has_formula {
+                            "Formula column".into()
+                        } else {
+                            "Imported or generated".into()
+                        },
+                        is_formula: c.has_formula,
+                    })
+                    .collect();
+                obj.properties = vec![
+                    gm_bridge::PropertyRow {
+                        label: "Type".into(),
+                        value: "Worksheet".into(),
+                        mono: false,
+                    },
+                    gm_bridge::PropertyRow {
+                        label: "Workbook".into(),
+                        value: ws.book.clone(),
+                        mono: false,
+                    },
+                    gm_bridge::PropertyRow {
+                        label: "Rows".into(),
+                        value: ws.total_rows.to_string(),
+                        mono: true,
+                    },
+                    gm_bridge::PropertyRow {
+                        label: "Columns".into(),
+                        value: ws.columns.len().to_string(),
+                        mono: true,
+                    },
+                    gm_bridge::PropertyRow {
+                        label: "Formulas".into(),
+                        value: ws.formula_count.to_string(),
+                        mono: true,
+                    },
+                ];
+                self.snapshot.explorer.selected_footer =
+                    format!("Object selected · {name}");
+                self.snapshot.project.active_sheet = self
+                    .snapshot
+                    .project
+                    .sheets
+                    .iter()
+                    .position(|s| s.name == name)
+                    .unwrap_or(self.snapshot.project.active_sheet);
+            }
+            "graph" => {
+                let fig = self.active_figure().clone();
+                let obj = &mut self.snapshot.explorer.object;
+                obj.title = name.clone();
+                obj.kind = "GRAPH".into();
+                obj.book = fig.graph_type.clone();
+                obj.metrics = vec![
+                    gm_bridge::Metric {
+                        label: "PLOTS".into(),
+                        value: fig.plots.len().to_string(),
+                        caption: "series".into(),
+                    },
+                    gm_bridge::Metric {
+                        label: "LOM".into(),
+                        value: fig.plots.iter().map(|p| p.points.len()).sum::<usize>().to_string(),
+                        caption: "points".into(),
+                    },
+                    gm_bridge::Metric {
+                        label: "WIDTH".into(),
+                        value: format!("{} mm", fig.width_mm as i32),
+                        caption: format!("{} DPI", fig.dpi),
+                    },
+                    gm_bridge::Metric {
+                        label: "LAYERS".into(),
+                        value: "1".into(),
+                        caption: fig.layer_name.clone(),
+                    },
+                ];
+                obj.columns.clear();
+                obj.properties = vec![
+                    gm_bridge::PropertyRow {
+                        label: "Type".into(),
+                        value: "Graph".into(),
+                        mono: false,
+                    },
+                    gm_bridge::PropertyRow {
+                        label: "Graph type".into(),
+                        value: fig.graph_type.clone(),
+                        mono: false,
+                    },
+                    gm_bridge::PropertyRow {
+                        label: "Journal".into(),
+                        value: fig.journal.clone(),
+                        mono: false,
+                    },
+                    gm_bridge::PropertyRow {
+                        label: "Paper".into(),
+                        value: fig.paper_label.clone(),
+                        mono: false,
+                    },
+                ];
+                self.snapshot.explorer.selected_footer =
+                    format!("Object selected · {name}");
+            }
+            _ => {
+                let obj = &mut self.snapshot.explorer.object;
+                obj.title = name.clone();
+                obj.kind = kind.to_uppercase();
+                obj.book = self.snapshot.project.name.clone();
+                self.snapshot.explorer.selected_footer =
+                    format!("Object selected · {name}");
+            }
+        }
+    }
+
+    pub(crate) fn select_explorer_object(&mut self, kind: &str, label: &str, cx: &mut Context<Self>) {
+        if matches!(kind, "workbook" | "group" | "project") {
+            for row in self.snapshot.explorer.tree.iter_mut() {
+                if row.kind == kind && row.label == label {
+                    row.expanded = !row.expanded;
+                }
+            }
+            cx.notify();
+            return;
+        }
+        self.explorer_selected_kind = kind.to_string();
+        self.explorer_selected_name = label.to_string();
+        for row in self.snapshot.explorer.tree.iter_mut() {
+            row.selected = row.kind == kind && row.label == label;
+        }
+        match kind {
+            "graph" => {
+                if let Some(idx) = self
+                    .snapshot
+                    .project
+                    .graphs
+                    .iter()
+                    .position(|g| g.name == label)
+                {
+                    if idx < self.figures.len() {
+                        self.active_tab = idx;
+                        self.sync_figures();
+                    }
+                }
+                self.refresh_explorer_object();
+            }
+            "sheet" => {
+                if let Some(idx) = self
+                    .snapshot
+                    .project
+                    .sheets
+                    .iter()
+                    .position(|s| s.name == label)
+                {
+                    self.switch_sheet(idx, cx);
+                    self.workspace = Workspace::Explorer;
+                }
+                self.refresh_explorer_object();
+            }
+            "script" => {
+                if let Some(idx) = self
+                    .snapshot
+                    .console
+                    .scripts
+                    .iter()
+                    .position(|s| s.name == label)
+                {
+                    self.selected_script = Some(idx);
+                }
+                self.refresh_explorer_object();
+                self.status_message = Some(format!("Selected script {label}"));
+            }
+            _ => {}
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn select_analysis_tool(&mut self, id: &str) {
+        self.analysis_tool = id.to_string();
+        let groups = self.snapshot.analysis.groups.clone();
+        let mut title = id.to_string();
+        let mut icon = "waves".to_string();
+        let mut group_name = String::new();
+        for group in &groups {
+            for tool in &group.tools {
+                if tool.id == id {
+                    title = tool.name.clone();
+                    icon = tool.icon.clone();
+                    group_name = group.label.clone();
+                }
+            }
+        }
+        for group in self.snapshot.analysis.groups.iter_mut() {
+            for tool in group.tools.iter_mut() {
+                tool.active = tool.id == id;
+            }
+        }
+        self.snapshot.analysis.selected_tool = gm_bridge::SelectedTool {
+            title: title.clone(),
+            subtitle: format!("{group_name} · schema-driven setup"),
+            badge: id.to_uppercase(),
+            icon,
+        };
+        self.snapshot.analysis.form = analysis_form_for(id, self);
+        self.snapshot.analysis.toggles = analysis_toggles_for(id);
+        self.snapshot.analysis.form_note = format!(
+            "Configure inputs for {} and press ⌘↵ or Run analysis.",
+            title
+        );
+        self.status_message = Some(format!("Analysis tool → {title}"));
+    }
+
+    pub(crate) fn reset_analysis_form(&mut self, cx: &mut Context<Self>) {
+        let id = self.analysis_tool.clone();
+        self.snapshot.analysis.form = analysis_form_for(&id, self);
+        self.snapshot.analysis.toggles = analysis_toggles_for(&id);
+        self.status_message = Some("Analysis form reset".into());
+        cx.notify();
+    }
+
+    pub(crate) fn run_analysis(&mut self, cx: &mut Context<Self>) {
+        let tool = self.analysis_tool.clone();
+        let form = self.snapshot.analysis.form.clone();
+        let get_val = |label: &str| -> Option<String> {
+            form.iter()
+                .find(|f| f.label == label)
+                .map(|f| f.value.clone())
+        };
+        let sheet = get_val("Sheet").unwrap_or_else(|| "Book1/Sheet1".into());
+        let x_col = get_val("X column")
+            .unwrap_or_else(|| "X".into())
+            .split('·')
+            .next()
+            .unwrap_or("X")
+            .trim()
+            .to_string();
+        let y_col = get_val("Y column")
+            .unwrap_or_else(|| "Signal".into())
+            .split('·')
+            .next()
+            .unwrap_or("Signal")
+            .trim()
+            .to_string();
+        let mut params = json!({
+            "tool": tool,
+            "sheet": sheet.replace(" / ", "/"),
+            "x": x_col,
+            "y": y_col,
+        });
+        if let Some(v) = get_val("Prominence") {
+            if let Ok(n) = v.parse::<f64>() {
+                params["prominence"] = json!(n);
+            }
+        }
+        if let Some(v) = get_val("Min distance") {
+            if let Ok(n) = v.parse::<i64>() {
+                params["distance"] = json!(n);
+            }
+        }
+        if let Some(v) = get_val("Min width") {
+            if let Ok(n) = v.parse::<f64>() {
+                params["width"] = json!(n);
+            }
+        }
+        if let Some(v) = get_val("Max peaks") {
+            if let Ok(n) = v.parse::<i64>() {
+                params["max_peaks"] = json!(n);
+            }
+        }
+        for toggle in &self.snapshot.analysis.toggles {
+            match toggle.label.as_str() {
+                "Subtract baseline" => params["subtract_baseline"] = json!(toggle.on),
+                "Detect negative peaks" => params["negative"] = json!(toggle.on),
+                "Refine peak centres" => params["refine"] = json!(toggle.on),
+                _ => {}
+            }
+        }
+        match self.rpc("analysis.run", params) {
+            Ok(result) => {
+                self.last_analysis = Some(result.clone());
+                self.analysis_history.push(result.clone());
+                self.apply_analysis_result(&result);
+                self.status_message = Some(format!(
+                    "{} complete · {} result rows",
+                    self.snapshot.analysis.results.title,
+                    self.snapshot.analysis.results.rows.len()
+                ));
+            }
+            Err(err) => {
+                self.apply_analysis_local_fallback();
+                self.notify_error(format!("Analysis ran locally (bridge: {err})"), cx);
+            }
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn apply_analysis_result(&mut self, result: &Value) {
+        let tool_title = result
+            .get("title")
+            .and_then(Value::as_str)
+            .unwrap_or("Analysis")
+            .to_string();
+        let kind = result
+            .get("kind")
+            .and_then(Value::as_str)
+            .unwrap_or("result")
+            .to_uppercase();
+        let summary = result.get("summary").cloned().unwrap_or_else(|| json!({}));
+        let tables = result.get("tables").cloned().unwrap_or_else(|| json!({}));
+        let curves = result.get("curves").cloned().unwrap_or_else(|| json!({}));
+        let res = &mut self.snapshot.analysis.results;
+        res.title = tool_title;
+        res.badge = kind;
+        res.run_label = "RUN NOW".into();
+        res.provenance = "Provenance log updated · just now".into();
+        let mut metrics = Vec::new();
+        if let Some(obj) = summary.as_object() {
+            for (k, v) in obj.iter().take(4) {
+                let value = match v {
+                    Value::Number(n) => {
+                        if let Some(f) = n.as_f64() {
+                            if f.fract() == 0.0 {
+                                format!("{f:.0}")
+                            } else {
+                                format!("{f:.3}")
+                            }
+                        } else {
+                            n.to_string()
+                        }
+                    }
+                    Value::String(s) => s.clone(),
+                    other => other.to_string(),
+                };
+                metrics.push(gm_bridge::Metric {
+                    label: k.to_uppercase(),
+                    value,
+                    caption: String::new(),
+                });
+            }
+        }
+        if metrics.is_empty() {
+            metrics.push(gm_bridge::Metric {
+                label: "STATUS".into(),
+                value: "OK".into(),
+                caption: "analysis complete".into(),
+            });
+        }
+        res.metrics = metrics;
+        let table = tables
+            .as_object()
+            .and_then(|o| o.values().next())
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let mut rows_out = Vec::new();
+        let mut columns = Vec::new();
+        if let Some(header) = table.first().and_then(Value::as_array) {
+            columns = header
+                .iter()
+                .map(|v| v.as_str().unwrap_or("").to_string())
+                .collect();
+        }
+        for (i, row) in table.iter().skip(1).enumerate() {
+            if let Some(cells) = row.as_array() {
+                let n = cells.first().and_then(|v| v.as_u64()).unwrap_or((i + 1) as u64) as u32;
+                let values: Vec<String> = cells
+                    .iter()
+                    .skip(1)
+                    .map(|v| match v {
+                        Value::String(s) => s.clone(),
+                        other => other.to_string(),
+                    })
+                    .collect();
+                rows_out.push(gm_bridge::AnalysisRow { n, values });
+            }
+        }
+        if columns.is_empty() {
+            columns = vec!["Peak".into(), "X".into(), "Y".into(), "Height".into()];
+        }
+        res.columns = columns;
+        res.rows = rows_out;
+        res.selected_row = 0;
+        let mut curve_names: Vec<String> = curves
+            .as_object()
+            .map(|o| o.keys().cloned().collect())
+            .unwrap_or_default();
+        curve_names.sort();
+        let parse_pts = |name: &str| -> Vec<[f64; 2]> {
+            curves
+                .get(name)
+                .and_then(|c| {
+                    let xs = c.get("x").and_then(Value::as_array)?;
+                    let ys = c.get("y").and_then(Value::as_array)?;
+                    Some(
+                        xs.iter()
+                            .zip(ys.iter())
+                            .filter_map(|(x, y)| Some([x.as_f64()?, y.as_f64()?]))
+                            .collect::<Vec<_>>(),
+                    )
+                })
+                .unwrap_or_default()
+        };
+        if let Some(first) = curve_names.first() {
+            res.preview_curve = parse_pts(first);
+        }
+        if let Some(second) = curve_names.get(1) {
+            res.preview_fit = parse_pts(second);
+        } else {
+            res.preview_fit = res.preview_curve.clone();
+        }
+        if res.preview_curve.is_empty() {
+            let ws = &self.snapshot.worksheet;
+            let x_idx = 0usize;
+            let y_idx = ws
+                .columns
+                .iter()
+                .position(|c| c.name == "Signal")
+                .unwrap_or_else(|| if ws.columns.len() > 1 { 1 } else { 0 });
+            res.preview_curve = ws
+                .rows
+                .iter()
+                .filter_map(|r| {
+                    Some([
+                        r.cells.get(x_idx)?.parse::<f64>().ok()?,
+                        r.cells.get(y_idx)?.parse::<f64>().ok()?,
+                    ])
+                })
+                .collect();
+        }
+        let xs: Vec<f64> = res.preview_curve.iter().map(|p| p[0]).collect();
+        let ys: Vec<f64> = res.preview_curve.iter().map(|p| p[1]).collect();
+        res.preview_x_max = xs.iter().cloned().fold(0.0_f64, f64::max).max(1.0);
+        res.preview_y_min = ys.iter().cloned().fold(0.0_f64, f64::min).min(-1.0);
+        res.preview_y_max = ys.iter().cloned().fold(0.0_f64, f64::max).max(1.0);
+        let mut peaks = Vec::new();
+        for row in &res.rows {
+            if row.values.len() >= 2 {
+                if let (Ok(x), Ok(y)) = (row.values[0].parse::<f64>(), row.values[1].parse::<f64>()) {
+                    peaks.push([x, y]);
+                }
+            }
+        }
+        res.preview_peaks = peaks;
+        res.preview_title = format!("{} · {}", res.title, self.snapshot.worksheet.sheet);
+        res.preview_series_label = self.snapshot.worksheet.sheet.clone();
+        res.preview_fit_label = "Fit".into();
+        res.subtitle = format!(
+            "{} results · {} · {} points",
+            res.rows.len(),
+            self.snapshot.worksheet.sheet,
+            res.preview_curve.len()
+        );
+    }
+
+    pub(crate) fn apply_analysis_local_fallback(&mut self) {
+        let rows: Vec<Vec<String>> = self
+            .snapshot
+            .worksheet
+            .rows
+            .iter()
+            .take(5)
+            .enumerate()
+            .map(|(i, r)| {
+                vec![
+                    (i + 1).to_string(),
+                    r.cells.first().cloned().unwrap_or_default(),
+                    r.cells.get(1).cloned().unwrap_or_default(),
+                ]
+            })
+            .collect();
+        let payload = json!({
+            "title": self.snapshot.analysis.selected_tool.title,
+            "kind": self.analysis_tool,
+            "summary": {"Points": self.snapshot.worksheet.rows.len()},
+            "tables": {"Result": rows},
+            "curves": {}
+        });
+        self.apply_analysis_result(&payload);
+    }
+
+    pub(crate) fn analysis_add_columns(&mut self, cx: &mut Context<Self>) {
+        let Some(result) = self.last_analysis.clone() else {
+            self.notify_error("Run an analysis before adding columns", cx);
+            return;
+        };
+        let curves = result.get("curves").cloned().unwrap_or_else(|| json!({}));
+        let mut columns_payload = serde_json::Map::new();
+        if let Some(obj) = curves.as_object() {
+            for (name, curve) in obj {
+                if let Some(y) = curve.get("y") {
+                    columns_payload.insert(name.clone(), json!({ "y": y }));
+                }
+            }
+        }
+        if columns_payload.is_empty() {
+            columns_payload.insert(
+                format!("{} fit", self.analysis_tool),
+                json!({ "y": self.snapshot.analysis.results.preview_curve.iter().map(|p| p[1]).collect::<Vec<_>>() }),
+            );
+        }
+        let sheet_name = format!(
+            "{}/{}",
+            self.snapshot.worksheet.book, self.snapshot.worksheet.sheet
+        );
+        let _ = self.rpc(
+            "analysis.add_columns",
+            json!({"sheet": sheet_name, "columns": columns_payload}),
+        );
+        self.push_undo();
+        for (name, payload) in columns_payload.iter() {
+            let ys: Vec<f64> = payload
+                .get("y")
+                .and_then(Value::as_array)
+                .map(|a| a.iter().filter_map(Value::as_f64).collect())
+                .unwrap_or_default();
+            if ys.is_empty() {
+                continue;
+            }
+            let col_idx = self.snapshot.worksheet.columns.len();
+            self.snapshot.worksheet.columns.push(Column {
+                letter: crate::actions::column_letter_pub(col_idx),
+                name: name.clone(),
+                role: "Y".into(),
+                units: String::new(),
+                kind: "Float64".into(),
+                has_formula: false,
+                width: 122.0,
+            });
+            for (i, row) in self.snapshot.worksheet.rows.iter_mut().enumerate() {
+                while row.cells.len() < self.snapshot.worksheet.columns.len() {
+                    row.cells.push(String::new());
+                }
+                if let Some(v) = ys.get(i) {
+                    row.cells[col_idx] = format!("{v:.4}");
+                }
+            }
+        }
+        self.worksheet_recompute_counts();
+        self.refresh_sheet_cache();
+        self.mark_dirty();
+        self.status_message = Some(format!(
+            "Added {} column(s) to {}",
+            columns_payload.len(),
+            sheet_name
+        ));
+        cx.notify();
+    }
+
+    pub(crate) fn analysis_plot_curve(&mut self, cx: &mut Context<Self>) {
+        let Some(result) = self.last_analysis.clone() else {
+            self.notify_error("Run an analysis before plotting", cx);
+            return;
+        };
+        self.push_undo();
+        let curves = result.get("curves").cloned().unwrap_or_else(|| json!({}));
+        let mut plotted = 0usize;
+        let colors = [
+            "0C8C93", "D8524F", "6B5BE0", "F5B455", "4FA6D9", "C77DBA", "7AB87A", "8B95A7",
+        ];
+        if let Some(obj) = curves.as_object() {
+            for (name, curve) in obj {
+                let xs = curve.get("x").and_then(Value::as_array);
+                let ys = curve.get("y").and_then(Value::as_array);
+                if let (Some(xs), Some(ys)) = (xs, ys) {
+                    let points: Vec<[f64; 2]> = xs
+                        .iter()
+                        .zip(ys.iter())
+                        .filter_map(|(x, y)| Some([x.as_f64()?, y.as_f64()?]))
+                        .collect();
+                    if points.len() < 2 {
+                        continue;
+                    }
+                    let fig = self.active_figure_mut();
+                    let color = colors[fig.plots.len() % colors.len()].to_string();
+                    fig.plots.push(Plot {
+                        name: name.clone(),
+                        style: format!("Line · {} pts", points.len()),
+                        style_kind: "line".into(),
+                        legend: name.clone(),
+                        color: color.clone(),
+                        symbol: String::new(),
+                        points,
+                        hidden: false,
+                    });
+                    fig.legend.push(gm_bridge::LegendEntry {
+                        name: name.clone(),
+                        color,
+                        symbol: false,
+                    });
+                    plotted += 1;
+                }
+            }
+        }
+        if plotted == 0 {
+            let points = self.snapshot.analysis.results.preview_curve.clone();
+            if points.len() >= 2 {
+                let name = format!("{} curve", self.snapshot.analysis.results.title);
+                let fig = self.active_figure_mut();
+                let color = colors[fig.plots.len() % colors.len()].to_string();
+                fig.plots.push(Plot {
+                    name: name.clone(),
+                    style: format!("Line · {} pts", points.len()),
+                    style_kind: "line".into(),
+                    legend: name,
+                    color,
+                    symbol: String::new(),
+                    points,
+                    hidden: false,
+                });
+                plotted = 1;
+            }
+        }
+        self.bridge_best_effort(
+            "analysis.plot_curve",
+            json!({"legend": self.snapshot.analysis.results.title, "y": "Signal"}),
+        );
+        self.sync_figures();
+        self.mark_dirty();
+        self.workspace = Workspace::Figure;
+        self.status_message = Some(format!("Plotted {plotted} analysis curve(s) on active graph"));
+        cx.notify();
+    }
+
+    pub(crate) fn analysis_annotate(&mut self, cx: &mut Context<Self>) {
+        let text = self
+            .last_analysis
+            .as_ref()
+            .and_then(|r| r.get("title"))
+            .and_then(Value::as_str)
+            .map(|s| format!("{s} result"))
+            .unwrap_or_else(|| "Analysis result".into());
+        self.push_undo();
+        let fig = self.active_figure_mut();
+        fig.annotation.text = text.clone();
+        let x = (fig.x_range[0] + fig.x_range[1]) * 0.5;
+        let y = (fig.y_range[0] + fig.y_range[1]) * 0.8;
+        fig.annotation.x = x;
+        fig.annotation.y = y;
+        fig.annotation.leader = true;
+        fig.annotation.leader_x = x;
+        fig.annotation.leader_y = y;
+        self.selected_annotation = true;
+        self.selected_plot = None;
+        self.bridge_best_effort("analysis.annotate", json!({"text": text}));
+        self.mark_dirty();
+        self.workspace = Workspace::Figure;
+        self.status_message = Some("Annotated active graph".into());
+        cx.notify();
+    }
+
+    pub(crate) fn open_export_table_modal(&mut self) {
+        let name = self
+            .snapshot
+            .analysis
+            .results
+            .title
+            .replace(' ', "_")
+            .to_lowercase();
+        self.modal = Some(Modal::Form(ModalForm {
+            title: "Export results table".into(),
+            intro: "Write the current analysis results as CSV.".into(),
+            fields: vec![FormField {
+                label: "CSV path".into(),
+                value: format!("{name}_results.csv"),
+                mono: true,
+            }],
+            active: 0,
+            action: FormAction::ExportTable,
+            result: None,
+        }));
+    }
+
+    pub(crate) fn write_analysis_table(&mut self, path: &str, cx: &mut Context<Self>) {
+        let res = self.snapshot.analysis.results.clone();
+        let mut text = String::new();
+        text.push_str(&res.columns.join(","));
+        text.push('\n');
+        for row in &res.rows {
+            text.push_str(&row.n.to_string());
+            for value in &row.values {
+                text.push(',');
+                text.push_str(value);
+            }
+            text.push('\n');
+        }
+        match std::fs::write(path, text) {
+            Ok(()) => self.status_message = Some(format!("Exported results table → {path}")),
+            Err(err) => self.notify_error(format!("Export table failed: {err}"), cx),
+        }
+    }
+
+    pub(crate) fn write_worksheet_csv(&mut self, path: &str, cx: &mut Context<Self>) {
+        let ws = self.snapshot.worksheet.clone();
+        let mut text = String::new();
+        let header: Vec<String> = ws.columns.iter().map(|c| c.name.clone()).collect();
+        text.push_str(&header.join(","));
+        text.push('\n');
+        for row in &ws.rows {
+            let line: Vec<String> = row
+                .cells
+                .iter()
+                .map(|c| {
+                    if c.contains(',') || c.contains('"') {
+                        format!("\"{}\"", c.replace('"', "\"\""))
+                    } else {
+                        c.clone()
+                    }
+                })
+                .collect();
+            text.push_str(&line.join(","));
+            text.push('\n');
+        }
+        let bridge_sheet = format!("{}/{}", ws.book, ws.sheet);
+        let bridged = self
+            .rpc("export.sheet", json!({"path": path, "sheet": bridge_sheet}))
+            .is_ok();
+        let result = if bridged {
+            Ok(())
+        } else {
+            std::fs::write(path, text).map(|_| ())
+        };
+        match result {
+            Ok(()) => self.status_message = Some(format!("Exported worksheet CSV → {path}")),
+            Err(err) => self.notify_error(format!("Export CSV failed: {err}"), cx),
+        }
+    }
+
+    pub(crate) fn show_results_log(&mut self) {
+        let mut lines = Vec::new();
+        if self.analysis_history.is_empty() {
+            lines.push("No analysis runs recorded in this session yet.".into());
+        } else {
+            for (i, result) in self.analysis_history.iter().rev().enumerate() {
+                let title = result
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .unwrap_or("Analysis");
+                let summary = result
+                    .get("summary")
+                    .and_then(Value::as_object)
+                    .map(|o| {
+                        o.iter()
+                            .take(3)
+                            .map(|(k, v)| format!("{k}: {v}"))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    })
+                    .unwrap_or_default();
+                lines.push(format!("{}. {title} — {summary}", i + 1));
+            }
+        }
+        if let Ok(entries) = self.rpc("history.log", json!({})) {
+            if let Some(arr) = entries.get("entries").and_then(Value::as_array) {
+                if !arr.is_empty() {
+                    lines.push(String::new());
+                    lines.push("PROVENANCE".into());
+                    for entry in arr.iter().rev().take(12) {
+                        let time = entry.get("time").and_then(Value::as_str).unwrap_or("");
+                        let text = entry.get("text").and_then(Value::as_str).unwrap_or("");
+                        lines.push(format!("  {time} · {text}"));
+                    }
+                }
+            }
+        }
+        self.modal = Some(Modal::Info(InfoModal {
+            title: "Results log".into(),
+            lines,
+        }));
+    }
+}
