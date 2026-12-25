@@ -1715,6 +1715,7 @@ impl GraphMatrixApp {
                     FormAction::ColumnFill => "Fill column",
                     FormAction::InsertColumnNamed => "Insert column",
                     FormAction::InsertRowsCount => "Insert rows",
+                    FormAction::AddHRefLine | FormAction::AddVRefLine => "Add reference line",
                 };
                 let mut body = div()
                     .flex()

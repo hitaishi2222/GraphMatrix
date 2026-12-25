@@ -2615,17 +2615,31 @@ impl GraphMatrixApp {
     }
 
     pub(crate) fn close_graph(&mut self, index: usize, cx: &mut Context<Self>) {
-        if self.figures.len() <= 1 {
-            self.notify_error("Cannot close the only graph", cx);
+        if self.figures.is_empty() {
+            self.modal = None;
             return;
         }
         self.push_undo();
         let idx = index.min(self.figures.len() - 1);
-        self.figures.remove(idx);
-        self.active_tab = idx.min(self.figures.len() - 1);
+        let removed = self.figures.remove(idx);
+        let name = removed.name.clone();
+        self.bridge_best_effort(
+            "graph.remove",
+            json!({"index": idx, "name": name}),
+        );
+        if self.figures.is_empty() {
+            self.active_tab = 0;
+        } else {
+            self.active_tab = idx.min(self.figures.len() - 1);
+        }
+        self.selected_plot = None;
+        self.selected_annotation = false;
+        self.annotation_editing = None;
+        self.editing = None;
         self.sync_figures();
         self.mark_dirty();
-        self.status_message = Some("Closed graph".into());
+        self.modal = None;
+        self.status_message = Some(format!("Closed graph {name}"));
         cx.notify();
     }
 
@@ -2657,6 +2671,24 @@ impl GraphMatrixApp {
             EditTarget::FigureYMax => self.start_edit(target, format!("{}", self.active_figure().y_range[1]), true, true),
             EditTarget::AnnotationSize => self.start_edit(target, format!("{}", self.active_figure().annotation.size), true, true),
             EditTarget::AnnotationColor => self.start_edit(target, self.active_figure().annotation.color.clone(), false, true),
+            EditTarget::RefLineValue(i) => {
+                let text = self
+                    .active_figure()
+                    .reflines
+                    .get(*i)
+                    .map(|r| format!("{}", r.value))
+                    .unwrap_or_default();
+                self.start_edit(target, text, true, true);
+            }
+            EditTarget::RefLineLabel(i) => {
+                let text = self
+                    .active_figure()
+                    .reflines
+                    .get(*i)
+                    .map(|r| r.label.clone())
+                    .unwrap_or_default();
+                self.start_edit(target, text, false, false);
+            }
             EditTarget::PlotLegend(i) => {
                 let text = self.active_figure().plots.get(*i).map(|p| p.legend.clone()).unwrap_or_default();
                 self.start_edit(target, text, false, false);
@@ -2838,6 +2870,18 @@ impl GraphMatrixApp {
                     self.active_figure_mut().annotation.color = hex.to_uppercase();
                 }
             }
+            EditTarget::RefLineValue(i) => {
+                if let Ok(v) = text.parse::<f64>() {
+                    if let Some(line) = self.active_figure_mut().reflines.get_mut(i) {
+                        line.value = v;
+                    }
+                }
+            }
+            EditTarget::RefLineLabel(i) => {
+                if let Some(line) = self.active_figure_mut().reflines.get_mut(i) {
+                    line.label = text;
+                }
+            }
             EditTarget::PlotLegend(i) => {
                 let fig = self.active_figure_mut();
                 if let Some(p) = fig.plots.get_mut(i) {
@@ -2968,6 +3012,18 @@ impl GraphMatrixApp {
                 };
                 self.worksheet_apply_column_field(field, &edit.text, cx);
                 return;
+            }
+            EditTarget::RefLineValue(i) | EditTarget::RefLineLabel(i) => {
+                if let Some(line) = self.active_figure().reflines.get(*i).cloned() {
+                    self.bridge_best_effort(
+                        "graph.remove_refline",
+                        json!({"index": i}),
+                    );
+                    self.bridge_best_effort(
+                        "graph.add_refline",
+                        json!({"axis": line.axis, "value": line.value, "label": line.label}),
+                    );
+                }
             }
             EditTarget::ConsoleInput => {
                 self.snapshot.console.input = edit.text.clone();

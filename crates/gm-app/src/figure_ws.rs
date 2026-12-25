@@ -1183,6 +1183,142 @@ impl GraphMatrixApp {
                 .child("Add plot or layer"),
         );
 
+        // REFERENCE LINES section.
+        let mut refline_rows = div().flex().flex_col().gap(px(5.0));
+        if fig.reflines.is_empty() {
+            refline_rows = refline_rows.child(
+                div()
+                    .font_family(FONT_SANS)
+                    .text_size(px(10.0))
+                    .text_color(th.text_tertiary())
+                    .child("No reference lines yet — add one with H-Line / V-Line."),
+            );
+        }
+        for (i, line) in fig.reflines.iter().enumerate() {
+            let is_h = line.axis == "h";
+            let value_text = edit_value(
+                self,
+                &EditTarget::RefLineValue(i),
+                format!("{}", line.value),
+            );
+            let label_text = edit_value(self, &EditTarget::RefLineLabel(i), line.label.clone());
+            let value_focus = editing(self, &EditTarget::RefLineValue(i));
+            let label_focus = editing(self, &EditTarget::RefLineLabel(i));
+            refline_rows = refline_rows.child(
+                div()
+                    .id(SharedString::from(format!("refline-row-{i}")))
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.0))
+                    .rounded(px(6.0))
+                    .border_1()
+                    .border_color(th.border_subtle())
+                    .bg(th.bg_input())
+                    .p(px(6.0))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(6.0))
+                            .child(
+                                div()
+                                    .h(px(17.0))
+                                    .px(px(5.0))
+                                    .rounded(px(4.0))
+                                    .bg(th.accent_soft())
+                                    .border_1()
+                                    .border_color(th.accent_border())
+                                    .flex()
+                                    .items_center()
+                                    .font_family(FONT_MONO)
+                                    .text_size(px(9.0))
+                                    .font_weight(FontWeight(700.0))
+                                    .text_color(th.accent_text())
+                                    .child(if is_h { "H" } else { "V" }),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .font_family(FONT_SANS)
+                                    .text_size(px(10.0))
+                                    .text_color(th.text_tertiary())
+                                    .child(if is_h {
+                                        "Horizontal (Y value)"
+                                    } else {
+                                        "Vertical (X value)"
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("refline-delete-{i}")))
+                                    .cursor_pointer()
+                                    .hover(move |s| s.bg(th.danger_soft()))
+                                    .on_click(on_ui(cx, format!("fig.refline_delete:{i}")))
+                                    .child(icon("trash-2", 13.0, th.danger())),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(6.0))
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("refline-value-{i}")))
+                                    .cursor_pointer()
+                                    .on_click(on_ui(cx, format!("fig.refline_value:{i}")))
+                                    .flex_1()
+                                    .child(div().h(px(24.0)).child(input_box(
+                                        value_text,
+                                        th,
+                                        value_focus,
+                                        true,
+                                    ))),
+                            )
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("refline-label-{i}")))
+                                    .cursor_pointer()
+                                    .on_click(on_ui(cx, format!("fig.refline_label:{i}")))
+                                    .flex_1()
+                                    .child(div().h(px(24.0)).child(input_box(
+                                        if label_text.is_empty() {
+                                            "Label (optional)".into()
+                                        } else {
+                                            label_text
+                                        },
+                                        th,
+                                        label_focus,
+                                        false,
+                                    ))),
+                            ),
+                    ),
+            );
+        }
+        let reflines_fields = inspector_section_fields()
+            .child(refline_rows)
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .gap(px(6.0))
+                    .pt(px(2.0))
+                    .child(
+                        button("ref-add-h", "Add H-Line", Some("minus"), ButtonKind::Outline, th)
+                            .flex_1()
+                            .justify_center()
+                            .on_click(on(cx, Act::AddHLine)),
+                    )
+                    .child(
+                        button("ref-add-v", "Add V-Line", Some("move-vertical"), ButtonKind::Outline, th)
+                            .flex_1()
+                            .justify_center()
+                            .on_click(on(cx, Act::AddVLine)),
+                    ),
+            );
+
         div()
             .w(px(308.0))
             .flex_none()
@@ -1245,6 +1381,19 @@ impl GraphMatrixApp {
                             .child(section_header("LAYERS & PLOTS", self.fig_sections[3], th)),
                     )
                     .when(self.fig_sections[3], |d| d.child(layers_fields)),
+            )
+            .child(div().h(px(1.0)).w_full().flex_none().bg(th.border_subtle()))
+            .child(
+                div()
+                    .px(px(14.0))
+                    .child(
+                        div()
+                            .id("fig-sec-4")
+                            .cursor_pointer()
+                            .on_click(on_ui(cx, "fig.section:4"))
+                            .child(section_header("REFERENCE LINES", self.fig_sections[4], th)),
+                    )
+                    .when(self.fig_sections[4], |d| d.child(reflines_fields)),
             )
     }
 

@@ -518,14 +518,16 @@ pub fn render_paper(fig: &Figure, theme: Theme, opts: &FigureRenderOptions) -> g
         );
     }
 
-    // Threshold label.
+    // Reference line labels.
     for refline in &fig.reflines {
+        if refline.label.is_empty() {
+            continue;
+        }
         if refline.axis == "h"
-            && !refline.label.is_empty()
             && refline.value >= fig.y_range[0]
             && refline.value <= fig.y_range[1]
         {
-            let y = layout.map(0.0, refline.value).1;
+            let y = layout.map_y(refline.value);
             paper = paper.child(
                 div()
                     .absolute()
@@ -534,6 +536,25 @@ pub fn render_paper(fig: &Figure, theme: Theme, opts: &FigureRenderOptions) -> g
                     .w(px(110.0 * z))
                     .flex()
                     .justify_end()
+                    .font_family(FONT_MONO)
+                    .text_size(px(9.5 * z))
+                    .font_weight(FontWeight(400.0))
+                    .line_height(px(12.0 * z))
+                    .text_color(rgb(0x4C5B6D))
+                    .whitespace_nowrap()
+                    .child(refline.label.clone()),
+            );
+        } else if refline.axis != "h"
+            && refline.value >= fig.x_range[0]
+            && refline.value <= fig.x_range[1]
+        {
+            let x = layout.map_x(refline.value);
+            paper = paper.child(
+                div()
+                    .absolute()
+                    .left(px((x + 5.0 * z).min(layout.plot.right() - 90.0 * z)).max(px(layout.plot.x + 2.0 * z)))
+                    .top(px(layout.plot.y + 4.0 * z))
+                    .w(px(110.0 * z))
                     .font_family(FONT_MONO)
                     .text_size(px(9.5 * z))
                     .font_weight(FontWeight(400.0))

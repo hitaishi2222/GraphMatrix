@@ -1086,6 +1086,28 @@ class BridgeRuntime:
             raise BridgeError("project has no active graph")
         return graph.layers
 
+    def graph_remove(self, params: dict[str, Any]) -> dict[str, Any]:
+        if self.demo_mode:
+            self._bump()
+            return {"revision": self.revision, "removed": params.get("name", "")}
+        from graphmatrix.core.commands import RemoveGraphCommand
+
+        project = self.state.project
+        name = str(params.get("name") or "")
+        graph = project.graph(name) if name else None
+        if graph is None:
+            index = int(params.get("index", -1))
+            if 0 <= index < len(project.graphs):
+                graph = project.graphs[index]
+        if graph is not None:
+            self.state.commands.push(RemoveGraphCommand(project, graph))
+            if self.state.active_graph_name == graph.name:
+                self.state.active_graph_name = (
+                    project.graphs[0].name if project.graphs else None
+                )
+            self.state.dirty = True
+        return {"revision": self._bump(), "removed": name}
+
     def graph_add_layer(self, params: dict[str, Any]) -> dict[str, Any]:
         from graphmatrix.core.commands import AddLayerCommand
 
@@ -2403,6 +2425,7 @@ class BridgeRuntime:
             "session.set_active_sheet": self.session_set_active_sheet,
             "session.set_active_graph": self.session_set_active_graph,
             "graph.create": self.graph_create,
+            "graph.remove": self.graph_remove,
             "graph.apply": self.graph_apply,
             "graph.add_layer": self.graph_add_layer,
             "graph.remove_layer": self.graph_remove_layer,

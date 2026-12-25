@@ -840,6 +840,25 @@ impl GraphMatrixApp {
                         self.modal = None;
                         self.worksheet_insert_rows(count, cx);
                     }
+                    FormAction::AddHRefLine | FormAction::AddVRefLine => {
+                        let axis = if matches!(form.action, FormAction::AddHRefLine) {
+                            "h"
+                        } else {
+                            "v"
+                        };
+                        let value = values
+                            .first()
+                            .and_then(|v| v.trim().parse::<f64>().ok());
+                        let Some(value) = value else {
+                            if let Some(Modal::Form(f)) = self.modal.as_mut() {
+                                f.result = Some("Enter a valid numeric value".into());
+                            }
+                            return;
+                        };
+                        let label = values.get(1).cloned().unwrap_or_default();
+                        self.modal = None;
+                        self.add_refline_with(axis, value, &label, cx);
+                    }
                 }
             }
         }
@@ -1521,6 +1540,26 @@ impl GraphMatrixApp {
                 if any_visible { "hidden" } else { "shown" }
             ));
             cx.notify();
+            return;
+        }
+        if let Some(rest) = id.strip_prefix("fig.refline_value:") {
+            if let Ok(idx) = rest.parse::<usize>() {
+                self.begin_edit_target(EditTarget::RefLineValue(idx));
+            }
+            cx.notify();
+            return;
+        }
+        if let Some(rest) = id.strip_prefix("fig.refline_label:") {
+            if let Ok(idx) = rest.parse::<usize>() {
+                self.begin_edit_target(EditTarget::RefLineLabel(idx));
+            }
+            cx.notify();
+            return;
+        }
+        if let Some(rest) = id.strip_prefix("fig.refline_delete:") {
+            if let Ok(idx) = rest.parse::<usize>() {
+                self.delete_refline(idx, cx);
+            }
             return;
         }
         if id == "fig.add_plot" {

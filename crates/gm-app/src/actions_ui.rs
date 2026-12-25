@@ -526,10 +526,18 @@ impl GraphMatrixApp {
                 if self.has_graph() { self.add_annotation(cx); } else { self.notify_error("Create or open a graph first", cx); }
             }
             Act::AddHLine => {
-                if self.has_graph() { self.add_refline("h", cx); } else { self.notify_error("Create or open a graph first", cx); }
+                if self.has_graph() {
+                    self.open_add_refline_modal("h");
+                } else {
+                    self.notify_error("Create or open a graph first", cx);
+                }
             }
             Act::AddVLine => {
-                if self.has_graph() { self.add_refline("v", cx); } else { self.notify_error("Create or open a graph first", cx); }
+                if self.has_graph() {
+                    self.open_add_refline_modal("v");
+                } else {
+                    self.notify_error("Create or open a graph first", cx);
+                }
             }
             Act::SaveTemplate => {
                 self.modal = Some(Modal::Form(ModalForm {
@@ -1351,30 +1359,89 @@ impl GraphMatrixApp {
         cx.notify();
     }
 
-    pub(crate) fn add_refline(&mut self, axis: &str, cx: &mut Context<Self>) {
+    pub(crate) fn add_refline_with(
+        &mut self,
+        axis: &str,
+        value: f64,
+        label: &str,
+        cx: &mut Context<Self>,
+    ) {
         self.push_undo();
-        let value = {
-            let fig = self.active_figure();
-            if axis == "h" {
-                (fig.y_range[0] + fig.y_range[1]) * 0.5
-            } else {
-                (fig.x_range[0] + fig.x_range[1]) * 0.5
-            }
-        };
         self.active_figure_mut().reflines.push(gm_bridge::RefLine {
             axis: axis.to_string(),
             value,
-            label: "reference".into(),
+            label: label.to_string(),
         });
         self.bridge_best_effort(
             "graph.add_refline",
-            json!({"axis": axis, "value": value, "label": "reference"}),
+            json!({"axis": axis, "value": value, "label": label}),
         );
         self.mark_dirty();
         self.status_message = Some(format!(
-            "Added {} reference line at {value:.3}",
-            if axis == "h" { "horizontal" } else { "vertical" }
+            "Added {} reference line at {value:.3}{}",
+            if axis == "h" { "horizontal" } else { "vertical" },
+            if label.trim().is_empty() {
+                String::new()
+            } else {
+                format!(" · {label}")
+            }
         ));
+        cx.notify();
+    }
+
+    pub(crate) fn open_add_refline_modal(&mut self, axis: &str) {
+        if !self.has_graph() {
+            self.modal = None;
+            return;
+        }
+        let fig = self.active_figure();
+        let default = if axis == "h" {
+            (fig.y_range[0] + fig.y_range[1]) * 0.5
+        } else {
+            (fig.x_range[0] + fig.x_range[1]) * 0.5
+        };
+        let title = if axis == "h" {
+            "Add horizontal reference line"
+        } else {
+            "Add vertical reference line"
+        };
+        self.modal = Some(Modal::Form(ModalForm {
+            title: title.into(),
+            intro: format!(
+                "Value is in {} coordinates. Label is optional.",
+                if axis == "h" { "Y" } else { "X" }
+            ),
+            fields: vec![
+                FormField {
+                    label: "Value".into(),
+                    value: format!("{default:.3}"),
+                    mono: true,
+                },
+                FormField {
+                    label: "Label (optional)".into(),
+                    value: String::new(),
+                    mono: false,
+                },
+            ],
+            active: 0,
+            action: if axis == "h" {
+                FormAction::AddHRefLine
+            } else {
+                FormAction::AddVRefLine
+            },
+            result: None,
+        }));
+    }
+
+    pub(crate) fn delete_refline(&mut self, idx: usize, cx: &mut Context<Self>) {
+        if idx >= self.active_figure().reflines.len() {
+            return;
+        }
+        self.push_undo();
+        self.active_figure_mut().reflines.remove(idx);
+        self.bridge_best_effort("graph.remove_refline", json!({"index": idx}));
+        self.mark_dirty();
+        self.status_message = Some("Deleted reference line".into());
         cx.notify();
     }
 

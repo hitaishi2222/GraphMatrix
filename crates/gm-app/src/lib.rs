@@ -281,6 +281,8 @@ pub enum EditTarget {
     FigureYMax,
     AnnotationSize,
     AnnotationColor,
+    RefLineValue(usize),
+    RefLineLabel(usize),
     PlotLegend(usize),
     PlotColor(usize),
     ExportWidth,
@@ -419,6 +421,8 @@ pub enum FormAction {
     ColumnFill,
     InsertColumnNamed,
     InsertRowsCount,
+    AddHRefLine,
+    AddVRefLine,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -539,7 +543,7 @@ pub struct GraphMatrixApp {
     pub explorer_filter: String,
     pub timeline_filter: String,
     pub console_filter: String,
-    pub fig_sections: [bool; 4],
+    pub fig_sections: [bool; 5],
     pub prefs: Preferences,
     pub toast: Option<(String, bool)>,
     pub context_menu: Option<ContextMenu>,
@@ -738,7 +742,7 @@ impl GraphMatrixApp {
             explorer_filter: String::new(),
             timeline_filter: String::new(),
             console_filter: String::new(),
-            fig_sections: [true, true, true, true],
+            fig_sections: [true, true, true, true, true],
             prefs: Preferences {
                 wheel_zoom: true,
                 autosave: true,
