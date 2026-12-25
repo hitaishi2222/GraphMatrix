@@ -28,8 +28,9 @@ fn parse_menu(value: &str) -> Option<MenuId> {
     }
 }
 
-fn parse_args() -> AppOptions {
+fn parse_args() -> (AppOptions, Option<String>) {
     let mut options = AppOptions::default();
+    let mut project_path = None;
     let mut args = std::env::args().skip(1);
     let mut inspector_collapsed = false;
     while let Some(arg) = args.next() {
@@ -93,27 +94,63 @@ fn parse_args() -> AppOptions {
                     }
                 }
             }
+            other if !other.starts_with('-') && project_path.is_none() => {
+                project_path = Some(other.to_string());
+            }
             _ => {}
         }
     }
     options.inspector_collapsed = inspector_collapsed;
-    options
+    (options, project_path)
 }
 
-fn try_bridge() -> Option<(AppSnapshot, BridgeClient)> {
+fn snapshot_from_result(result: serde_json::Value) -> Option<AppSnapshot> {
+    let value = result.get("snapshot")?.clone();
+    serde_json::from_value(value).ok()
+}
+
+fn try_bridge(
+    project_path: Option<&str>,
+    demo: bool,
+) -> Option<(AppSnapshot, BridgeClient)> {
     let mut client = BridgeClient::spawn().ok()?;
     client.handshake().ok()?;
-    let snapshot = client.full_snapshot().ok()?;
+    let snapshot = if let Some(path) = project_path {
+        let result = client
+            .request("project.open", serde_json::json!({ "path": path }))
+            .ok()?;
+        snapshot_from_result(result)?
+    } else if demo {
+        client.full_snapshot().ok()?
+    } else {
+        let result = client.request("project.new", serde_json::json!({})).ok()?;
+        snapshot_from_result(result)?
+    };
     Some((snapshot, client))
 }
 
+fn wants_demo_snapshot(options: &AppOptions) -> bool {
+    options.workspace.is_some()
+        || options.workspace_name.is_some()
+        || options.menu.is_some()
+        || options.export_dialog
+        || options.format.is_some()
+        || options.graph_tab.is_some()
+        || options.show_readout.is_some()
+        || options.zoom.is_some()
+        || options.pan.is_some()
+        || options.page_zoom.is_some()
+        || options.page_pan.is_some()
+}
+
 fn main() {
-    let options = parse_args();
+    let (options, project_path) = parse_args();
+    let demo = project_path.is_none() && wants_demo_snapshot(&options);
     let use_bridge = std::env::var("GRAPHMATRIX_NO_BRIDGE")
         .map(|v| !(v == "1" || v == "true"))
         .unwrap_or(true);
     let (snapshot, bridge) = if use_bridge {
-        match try_bridge() {
+        match try_bridge(project_path.as_deref(), demo) {
             Some((snapshot, client)) => {
                 eprintln!(
                     "graphmatrix-gpui: connected to Python bridge (revision {})",
@@ -123,13 +160,24 @@ fn main() {
             }
             None => {
                 eprintln!(
-                    "graphmatrix-gpui: Python bridge unavailable, using embedded demo snapshot"
+                    "graphmatrix-gpui: Python bridge unavailable, using embedded {} snapshot",
+                    if demo { "demo" } else { "empty" }
                 );
-                (None, None)
+                let fallback = if demo {
+                    gm_bridge::demo_snapshot()
+                } else {
+                    gm_bridge::empty_snapshot()
+                };
+                (Some(fallback), None)
             }
         }
     } else {
-        (None, None)
+        let fallback = if demo {
+            gm_bridge::demo_snapshot()
+        } else {
+            gm_bridge::empty_snapshot()
+        };
+        (Some(fallback), None)
     };
     gm_app::open_app(snapshot, options, bridge);
 }

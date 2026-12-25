@@ -132,7 +132,7 @@ fn paint_plot(
         |window| {
             // Grid lines follow the active axis ticks so zoom/pan stays readable.
             for (value, _) in &layout.x_ticks {
-                let x = layout.map(*value, 0.0).0;
+                let x = layout.map_x(*value);
                 stroke_line(
                     window,
                     origin,
@@ -142,16 +142,18 @@ fn paint_plot(
                     grid,
                 );
             }
-            for (value, _) in &layout.y_ticks {
-                let y = layout.map(0.0, *value).1;
-                stroke_line(
-                    window,
-                    origin,
-                    (plot.x, y),
-                    (plot.right(), y),
-                    1.0 * z,
-                    grid,
-                );
+            if fig.show_y_axis {
+                for (value, _) in &layout.y_ticks {
+                    let y = layout.map_y(*value);
+                    stroke_line(
+                        window,
+                        origin,
+                        (plot.x, y),
+                        (plot.right(), y),
+                        1.0 * z,
+                        grid,
+                    );
+                }
             }
 
             // Signal area: soft wash between the curve and the zero baseline.
@@ -260,14 +262,16 @@ fn paint_plot(
     );
 
     // Axes spines: dark left/bottom, pale top/right.
-    stroke_line(
-        window,
-        origin,
-        (plot.x, plot.y),
-        (plot.x, plot.bottom()),
-        1.4 * z,
-        spine,
-    );
+    if fig.show_y_axis {
+        stroke_line(
+            window,
+            origin,
+            (plot.x, plot.y),
+            (plot.x, plot.bottom()),
+            1.4 * z,
+            spine,
+        );
+    }
     stroke_line(
         window,
         origin,
@@ -296,23 +300,25 @@ fn paint_plot(
 
     // Ticks along the bottom and left edges, following the active domains.
     let minor = alpha(0x273447, 0x8C);
-    for pair in layout.x_ticks.windows(2) {
-        let (a, b) = (pair[0].0, pair[1].0);
-        for k in 1..5 {
-            let value = a + (b - a) * k as f64 / 5.0;
-            let x = layout.map(value, 0.0).0;
-            stroke_line(
-                window,
-                origin,
-                (x, plot.bottom()),
-                (x, plot.bottom() + 2.5 * z),
-                0.8 * z,
-                minor,
-            );
+    if fig.show_minor_ticks {
+        for pair in layout.x_ticks.windows(2) {
+            let (a, b) = (pair[0].0, pair[1].0);
+            for k in 1..5 {
+                let value = a + (b - a) * k as f64 / 5.0;
+                let x = layout.map_x(value);
+                stroke_line(
+                    window,
+                    origin,
+                    (x, plot.bottom()),
+                    (x, plot.bottom() + 2.5 * z),
+                    0.8 * z,
+                    minor,
+                );
+            }
         }
     }
     for (value, _) in &layout.x_ticks {
-        let x = layout.map(*value, 0.0).0;
+        let x = layout.map_x(*value);
         stroke_line(
             window,
             origin,
@@ -322,31 +328,35 @@ fn paint_plot(
             minor,
         );
     }
-    for pair in layout.y_ticks.windows(2) {
-        let (a, b) = (pair[0].0, pair[1].0);
-        for k in 1..5 {
-            let value = a + (b - a) * k as f64 / 5.0;
-            let y = layout.map(0.0, value).1;
+    if fig.show_y_axis {
+        if fig.show_minor_ticks {
+            for pair in layout.y_ticks.windows(2) {
+                let (a, b) = (pair[0].0, pair[1].0);
+                for k in 1..5 {
+                    let value = a + (b - a) * k as f64 / 5.0;
+                    let y = layout.map_y(value);
+                    stroke_line(
+                        window,
+                        origin,
+                        (plot.x - 2.5 * z, y),
+                        (plot.x, y),
+                        0.8 * z,
+                        minor,
+                    );
+                }
+            }
+        }
+        for (value, _) in &layout.y_ticks {
+            let y = layout.map_y(*value);
             stroke_line(
                 window,
                 origin,
-                (plot.x - 2.5 * z, y),
+                (plot.x - 4.5 * z, y),
                 (plot.x, y),
-                0.8 * z,
+                1.1 * z,
                 minor,
             );
         }
-    }
-    for (value, _) in &layout.y_ticks {
-        let y = layout.map(0.0, *value).1;
-        stroke_line(
-            window,
-            origin,
-            (plot.x - 4.5 * z, y),
-            (plot.x, y),
-            1.1 * z,
-            minor,
-        );
     }
 
     // Annotation leader line painted under overlay elements.
@@ -432,7 +442,7 @@ pub fn render_paper(fig: &Figure, theme: Theme, opts: &FigureRenderOptions) -> g
 
     // X ticks.
     for (value, label) in &layout.x_ticks {
-        let x = layout.map(*value, 0.0).0;
+        let x = layout.map_x(*value);
         paper = paper.child(
             div()
                 .absolute()
@@ -452,24 +462,26 @@ pub fn render_paper(fig: &Figure, theme: Theme, opts: &FigureRenderOptions) -> g
     }
 
     // Y ticks.
-    for (value, label) in &layout.y_ticks {
-        let y = layout.map(0.0, *value).1;
-        paper = paper.child(
-            div()
-                .absolute()
-                .left(px(22.0 * z))
-                .top(px(y - 6.5 * z))
-                .w(px(42.0 * z))
-                .flex()
-                .justify_end()
-                .font_family(FONT_SANS)
-                .text_size(px(10.0 * z))
-                .font_weight(FontWeight(400.0))
-                .line_height(px(12.0 * z))
-                .text_color(rgb(0x4C5B6D))
-                .whitespace_nowrap()
-                .child(label.clone()),
-        );
+    if fig.show_y_axis {
+        for (value, label) in &layout.y_ticks {
+            let y = layout.map_y(*value);
+            paper = paper.child(
+                div()
+                    .absolute()
+                    .left(px(22.0 * z))
+                    .top(px(y - 6.5 * z))
+                    .w(px(42.0 * z))
+                    .flex()
+                    .justify_end()
+                    .font_family(FONT_SANS)
+                    .text_size(px(10.0 * z))
+                    .font_weight(FontWeight(400.0))
+                    .line_height(px(12.0 * z))
+                    .text_color(rgb(0x4C5B6D))
+                    .whitespace_nowrap()
+                    .child(label.clone()),
+            );
+        }
     }
 
     // X axis label.
@@ -491,18 +503,20 @@ pub fn render_paper(fig: &Figure, theme: Theme, opts: &FigureRenderOptions) -> g
     );
 
     // Y axis label: glyph outlines in a rotated SVG asset, tinted ink.
-    let y_label_w = gm_ui::text_outline::measure_text_width(&fig.y_label, 11.5, 600) * z;
-    let y_label_path = gm_ui::text_outline::rotated_text_path(&fig.y_label, 11.5, 600);
-    paper = paper.child(
-        svg()
-            .path(y_label_path)
-            .absolute()
-            .left(px(9.0 * z))
-            .top(px(layout.plot.y + (layout.plot.h - y_label_w) * 0.5))
-            .w(px(16.0 * z))
-            .h(px(y_label_w))
-            .text_color(rgb(0x18222F)),
-    );
+    if fig.show_y_axis {
+        let y_label_w = gm_ui::text_outline::measure_text_width(&fig.y_label, 11.5, 600) * z;
+        let y_label_path = gm_ui::text_outline::rotated_text_path(&fig.y_label, 11.5, 600);
+        paper = paper.child(
+            svg()
+                .path(y_label_path)
+                .absolute()
+                .left(px(9.0 * z))
+                .top(px(layout.plot.y + (layout.plot.h - y_label_w) * 0.5))
+                .w(px(16.0 * z))
+                .h(px(y_label_w))
+                .text_color(rgb(0x18222F)),
+        );
+    }
 
     // Threshold label.
     for refline in &fig.reflines {

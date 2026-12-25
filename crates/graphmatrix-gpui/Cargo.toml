@@ -13,3 +13,4 @@ gpui.workspace = true
 anyhow.workspace = true
 gm-app = { path = "../gm-app" }
 gm-bridge = { path = "../gm-bridge" }
+serde_json.workspace = true

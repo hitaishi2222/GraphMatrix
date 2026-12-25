@@ -783,6 +783,63 @@ impl GraphMatrixApp {
                         self.modal = None;
                         self.new_project(cx);
                     }
+                    FormAction::ColumnName => {
+                        let name = values.first().cloned().unwrap_or_default();
+                        self.modal = None;
+                        self.worksheet_apply_column_field("name", &name, cx);
+                    }
+                    FormAction::ColumnUnits => {
+                        let units = values.first().cloned().unwrap_or_default();
+                        self.modal = None;
+                        self.worksheet_apply_column_field("units", &units, cx);
+                    }
+                    FormAction::ColumnComment => {
+                        let comment = values.first().cloned().unwrap_or_default();
+                        self.modal = None;
+                        self.worksheet_apply_column_field("comment", &comment, cx);
+                    }
+                    FormAction::ColumnType => {
+                        let value = values.first().cloned().unwrap_or_else(|| "Y".into());
+                        self.modal = None;
+                        let t = match value.trim().to_lowercase().as_str() {
+                            "x" => "x",
+                            "text" | "label" => "text",
+                            "-" | "disregard" => "-",
+                            _ => "y",
+                        };
+                        self.worksheet_apply_column_field("col_type", t, cx);
+                    }
+                    FormAction::ColumnDecimals => {
+                        let value = values.first().cloned().unwrap_or_default();
+                        self.modal = None;
+                        self.worksheet_apply_column_field("decimals", &value, cx);
+                    }
+                    FormAction::ColumnFormula => {
+                        let expr = values.first().cloned().unwrap_or_default();
+                        self.modal = None;
+                        self.worksheet_apply_formula(&expr, cx);
+                    }
+                    FormAction::ColumnFill => {
+                        let start = values.first().cloned().unwrap_or_else(|| "0".into());
+                        let stop = values.get(1).cloned().unwrap_or_else(|| "10".into());
+                        let count = values.get(2).and_then(|v| v.parse::<usize>().ok());
+                        self.modal = None;
+                        self.worksheet_fill_values(&start, &stop, count, cx);
+                    }
+                    FormAction::InsertColumnNamed => {
+                        let name = values.first().cloned().unwrap_or_default();
+                        self.modal = None;
+                        self.worksheet_insert_named_column(&name, cx);
+                    }
+                    FormAction::InsertRowsCount => {
+                        let count = values
+                            .first()
+                            .and_then(|v| v.parse::<u32>().ok())
+                            .unwrap_or(1)
+                            .max(1);
+                        self.modal = None;
+                        self.worksheet_insert_rows(count, cx);
+                    }
                 }
             }
         }
@@ -1199,6 +1256,12 @@ impl GraphMatrixApp {
         cx: &mut Context<Self>,
     ) {
         window.focus(&self.focus_handle);
+        if id == "ctx.close" {
+            self.context_menu = None;
+            cx.notify();
+            return;
+        }
+        self.context_menu = None;
         if let Some(edit) = self.editing.take() {
             self.commit_edit(edit, cx);
         }
@@ -1253,10 +1316,68 @@ impl GraphMatrixApp {
             }
             return;
         }
+        if let Some(rest) = id.strip_prefix("ws.context_cell:") {
+            let parts: Vec<&str> = rest.split(':').collect();
+            if parts.len() >= 4 {
+                if let (Ok(row), Ok(col), Ok(x), Ok(y)) = (
+                    parts[0].parse::<u32>(),
+                    parts[1].parse::<u32>(),
+                    parts[2].parse::<f32>(),
+                    parts[3].parse::<f32>(),
+                ) {
+                    self.worksheet_context_cell(row, col, x, y, cx);
+                }
+            }
+            cx.notify();
+            return;
+        }
+        if let Some(rest) = id.strip_prefix("ws.context_row:") {
+            let parts: Vec<&str> = rest.split(':').collect();
+            if parts.len() >= 3 {
+                if let (Ok(row), Ok(x), Ok(y)) = (
+                    parts[0].parse::<u32>(),
+                    parts[1].parse::<f32>(),
+                    parts[2].parse::<f32>(),
+                ) {
+                    self.worksheet_context_row(row, x, y, cx);
+                }
+            }
+            cx.notify();
+            return;
+        }
+        if let Some(rest) = id.strip_prefix("ws.context_col:") {
+            let parts: Vec<&str> = rest.split(':').collect();
+            if parts.len() >= 3 {
+                if let (Ok(col), Ok(x), Ok(y)) = (
+                    parts[0].parse::<u32>(),
+                    parts[1].parse::<f32>(),
+                    parts[2].parse::<f32>(),
+                ) {
+                    self.worksheet_context_col(col, x, y, cx);
+                }
+            }
+            cx.notify();
+            return;
+        }
+        if let Some(rest) = id.strip_prefix("ws.col_click:") {
+            let mut parts = rest.splitn(2, ':');
+            if let Some(col) = parts.next().and_then(|v| v.parse::<u32>().ok()) {
+                let mode = parts.next().unwrap_or("");
+                self.select_column(col, mode, cx);
+            }
+            return;
+        }
+        if let Some(rest) = id.strip_prefix("ws.row_click:") {
+            let mut parts = rest.splitn(2, ':');
+            if let Some(row) = parts.next().and_then(|v| v.parse::<u32>().ok()) {
+                let mode = parts.next().unwrap_or("");
+                self.select_row(row, mode, cx);
+            }
+            return;
+        }
         if let Some(rest) = id.strip_prefix("ws.col:") {
             if let Ok(idx) = rest.parse::<u32>() {
-                let row = self.snapshot.worksheet.selection.active_row;
-                self.select_cell(row, idx, cx);
+                self.select_column(idx, "", cx);
             }
             return;
         }
@@ -1533,6 +1654,179 @@ impl GraphMatrixApp {
             return;
         }
         match id {
+            "edit.copy" => self.edit_copy(cx),
+            "edit.cut" => self.edit_cut(cx),
+            "edit.paste" => self.edit_paste(cx),
+            "edit.delete" => self.delete_selection(cx),
+            "ws.plot_selected" => self.worksheet_plot_selected_columns(cx),
+            "ws.row_insert_above" => {
+                let span = self
+                    .snapshot
+                    .worksheet
+                    .selection
+                    .row_end
+                    .saturating_sub(self.snapshot.worksheet.selection.row_start)
+                    + 1;
+                self.worksheet_insert_rows(span.max(1), cx);
+            }
+            "ws.row_insert_below" => {
+                let span = self
+                    .snapshot
+                    .worksheet
+                    .selection
+                    .row_end
+                    .saturating_sub(self.snapshot.worksheet.selection.row_start)
+                    + 1;
+                self.worksheet_insert_rows_below(span.max(1), cx);
+            }
+            "ws.row_append" => self.worksheet_append_row(cx),
+            "ws.row_insert_many" => {
+                self.modal = Some(Modal::Form(ModalForm {
+                    title: "Insert multiple rows".into(),
+                    intro: "How many rows should be inserted above the selection?".into(),
+                    fields: vec![FormField {
+                        label: "Rows".into(),
+                        value: "1".into(),
+                        mono: true,
+                    }],
+                    active: 0,
+                    action: FormAction::InsertRowsCount,
+                    result: None,
+                }));
+            }
+            "ws.row_delete" => self.worksheet_delete_selected_rows(cx),
+            "ws.col_insert_left" => {
+                let idx = self.selected_column_indices().first().copied().unwrap_or(0);
+                self.worksheet_insert_column_at(idx, None, cx);
+            }
+            "ws.col_insert_right" => {
+                let idx = self
+                    .selected_column_indices()
+                    .last()
+                    .copied()
+                    .map(|i| i + 1)
+                    .unwrap_or_else(|| self.snapshot.worksheet.columns.len());
+                self.worksheet_insert_column_at(idx, None, cx);
+            }
+            "ws.col_append" => self.worksheet_append_column(cx),
+            "ws.col_insert_named" => {
+                self.modal = Some(Modal::Form(ModalForm {
+                    title: "Insert column with name".into(),
+                    intro: "Name for the new Y column.".into(),
+                    fields: vec![FormField {
+                        label: "Name".into(),
+                        value: "Column".into(),
+                        mono: false,
+                    }],
+                    active: 0,
+                    action: FormAction::InsertColumnNamed,
+                    result: None,
+                }));
+            }
+            "ws.col_delete" => self.worksheet_delete_selected_columns(cx),
+            "ws.col_rename" => {
+                let current = self.snapshot.worksheet.column_props.name.clone();
+                self.modal = Some(Modal::Form(ModalForm {
+                    title: "Rename column".into(),
+                    intro: "Enter a new column name.".into(),
+                    fields: vec![FormField { label: "Name".into(), value: current, mono: false }],
+                    active: 0,
+                    action: FormAction::ColumnName,
+                    result: None,
+                }));
+            }
+            "ws.col_units" => {
+                let current = self.snapshot.worksheet.column_props.units.clone();
+                self.modal = Some(Modal::Form(ModalForm {
+                    title: "Column units".into(),
+                    intro: "Units shown in the column header and tooltips.".into(),
+                    fields: vec![FormField { label: "Units".into(), value: current, mono: false }],
+                    active: 0,
+                    action: FormAction::ColumnUnits,
+                    result: None,
+                }));
+            }
+            "ws.col_comment" => {
+                let current = self.snapshot.worksheet.column_props.comment.clone();
+                self.modal = Some(Modal::Form(ModalForm {
+                    title: "Column comment".into(),
+                    intro: "Describe what this column holds.".into(),
+                    fields: vec![FormField { label: "Comment".into(), value: current, mono: false }],
+                    active: 0,
+                    action: FormAction::ColumnComment,
+                    result: None,
+                }));
+            }
+            "ws.col_type_modal" => {
+                let current = self
+                    .snapshot
+                    .worksheet
+                    .columns
+                    .get(self.selected_column_index())
+                    .map(|c| c.role.clone())
+                    .unwrap_or_else(|| "Y".into());
+                self.modal = Some(Modal::Form(ModalForm {
+                    title: "Column type".into(),
+                    intro: "Enter X, Y, Text or - (disregard).".into(),
+                    fields: vec![FormField { label: "Type".into(), value: current, mono: false }],
+                    active: 0,
+                    action: FormAction::ColumnType,
+                    result: None,
+                }));
+            }
+            "ws.col_decimals" => {
+                let current = self.snapshot.worksheet.column_props.decimals.clone();
+                self.modal = Some(Modal::Form(ModalForm {
+                    title: "Decimal places".into(),
+                    intro: "Number of decimals shown for values in this column.".into(),
+                    fields: vec![FormField { label: "Decimals".into(), value: current, mono: true }],
+                    active: 0,
+                    action: FormAction::ColumnDecimals,
+                    result: None,
+                }));
+            }
+            "ws.col_formula" => {
+                let current = self
+                    .snapshot
+                    .worksheet
+                    .column_props
+                    .formula_display
+                    .trim_start_matches('=')
+                    .trim()
+                    .to_string();
+                self.modal = Some(Modal::Form(ModalForm {
+                    title: "Column formula".into(),
+                    intro: "Expression evaluated over each row, e.g. =0.9*exp(-0.25*A)*sin(2.2*A)".into(),
+                    fields: vec![FormField {
+                        label: "Formula".into(),
+                        value: if current.is_empty() {
+                            "=A*2".into()
+                        } else {
+                            current
+                        },
+                        mono: true,
+                    }],
+                    active: 0,
+                    action: FormAction::ColumnFormula,
+                    result: None,
+                }));
+            }
+            "ws.col_fill" => {
+                let props = self.snapshot.worksheet.column_props.clone();
+                let count = self.snapshot.worksheet.rows.len().max(1).to_string();
+                self.modal = Some(Modal::Form(ModalForm {
+                    title: "Fill column with values".into(),
+                    intro: "Linear ramp from Start to Stop across the sheet rows.".into(),
+                    fields: vec![
+                        FormField { label: "Start".into(), value: props.fill_start, mono: true },
+                        FormField { label: "Stop".into(), value: props.fill_stop, mono: true },
+                        FormField { label: "Values".into(), value: count, mono: true },
+                    ],
+                    active: 0,
+                    action: FormAction::ColumnFill,
+                    result: None,
+                }));
+            }
             "ws.formula.apply" | "ws.apply_formula" => {
                 let expr = self.snapshot.worksheet.formula_text.clone();
                 self.worksheet_apply_formula(&expr, cx);
@@ -1766,12 +2060,131 @@ impl GraphMatrixApp {
             }
             return;
         }
+        if let Some(rest) = id.strip_prefix("exp.context:") {
+            let parts: Vec<&str> = rest.split(':').collect();
+            if parts.len() >= 4 {
+                let kind = parts[0].to_string();
+                let label = parts[1..parts.len() - 3].join(":");
+                let x: f32 = parts[parts.len() - 2].parse().unwrap_or(320.0);
+                let y: f32 = parts[parts.len() - 1].parse().unwrap_or(220.0);
+                if matches!(kind.as_str(), "graph" | "sheet" | "script") {
+                    self.explorer_selected_kind = kind.clone();
+                    self.explorer_selected_name = label.clone();
+                    for row in self.snapshot.explorer.tree.iter_mut() {
+                        row.selected = row.kind == kind && row.label == label;
+                    }
+                    self.refresh_explorer_object();
+                }
+                let mut items = Vec::new();
+                if matches!(kind.as_str(), "graph" | "sheet" | "script" | "workbook") {
+                    items.push(crate::ContextMenuItem {
+                        label: "Open".into(),
+                        action: Some("exp.action:open".into()),
+                        shortcut: None,
+                        danger: false,
+                    });
+                }
+                if kind != "project" {
+                    items.push(crate::ContextMenuItem {
+                        label: "Rename…".into(),
+                        action: Some("exp.action:rename".into()),
+                        shortcut: Some("F2".into()),
+                        danger: false,
+                    });
+                }
+                items.push(crate::ContextMenuItem {
+                    label: "Duplicate".into(),
+                    action: Some("exp.action:duplicate".into()),
+                    shortcut: None,
+                    danger: false,
+                });
+                items.push(crate::ContextMenuItem {
+                    label: "Add".into(),
+                    action: None,
+                    shortcut: None,
+                    danger: false,
+                });
+                items.push(crate::ContextMenuItem {
+                    label: "New Workbook".into(),
+                    action: Some("exp.action:add_workbook".into()),
+                    shortcut: None,
+                    danger: false,
+                });
+                items.push(crate::ContextMenuItem {
+                    label: "New Worksheet".into(),
+                    action: Some("exp.action:add_sheet".into()),
+                    shortcut: None,
+                    danger: false,
+                });
+                items.push(crate::ContextMenuItem {
+                    label: "New Graph".into(),
+                    action: Some("exp.action:add_graph".into()),
+                    shortcut: None,
+                    danger: false,
+                });
+                if kind != "project" {
+                    items.push(crate::ContextMenuItem {
+                        label: "Delete…".into(),
+                        action: Some("exp.action:delete".into()),
+                        shortcut: None,
+                        danger: true,
+                    });
+                }
+                self.context_menu = Some(crate::ContextMenu {
+                    x,
+                    y,
+                    title: format!("{} · {label}", kind.to_uppercase()),
+                    items,
+                });
+                cx.notify();
+            }
+            return;
+        }
         if let Some(rest) = id.strip_prefix("exp.action:") {
             match rest {
+                "open" => {
+                    match self.explorer_selected_kind.as_str() {
+                        "graph" => {
+                            if let Some(idx) = self
+                                .snapshot
+                                .project
+                                .graphs
+                                .iter()
+                                .position(|g| g.name == self.explorer_selected_name)
+                            {
+                                self.switch_graph(idx, cx);
+                            }
+                        }
+                        "sheet" => {
+                            if let Some(idx) = self
+                                .snapshot
+                                .project
+                                .sheets
+                                .iter()
+                                .position(|s| s.name == self.explorer_selected_name)
+                            {
+                                self.switch_sheet(idx, cx);
+                            }
+                            self.workspace = Workspace::Worksheet;
+                            self.show_welcome = false;
+                        }
+                        "script" => {
+                            self.workspace = Workspace::Console;
+                            self.show_welcome = false;
+                        }
+                        "workbook" => {
+                            self.workspace = Workspace::Explorer;
+                        }
+                        _ => {}
+                    }
+                }
                 "rename" => self.open_rename_modal(),
                 "duplicate" => self.duplicate_selected(cx),
                 "delete" => self.open_delete_confirm(),
                 "more" => self.open_object_actions(),
+                "add_workbook" => self.add_workbook(cx),
+                "add_sheet" => self.add_sheet(cx),
+                "add_graph" => self.new_graph(cx),
                 _ => {}
             }
             cx.notify();
@@ -1779,7 +2192,7 @@ impl GraphMatrixApp {
         }
         if let Some(rest) = id.strip_prefix("exp.plot_col:") {
             let _ = rest;
-            self.worksheet_plot_selected(cx);
+            self.worksheet_plot_selected_columns(cx);
             return;
         }
     }

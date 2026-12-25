@@ -8,8 +8,8 @@ use gpui::{
 };
 
 use gm_ui::{
-    BadgeTone, ButtonKind, FONT_MONO, FONT_SANS, Theme, badge, button, icon, micro, micro_small,
-    one_line, vline,
+    BadgeTone, ButtonKind, FONT_MONO, FONT_SANS, Theme, badge, button, icon, kbd, micro,
+    micro_small, one_line, vline,
 };
 
 use crate::{Act, GraphMatrixApp, MenuId, Tool, Workspace};
@@ -1036,6 +1036,172 @@ impl GraphMatrixApp {
             .children(items)
     }
 
+    pub(crate) fn render_welcome_page(&self, cx: &mut gpui::Context<Self>) -> Div {
+        let th = self.theme();
+        let mut col = div()
+            .w(px(720.0))
+            .flex()
+            .flex_col()
+            .gap(px(14.0))
+            .pt(px(56.0))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.0))
+                    .child(one_line("GraphMatrix", 28.0, 700.0, th.text_primary()))
+                    .child(
+                        div()
+                            .font_family(FONT_SANS)
+                            .text_size(px(12.5))
+                            .line_height(px(18.0))
+                            .text_color(th.text_secondary())
+                            .child(
+                                "Scientific data analysis and graphing. Start with a data file, a sample dataset, or an empty graph.",
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(8.0))
+                    .pt(px(4.0))
+                    .child(
+                        button("welcome-import", "Import Data…", Some("upload"), ButtonKind::Filled, th)
+                            .on_click(on(cx, Act::ImportData)),
+                    )
+                    .child(
+                        button("welcome-sample", "Add Sample Data", Some("sparkles"), ButtonKind::Outline, th)
+                            .on_click(on(cx, Act::AddSampleData)),
+                    )
+                    .child(
+                        button("welcome-graph", "Add Graph", Some("chart-spline"), ButtonKind::Outline, th)
+                            .on_click(on(cx, Act::NewGraph)),
+                    )
+                    .child(
+                        button("welcome-open", "Open Project…", Some("folder-open"), ButtonKind::Outline, th)
+                            .on_click(on(cx, Act::OpenProject)),
+                    )
+                    .child(
+                        button("welcome-palette", "Command Palette…", Some("command"), ButtonKind::Ghost, th)
+                            .on_click(on(cx, Act::ShowCommandPalette)),
+                    ),
+            );
+
+        if !self.recent_projects.is_empty() {
+            col = col.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.0))
+                    .pt(px(14.0))
+                    .child(micro("RECENT PROJECTS", th.text_tertiary()))
+                    .children(self.recent_projects.iter().take(5).enumerate().map(|(i, path)| {
+                        let name = std::path::Path::new(path)
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .unwrap_or(path.as_str())
+                            .to_string();
+                        let path_clone = path.clone();
+                        div()
+                            .id(SharedString::from(format!("welcome-recent-{i}")))
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(th.bg_hover()))
+                            .on_click(on(cx, Act::OpenRecent(i)))
+                            .h(px(34.0))
+                            .px(px(10.0))
+                            .rounded(px(6.0))
+                            .border_1()
+                            .border_color(th.border_subtle())
+                            .bg(th.bg_card())
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(icon("chart-spline", 14.0, th.accent_text()))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.0))
+                                    .font_family(FONT_SANS)
+                                    .text_size(px(12.0))
+                                    .font_weight(FontWeight(600.0))
+                                    .text_color(th.text_primary())
+                                    .whitespace_nowrap()
+                                    .overflow_hidden()
+                                    .child(name),
+                            )
+                            .child(
+                                div()
+                                    .font_family(FONT_MONO)
+                                    .text_size(px(9.5))
+                                    .text_color(th.text_tertiary())
+                                    .child(path_clone),
+                            )
+                            .into_any_element()
+                    })),
+            );
+        }
+
+        let shortcuts = [
+            ("Ctrl+N", "New project"),
+            ("Ctrl+O", "Open project"),
+            ("Ctrl+S", "Save project"),
+            ("Ctrl+Z", "Undo"),
+            ("Ctrl+Shift+P", "Command palette"),
+            ("F1", "All shortcuts"),
+            ("F2", "Rename"),
+            ("Ctrl+Alt+N / C", "Add row / column"),
+        ];
+        let mut shortcut_rows: Vec<AnyElement> = Vec::new();
+        for chunk in shortcuts.chunks(2) {
+            let mut row = div().flex().flex_row().items_center().gap(px(24.0));
+            for (key, desc) in chunk {
+                row = row.child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(8.0))
+                        .w(px(300.0))
+                        .child(kbd(key, th))
+                        .child(one_line(*desc, 11.0, 400.0, th.text_secondary())),
+                );
+            }
+            shortcut_rows.push(row.into_any_element());
+        }
+        col = col.child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(7.0))
+                .pt(px(14.0))
+                .child(micro("SHORTCUTS", th.text_tertiary()))
+                .children(shortcut_rows),
+        );
+        col = col.child(
+            div()
+                .pt(px(8.0))
+                .font_family(FONT_SANS)
+                .text_size(px(10.5))
+                .text_color(th.text_tertiary())
+                .child("New projects start with Book1 / Sheet1 and blank X and Y columns — type data directly or import a file."),
+        );
+
+        div()
+            .flex_1()
+            .min_w(px(0.0))
+            .h_full()
+            .overflow_hidden()
+            .bg(th.bg_base())
+            .flex()
+            .justify_center()
+            .child(col)
+    }
+
     fn render_sidebar(&self, cx: &mut gpui::Context<Self>) -> Div {
         let th = self.theme();
         let project = &self.snapshot.project;
@@ -1233,6 +1399,27 @@ impl GraphMatrixApp {
             }
             graphs = graphs.child(row);
         }
+        if project.graphs.is_empty() {
+            graphs = graphs.child(
+                div()
+                    .id("sidebar-add-graph-hint")
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(th.bg_hover()))
+                    .on_click(on(cx, Act::NewGraph))
+                    .h(px(28.0))
+                    .px(px(8.0))
+                    .rounded(px(6.0))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(7.0))
+                    .font_family(FONT_SANS)
+                    .text_size(px(11.0))
+                    .text_color(th.text_tertiary())
+                    .child(icon("plus", 13.0, th.text_tertiary()))
+                    .child("No graphs yet · Add Graph"),
+            );
+        }
 
         let sheets_label = div()
             .h(px(32.0))
@@ -1388,7 +1575,10 @@ impl GraphMatrixApp {
     ) -> AnyElement {
         let th = self.theme();
         let sidebar = self.render_sidebar(cx);
-        let body: AnyElement = match self.workspace {
+        let body: AnyElement = if self.show_welcome {
+            self.render_welcome_page(cx).into_any_element()
+        } else {
+            match self.workspace {
             Workspace::Figure => self.render_figure_workspace(cx),
             Workspace::Worksheet => self.render_worksheet_workspace(cx),
             Workspace::Explorer => self.render_explorer_workspace(cx),
@@ -1428,6 +1618,7 @@ impl GraphMatrixApp {
                     &self.timeline_filter,
                 )
                 .into_any_element()
+            }
             }
         };
         div()

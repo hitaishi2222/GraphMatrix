@@ -220,7 +220,9 @@ pub enum Act {
     WorksheetAddRow,
     WorksheetAddColumn,
     WorksheetInsertRow,
+    WorksheetInsertRowBelow,
     WorksheetDeleteRow,
+    WorksheetDeleteColumn,
     WorksheetFillColumn,
     WorksheetFormulaFocus,
     WorksheetPlotSelected,
@@ -249,6 +251,23 @@ pub enum Act {
     // Exports
     ExportScript,
     ExportBundle,
+    ShowWelcome,
+}
+
+#[derive(Clone, Debug)]
+pub struct ContextMenuItem {
+    pub label: String,
+    pub action: Option<String>,
+    pub shortcut: Option<String>,
+    pub danger: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct ContextMenu {
+    pub x: f32,
+    pub y: f32,
+    pub title: String,
+    pub items: Vec<ContextMenuItem>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -391,6 +410,15 @@ pub enum FormAction {
     SaveMacro,
     ExportAll,
     NewProjectName,
+    ColumnName,
+    ColumnUnits,
+    ColumnComment,
+    ColumnType,
+    ColumnDecimals,
+    ColumnFormula,
+    ColumnFill,
+    InsertColumnNamed,
+    InsertRowsCount,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -465,6 +493,10 @@ pub struct AppHistoryState {
 pub struct GraphMatrixApp {
     pub snapshot: AppSnapshot,
     pub figures: Vec<Figure>,
+    pub empty_figure: Figure,
+    pub show_welcome: bool,
+    pub recent_projects: Vec<String>,
+    pub recent_dismissed: bool,
     pub bridge: Option<BridgeClient>,
     pub workspace: Workspace,
     pub light: bool,
@@ -510,6 +542,9 @@ pub struct GraphMatrixApp {
     pub fig_sections: [bool; 4],
     pub prefs: Preferences,
     pub toast: Option<(String, bool)>,
+    pub context_menu: Option<ContextMenu>,
+    pub column_anchor: Option<usize>,
+    pub row_anchor: Option<u32>,
 }
 
 pub struct AppAssets;
@@ -602,14 +637,40 @@ impl GraphMatrixApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let calibration = figure_ws::calibration_figure(&snapshot.figure);
-        let mut figures = vec![snapshot.figure.clone(), calibration];
-        if let Some(g0) = snapshot.project.graphs.first() {
-            figures[0].name = g0.name.clone();
+        let empty_figure = snapshot.figure.clone();
+        let mut figures: Vec<Figure> = Vec::new();
+        if !snapshot.project.graphs.is_empty() {
+            let calibration = figure_ws::calibration_figure(&snapshot.figure);
+            figures.push(snapshot.figure.clone());
+            if snapshot.project.graphs.len() > 1 {
+                figures.push(calibration);
+            } else {
+                figures[0].name = snapshot
+                    .project
+                    .graphs
+                    .first()
+                    .map(|g| g.name.clone())
+                    .unwrap_or_else(|| "Graph 1".into());
+            }
+            if let Some(g0) = snapshot.project.graphs.first() {
+                figures[0].name = g0.name.clone();
+            }
+            if let Some(g1) = snapshot.project.graphs.get(1) {
+                if let Some(fig1) = figures.get_mut(1) {
+                    fig1.name = g1.name.clone();
+                }
+            }
         }
-        if let Some(g1) = snapshot.project.graphs.get(1) {
-            figures[1].name = g1.name.clone();
+        let mut recent_projects = crate::actions::load_recent_projects();
+        let opened_path = snapshot.project.path.trim().to_string();
+        if !opened_path.is_empty() {
+            recent_projects.retain(|p| p != &opened_path);
+            recent_projects.insert(0, opened_path);
+            recent_projects.truncate(5);
         }
+        let show_welcome = figures.is_empty()
+            && snapshot.project.path.trim().is_empty()
+            && options.workspace.is_none();
         let mut snapshot = snapshot;
         for row in snapshot.explorer.tree.iter_mut() {
             row.expanded = true;
@@ -624,12 +685,17 @@ impl GraphMatrixApp {
                 Some("analysis") => Workspace::Analysis,
                 Some("console") => Workspace::Console,
                 Some("timeline") => Workspace::Timeline,
+                _ if show_welcome => Workspace::Worksheet,
                 _ => Workspace::Figure,
             });
         let export_format = options.format.unwrap_or(0).min(5);
         Self {
             snapshot,
             figures,
+            empty_figure,
+            show_welcome,
+            recent_projects,
+            recent_dismissed: false,
             bridge,
             workspace,
             light: options.light,
@@ -681,6 +747,9 @@ impl GraphMatrixApp {
                 canvas_theme: "classic-dark".into(),
             },
             toast: None,
+            context_menu: None,
+            column_anchor: None,
+            row_anchor: None,
         }
     }
 
@@ -688,14 +757,21 @@ impl GraphMatrixApp {
         Theme::new(self.light)
     }
 
+    pub fn has_graph(&self) -> bool {
+        !self.figures.is_empty()
+    }
+
     pub fn active_figure(&self) -> &Figure {
         self.figures
             .get(self.active_tab)
-            .unwrap_or_else(|| &self.figures[0])
+            .unwrap_or(&self.empty_figure)
     }
 
     pub fn active_figure_mut(&mut self) -> &mut Figure {
-        let idx = self.active_tab.min(self.figures.len().saturating_sub(1));
+        if self.figures.is_empty() {
+            return &mut self.empty_figure;
+        }
+        let idx = self.active_tab.min(self.figures.len() - 1);
         &mut self.figures[idx]
     }
 
@@ -825,7 +901,11 @@ impl GraphMatrixApp {
         if mods.platform || mods.control {
             let handled = match key {
                 "k" => {
-                    self.apply_act(Act::ShowCommandPalette, cx);
+                    if mods.shift {
+                        self.apply_act(Act::ShowShortcuts, cx);
+                    } else {
+                        self.apply_act(Act::ShowCommandPalette, cx);
+                    }
                     true
                 }
                 "s" => {
@@ -838,6 +918,16 @@ impl GraphMatrixApp {
                 }
                 "o" => {
                     self.apply_act(Act::OpenProject, cx);
+                    true
+                }
+                "n" | "c" if mods.alt => {
+                    if self.workspace == Workspace::Worksheet && !self.show_welcome {
+                        if key == "n" {
+                            self.apply_act(Act::WorksheetAddRow, cx);
+                        } else {
+                            self.apply_act(Act::WorksheetAddColumn, cx);
+                        }
+                    }
                     true
                 }
                 "n" => {
@@ -878,6 +968,16 @@ impl GraphMatrixApp {
                 }
                 "f" => {
                     self.apply_act(Act::Workspace(Workspace::Explorer), cx);
+                    true
+                }
+                "p" if mods.shift => {
+                    self.apply_act(Act::ShowCommandPalette, cx);
+                    true
+                }
+                "w" => {
+                    if !self.figures.is_empty() {
+                        self.apply_act(Act::CloseTab(self.active_tab), cx);
+                    }
                     true
                 }
                 "1" => {
@@ -922,14 +1022,29 @@ impl GraphMatrixApp {
                 return;
             }
         }
+        if key == "f1" {
+            self.apply_act(Act::ShowShortcuts, cx);
+            return;
+        }
+        if key == "f2" && !mods.control && !mods.alt {
+            if self.workspace == Workspace::Explorer || self.show_welcome {
+                self.open_rename_modal();
+                cx.notify();
+                return;
+            }
+            if self.workspace == Workspace::Worksheet {
+                self.handle_ui_action("ws.col_rename", window, cx);
+                return;
+            }
+        }
         if key == "delete" || key == "backspace" {
             if self.workspace != Workspace::Figure || !self.selected_annotation || self.selected_plot.is_some() {
                 self.apply_act(Act::DeleteSelection, cx);
                 return;
             }
         }
-        if self.workspace == Workspace::Worksheet && !mods.control && !mods.alt {
-            if key == "enter" || key == "f2" {
+        if self.workspace == Workspace::Worksheet && !self.show_welcome && !mods.control && !mods.alt {
+            if key == "enter" {
                 let row = self.snapshot.worksheet.selection.active_row;
                 let col = self.snapshot.worksheet.selection.active_col;
                 self.begin_edit_target(EditTarget::WorksheetCell(row, col));
@@ -1299,7 +1414,9 @@ impl Render for GraphMatrixApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let th = self.theme();
         let vp = window.viewport_size();
-        let inspector_w = if self.workspace == Workspace::Figure && !self.inspector_open {
+        let inspector_w = if self.show_welcome {
+            0.0
+        } else if self.workspace == Workspace::Figure && !self.inspector_open {
             gm_ui::tokens::INSPECTOR_RAIL
         } else {
             gm_ui::tokens::INSPECTOR
@@ -1343,6 +1460,9 @@ impl Render for GraphMatrixApp {
         }
         if self.modal.is_some() {
             root = root.child(self.render_modal_overlay(cx));
+        }
+        if self.context_menu.is_some() {
+            root = root.child(self.render_context_overlay(window, cx));
         }
         root
     }

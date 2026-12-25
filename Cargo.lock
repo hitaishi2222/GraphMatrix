@@ -2413,6 +2413,7 @@ dependencies = [
  "gm-app",
  "gm-bridge",
  "gpui",
+ "serde_json",
 ]
 
 [[package]]

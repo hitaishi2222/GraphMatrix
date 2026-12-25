@@ -20,3 +20,287 @@ pub fn demo_snapshot() -> AppSnapshot {
 }
 
 pub const PROTOCOL_VERSION: u32 = 1;
+
+/// A fresh empty project matching the Python GUI's "New Project" default:
+/// Book1/Sheet1 with blank X and Y columns and no graphs yet.
+pub fn empty_snapshot() -> AppSnapshot {
+    let mut snap = demo_snapshot();
+    snap.revision = 1;
+    snap.project.name = "Untitled".into();
+    snap.project.file_name = "untitled.rsproj".into();
+    snap.project.path = String::new();
+    snap.project.dirty = false;
+    snap.project.active_graph = 0;
+    snap.project.active_sheet = 0;
+    snap.project.graphs.clear();
+    snap.project.sheets = vec![SheetRef {
+        name: "Sheet1".into(),
+        rows: 50,
+        cols: 2,
+    }];
+    snap.project.recent.clear();
+    snap.project.live = LiveFeed {
+        source: String::new(),
+        target: String::new(),
+        detail: "paused".into(),
+        live: false,
+    };
+    snap.project.scripts.clear();
+    snap.project.modified = "Now".into();
+
+    snap.figure = Figure {
+        id: String::new(),
+        name: String::new(),
+        title: String::new(),
+        subtitle: String::new(),
+        graph_type: "Simple panel".into(),
+        journal: "Default".into(),
+        paper_label: "Light · 180 × 120 mm".into(),
+        width_mm: 180.0,
+        height_mm: 120.0,
+        dpi: 300,
+        x_label: "X".into(),
+        y_label: "Y".into(),
+        x_scale: "Linear".into(),
+        y_scale: "Linear".into(),
+        x_range: [0.0, 1.0],
+        y_range: [0.0, 1.0],
+        show_legend: false,
+        show_minor_ticks: true,
+        show_y_axis: true,
+        annotation: Annotation {
+            text: String::new(),
+            x: 0.5,
+            y: 0.5,
+            size: 11.0,
+            bold: false,
+            leader: false,
+            color: "18222F".into(),
+            leader_x: 0.5,
+            leader_y: 0.5,
+        },
+        layer_name: "Layer 1".into(),
+        plots: Vec::new(),
+        reflines: Vec::new(),
+        hover: Hover::default(),
+        legend: Vec::new(),
+    };
+
+    let blank_rows: Vec<Row> = (0..50)
+        .map(|i| Row {
+            index: i + 1,
+            cells: vec![String::new(), String::new()],
+            note: String::new(),
+        })
+        .collect();
+    snap.worksheet = Worksheet {
+        book: "Book1".into(),
+        sheet: "Sheet1".into(),
+        sheet_names: vec!["Sheet1".into()],
+        columns: vec![
+            Column {
+                letter: "A".into(),
+                name: "X".into(),
+                role: "X".into(),
+                units: String::new(),
+                kind: "Float64".into(),
+                has_formula: false,
+                width: 122.0,
+            },
+            Column {
+                letter: "B".into(),
+                name: "Y".into(),
+                role: "Y".into(),
+                units: String::new(),
+                kind: "Float64".into(),
+                has_formula: false,
+                width: 122.0,
+            },
+        ],
+        rows: blank_rows,
+        total_rows: 50,
+        active_cell: "A1".into(),
+        formula_text: String::new(),
+        formula_value: String::new(),
+        meta_title: "Column A · X".into(),
+        meta_detail: "Float64 · 50 values".into(),
+        range_hint: String::new(),
+        linked: false,
+        numeric_count: 2,
+        formula_count: 0,
+        column_props: ColumnProps {
+            name: "X".into(),
+            kind: "numeric".into(),
+            units: String::new(),
+            decimals: "4".into(),
+            comment: String::new(),
+            formula_display: String::new(),
+            fill_start: "0".into(),
+            fill_stop: "10".into(),
+            fill_step: "0.0418".into(),
+            fill_preview: "Linear ramp".into(),
+        },
+        metrics: vec![
+            Metric { label: "MIN".into(), value: "–".into(), caption: String::new() },
+            Metric { label: "MAX".into(), value: "–".into(), caption: String::new() },
+            Metric { label: "MEAN".into(), value: "–".into(), caption: String::new() },
+            Metric { label: "STD DEV".into(), value: "–".into(), caption: String::new() },
+        ],
+        selection: CellSelection {
+            row_start: 1,
+            row_end: 1,
+            col_start: 0,
+            col_end: 0,
+            active_row: 1,
+            active_col: 0,
+            column_selection: false,
+            selected_columns: Vec::new(),
+        },
+    };
+
+    let tree_row = |label: &str, kind: &str, depth: u32, expanded: bool, meta: &str, icon: &str| {
+        TreeRow {
+            label: label.into(),
+            kind: kind.into(),
+            depth,
+            selected: kind == "sheet",
+            expanded,
+            meta: meta.into(),
+            icon: icon.into(),
+            accent: kind == "sheet",
+        }
+    };
+    snap.explorer = Explorer {
+        tree: vec![
+            tree_row("Untitled", "project", 0, true, "", "folder"),
+            tree_row("GRAPHS", "group", 1, true, "0", ""),
+            tree_row("WORKBOOKS", "group", 1, true, "1", ""),
+            tree_row("Book1", "workbook", 2, true, "1 sheets", "book-open"),
+            tree_row("Sheet1", "sheet", 3, false, "50 × 2", "table-2"),
+        ],
+        object: ObjectDetail {
+            title: "Sheet1".into(),
+            kind: "WORKSHEET".into(),
+            book: "Book1".into(),
+            metrics: vec![
+                Metric { label: "ROWS".into(), value: "50".into(), caption: String::new() },
+                Metric { label: "COLUMNS".into(), value: "2".into(), caption: String::new() },
+                Metric { label: "NUMERIC".into(), value: "2".into(), caption: String::new() },
+                Metric { label: "FORMULAS".into(), value: "0".into(), caption: String::new() },
+            ],
+            columns: vec![
+                ObjectColumn {
+                    letter: "A".into(),
+                    name: "X".into(),
+                    role: "X".into(),
+                    units: String::new(),
+                    values: "50".into(),
+                    source: "Worksheet data".into(),
+                    is_formula: false,
+                },
+                ObjectColumn {
+                    letter: "B".into(),
+                    name: "Y".into(),
+                    role: "Y".into(),
+                    units: String::new(),
+                    values: "50".into(),
+                    source: "Worksheet data".into(),
+                    is_formula: false,
+                },
+            ],
+            properties: vec![
+                PropertyRow { label: "Type".into(), value: "Worksheet".into(), mono: false },
+                PropertyRow { label: "Workbook".into(), value: "Book1".into(), mono: false },
+                PropertyRow { label: "Rows".into(), value: "50".into(), mono: true },
+                PropertyRow { label: "Columns".into(), value: "2".into(), mono: true },
+                PropertyRow { label: "Formulas".into(), value: "0".into(), mono: true },
+            ],
+        },
+        recent: Vec::new(),
+        used_by: Vec::new(),
+        selected_footer: "Object selected · Sheet1".into(),
+    };
+
+    snap.analysis.session_badge = "No results yet".into();
+    snap.analysis.recipe_badge = "No recipe".into();
+    snap.analysis.results = AnalysisResults {
+        title: "Analysis".into(),
+        badge: "READY".into(),
+        subtitle: "Run a method to see results here".into(),
+        curve_selector: "Signal".into(),
+        sheet_selector: "Book1 / Sheet1".into(),
+        ..Default::default()
+    };
+    snap.analysis.form = {
+        let mut form = snap.analysis.form.clone();
+        for item in &mut form {
+            match item.label.as_str() {
+                "Sheet" => item.value = "Book1 / Sheet1".into(),
+                "X column" => item.value = "X".into(),
+                "Y column" => item.value = "Y".into(),
+                _ => {}
+            }
+        }
+        form
+    };
+
+    snap.console.scripts.clear();
+    snap.console.history.clear();
+    snap.console.transcript.clear();
+    snap.console.suggestions.clear();
+    snap.console.input.clear();
+    snap.console.script_files = 0;
+    snap.console.last_run_ms = "–".into();
+    snap.console.last_run_points = "–".into();
+    snap.console.session = ConsoleSession {
+        interpreter: "Python 3.12".into(),
+        namespace: "api, np".into(),
+        project: "Untitled".into(),
+        undo_step: "0 of 0".into(),
+        last_run: "–".into(),
+        variables: Vec::new(),
+        recorder_state: "IDLE".into(),
+        connected: true,
+    };
+
+    snap.timeline = Timeline {
+        steps_badge: "0 steps · 1 branch".into(),
+        versions_badge: "0 named versions".into(),
+        branch: "main".into(),
+        steps: Vec::new(),
+        side_label: "SIDE BRANCH".into(),
+        side_detail: String::new(),
+        side_steps: Vec::new(),
+        selected: StepDetails {
+            number: 0,
+            title: "No history yet".into(),
+            icon: "activity".into(),
+            note: "Run a command to start the history timeline.".into(),
+            ..Default::default()
+        },
+        versions: Vec::new(),
+        footer: "Click any step to jump — future steps stay on their branch.".into(),
+    };
+    snap.export.save_to = "untitled_figure.png".into();
+    snap
+}
+
+#[cfg(test)]
+mod empty_snapshot_tests {
+    use super::*;
+
+    #[test]
+    fn empty_snapshot_starts_with_blank_xy_sheet_and_no_graphs() {
+        let snap = empty_snapshot();
+        assert_eq!(snap.project.name, "Untitled");
+        assert!(snap.project.graphs.is_empty());
+        assert_eq!(snap.project.sheets.len(), 1);
+        assert_eq!(snap.project.sheets[0].name, "Sheet1");
+        assert_eq!(snap.worksheet.columns.len(), 2);
+        assert_eq!(snap.worksheet.columns[0].name, "X");
+        assert_eq!(snap.worksheet.columns[1].name, "Y");
+        assert_eq!(snap.worksheet.rows.len(), 50);
+        assert!(snap.worksheet.rows.iter().all(|r| r.cells.iter().all(String::is_empty)));
+        assert!(snap.figure.plots.is_empty());
+    }
+}

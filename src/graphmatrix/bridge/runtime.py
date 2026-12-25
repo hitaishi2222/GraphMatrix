@@ -242,12 +242,265 @@ class BridgeRuntime:
                     for book in project.workbooks
                     for s in book.sheets
                 ],
+                "recent": [],
                 "modified": time.strftime("%H:%M"),
             }
         )
+        snap["project"]["live"] = {
+            "source": str(self.live_state.get("source", "")),
+            "target": str(self.live_state.get("target", "")),
+            "detail": "live feed" if self.live_state.get("running") else "paused",
+            "live": bool(self.live_state.get("running")),
+        }
         snap["figure"] = self._figure_from_state(snap["figure"])
         snap["worksheet"] = self._worksheet_from_state(snap["worksheet"])
+        snap["explorer"] = self._explorer_from_state(project, snap["worksheet"])
+        # Analysis / console / timeline start clean for a state-backed project.
+        analysis = snap["analysis"]
+        analysis["session_badge"] = (
+            f"{len(self.analysis_history)} results in session"
+            if self.analysis_history
+            else "No results yet"
+        )
+        analysis["recipe_badge"] = "No recipe"
+        if self.last_analysis is None:
+            results = analysis["results"]
+            results.update(
+                {
+                    "title": "Analysis",
+                    "badge": "READY",
+                    "run_label": "",
+                    "subtitle": "Run a method to see results here",
+                    "metrics": [],
+                    "preview_title": "",
+                    "preview_series_label": "",
+                    "preview_fit_label": "",
+                    "preview_curve": [],
+                    "preview_fit": [],
+                    "preview_peaks": [],
+                    "columns": [],
+                    "rows": [],
+                    "selected_row": 0,
+                    "curve_selector": "Signal",
+                    "sheet_selector": self._default_sheet_label(),
+                    "provenance": "",
+                }
+            )
+        console = snap["console"]
+        console["scripts"] = []
+        console["history"] = []
+        console["transcript"] = []
+        console["suggestions"] = []
+        console["input"] = ""
+        console["script_files"] = 0
+        console["last_run_ms"] = "–"
+        console["last_run_points"] = "–"
+        console["session"] = {
+            "interpreter": f"Python {platform.python_version()}",
+            "namespace": "api, np",
+            "project": project.name,
+            "undo_step": (
+                f"{len(self.state.commands.commands)} of "
+                f"{len(self.state.commands.commands)}"
+                if hasattr(self.state.commands, "commands")
+                else "0 of 0"
+            ),
+            "last_run": "–",
+            "variables": [],
+            "recorder_state": "REC" if self.macro_recording else "IDLE",
+            "connected": True,
+        }
+        timeline = snap["timeline"]
+        timeline["steps_badge"] = "0 steps · 1 branch"
+        timeline["versions_badge"] = f"{len(self.versions)} named versions"
+        timeline["branch"] = "main"
+        timeline["steps"] = []
+        timeline["side_label"] = "SIDE BRANCH"
+        timeline["side_detail"] = ""
+        timeline["side_steps"] = []
+        timeline["selected"] = {
+            "number": 0,
+            "title": "No history yet",
+            "time": "",
+            "icon": "activity",
+            "badges": [],
+            "rows": [],
+            "affects": [],
+            "note": "Run a command to start the history timeline.",
+            "undo_snippet": "",
+        }
+        timeline["versions"] = list(self.versions) if self.versions else []
+        timeline["footer"] = (
+            "Click any step to jump — future steps stay on their branch."
+        )
+        snap["export"]["save_to"] = self._default_export_path()
         return snap
+
+    def _default_sheet_label(self) -> str:
+        state_project = getattr(self.state, "project", None)
+        if self.state.active_sheet:
+            return self.state.active_sheet.replace("/", " / ")
+        if state_project is not None:
+            for book in state_project.workbooks:
+                if book.sheets:
+                    return f"{book.name} / {book.sheets[0].name}"
+        return "Book1 / Sheet1"
+
+    def _default_export_path(self) -> str:
+        if self.state.project_path:
+            base = Path(self.state.project_path).with_suffix("")
+            return str(base.parent / f"{base.name}_figure.png")
+        return f"{self.state.project.name.replace(' ', '_').lower()}_figure.png"
+
+    def _explorer_from_state(
+        self, project: Any, worksheet: dict[str, Any]
+    ) -> dict[str, Any]:
+        tree: list[dict[str, Any]] = [
+            {
+                "label": project.name,
+                "kind": "project",
+                "depth": 0,
+                "selected": False,
+                "expanded": True,
+                "meta": "",
+                "icon": "folder",
+                "accent": False,
+            },
+            {
+                "label": "GRAPHS",
+                "kind": "group",
+                "depth": 1,
+                "selected": False,
+                "expanded": True,
+                "meta": str(len(project.graphs)),
+                "icon": "",
+                "accent": False,
+            },
+        ]
+        for graph in project.graphs:
+            tree.append(
+                {
+                    "label": graph.name,
+                    "kind": "graph",
+                    "depth": 2,
+                    "selected": False,
+                    "expanded": False,
+                    "meta": f"{sum(len(layer.plots) for layer in graph.layers)} plots",
+                    "icon": "chart-spline",
+                    "accent": False,
+                }
+            )
+        tree.append(
+            {
+                "label": "WORKBOOKS",
+                "kind": "group",
+                "depth": 1,
+                "selected": False,
+                "expanded": True,
+                "meta": str(len(project.workbooks)),
+                "icon": "",
+                "accent": False,
+            }
+        )
+        selected_sheet = None
+        for book in project.workbooks:
+            tree.append(
+                {
+                    "label": book.name,
+                    "kind": "workbook",
+                    "depth": 2,
+                    "selected": False,
+                    "expanded": True,
+                    "meta": f"{len(book.sheets)} sheets",
+                    "icon": "book-open",
+                    "accent": False,
+                }
+            )
+            for sheet in book.sheets:
+                is_current = sheet.name == worksheet.get("sheet") and (
+                    self.state.active_sheet is None
+                    or self.state.active_sheet.endswith(f"/{sheet.name}")
+                )
+                if is_current and selected_sheet is None:
+                    selected_sheet = (book, sheet)
+                tree.append(
+                    {
+                        "label": sheet.name,
+                        "kind": "sheet",
+                        "depth": 3,
+                        "selected": is_current and selected_sheet == (book, sheet),
+                        "expanded": False,
+                        "meta": f"{sheet.num_rows} × {sheet.num_columns}",
+                        "icon": "table-2",
+                        "accent": is_current,
+                    }
+                )
+        columns = [
+            {
+                "letter": c["letter"],
+                "name": c["name"],
+                "role": c["role"],
+                "units": c["units"],
+                "values": str(worksheet.get("total_rows", 0)),
+                "source": "Formula column" if c["has_formula"] else "Worksheet data",
+                "is_formula": bool(c["has_formula"]),
+            }
+            for c in worksheet.get("columns", [])
+        ]
+        title = worksheet.get("sheet", "Sheet1")
+        row_count = int(worksheet.get("total_rows", 0))
+        col_count = len(columns)
+        return {
+            "tree": tree,
+            "object": {
+                "title": title,
+                "kind": "WORKSHEET",
+                "book": worksheet.get("book", "Book1"),
+                "metrics": [
+                    {"label": "ROWS", "value": str(row_count), "caption": ""},
+                    {"label": "COLUMNS", "value": str(col_count), "caption": ""},
+                    {
+                        "label": "NUMERIC",
+                        "value": str(worksheet.get("numeric_count", col_count)),
+                        "caption": "numeric columns",
+                    },
+                    {
+                        "label": "FORMULAS",
+                        "value": str(worksheet.get("formula_count", 0)),
+                        "caption": "computed",
+                    },
+                ],
+                "columns": columns,
+                "properties": [
+                    {"label": "Type", "value": "Worksheet", "mono": False},
+                    {
+                        "label": "Workbook",
+                        "value": worksheet.get("book", "Book1"),
+                        "mono": False,
+                    },
+                    {"label": "Rows", "value": str(row_count), "mono": True},
+                    {"label": "Columns", "value": str(col_count), "mono": True},
+                    {
+                        "label": "Formulas",
+                        "value": str(worksheet.get("formula_count", 0)),
+                        "mono": True,
+                    },
+                    {
+                        "label": "Modified",
+                        "value": time.strftime("%H:%M"),
+                        "mono": False,
+                    },
+                    {
+                        "label": "Project path",
+                        "value": self.state.project_path or "—",
+                        "mono": False,
+                    },
+                ],
+            },
+            "recent": [],
+            "used_by": [],
+            "selected_footer": f"Object selected · {title}",
+        }
 
     def _figure_from_state(self, base: dict[str, Any]) -> dict[str, Any]:
         from graphmatrix.core.model import AxisScale
@@ -255,7 +508,47 @@ class BridgeRuntime:
 
         graph = self.state.active_graph
         if graph is None:
-            return base
+            out = dict(base)
+            out.update(
+                {
+                    "id": "",
+                    "name": "",
+                    "title": "",
+                    "subtitle": "",
+                    "graph_type": "Simple panel",
+                    "journal": "Default",
+                    "paper_label": "Light · 180 × 120 mm",
+                    "width_mm": 180.0,
+                    "height_mm": 120.0,
+                    "dpi": 300,
+                    "x_label": "X",
+                    "y_label": "Y",
+                    "x_scale": "Linear",
+                    "y_scale": "Linear",
+                    "x_range": [0.0, 1.0],
+                    "y_range": [0.0, 1.0],
+                    "show_legend": False,
+                    "show_minor_ticks": True,
+                    "show_y_axis": True,
+                    "layer_name": "Layer 1",
+                    "plots": [],
+                    "legend": [],
+                    "reflines": [],
+                    "annotation": {
+                        "text": "",
+                        "x": 0.5,
+                        "y": 0.5,
+                        "size": 11.0,
+                        "bold": False,
+                        "leader": False,
+                        "color": "18222F",
+                        "leader_x": 0.5,
+                        "leader_y": 0.5,
+                    },
+                    "hover": {**base.get("hover", {}), "active": False},
+                }
+            )
+            return out
         out = dict(base)
         layer = graph.first_layer
         plots: list[dict[str, Any]] = []
@@ -440,13 +733,45 @@ class BridgeRuntime:
                 "linked": False,
             }
         )
+        first_cell = rows[0]["cells"][0] if rows and rows[0]["cells"] else ""
+        out.update(
+            {
+                "active_cell": "A1",
+                "formula_text": "",
+                "formula_value": first_cell,
+                "meta_title": (
+                    f"Column A · {columns[0]['name']}" if columns else "No columns"
+                ),
+                "meta_detail": (
+                    f"{columns[0]['kind']} · {sheet.num_rows} values" if columns else ""
+                ),
+                "range_hint": "",
+                "selection": {
+                    "row_start": 1,
+                    "row_end": 1,
+                    "col_start": 0,
+                    "col_end": 0,
+                    "active_row": 1,
+                    "active_col": 0,
+                },
+            }
+        )
         if columns:
+            col0 = sheet.columns[0]
             out["column_props"] = {
                 **out.get("column_props", {}),
                 "name": columns[0]["name"],
                 "units": columns[0]["units"],
-                "kind": "numeric",
-                "comment": sheet.columns[0].comment,
+                "kind": "numeric" if columns[0]["kind"] != "Text" else "text",
+                "decimals": str(getattr(col0, "decimal", None) or 4),
+                "comment": col0.comment,
+                "formula_display": (
+                    f"= {str(col0.formula).lstrip('=')}" if col0.formula else ""
+                ),
+                "fill_start": "0",
+                "fill_stop": "10",
+                "fill_step": "0.0418",
+                "fill_preview": "Linear ramp",
             }
         out["metrics"] = self._column_metrics(
             sheet.columns[0] if sheet.columns else None
@@ -509,11 +834,24 @@ class BridgeRuntime:
         self.prefs.update(params)
         return dict(self.prefs)
 
-    def project_new(self, params: dict[str, Any]) -> dict[str, Any]:
+    def _empty_editor_state(self) -> Any:
+        from graphmatrix.core.model import Project, Workbook, Worksheet
         from graphmatrix.gpui.document import EditorState
 
-        self.state = EditorState.default()
+        project = Project("Untitled")
+        book = project.add_workbook(Workbook("Book1"))
+        book.add_sheet(Worksheet("Sheet1").populate_default_columns())
+        state = EditorState(project=project)
+        state.active_graph_name = None
+        state.active_sheet = "Book1/Sheet1"
+        return state
+
+    def project_new(self, params: dict[str, Any]) -> dict[str, Any]:
+        self.state = self._empty_editor_state()
         self.demo_mode = False
+        self.last_analysis = None
+        self.analysis_history.clear()
+        self.versions = []
         self._project_history.append("new")
         self._bump()
         return {
@@ -521,6 +859,42 @@ class BridgeRuntime:
             "name": self.state.project.name,
             "snapshot": self.snapshot_full(),
         }
+
+    def graph_create(self, params: dict[str, Any]) -> dict[str, Any]:
+        from graphmatrix.core.commands import AddGraphCommand
+        from graphmatrix.core.model import Graph
+
+        project = self.state.project
+        name = str(params.get("name") or project.unique_name("Graph"))
+        graph = Graph(name)
+        title = str(params.get("title") or "").strip()
+        if title:
+            graph.title = title
+        type_map = {
+            "simple panel": "simple",
+            "simple": "simple",
+            "stack (vertical)": "stack",
+            "stack": "stack",
+            "stacked line": "stack-line",
+            "stack-line": "stack-line",
+            "double y (2y)": "double-y",
+            "double-y": "double-y",
+            "x-twin": "x-twin",
+            "grid (m × n)": "grid",
+            "grid": "grid",
+        }
+        gtype = type_map.get(str(params.get("graph_type", "simple")).lower(), "simple")
+        graph.graph_type = gtype
+        layer = graph.first_layer
+        if params.get("x_label") is not None:
+            layer.x_label = str(params.get("x_label"))
+        if params.get("y_label") is not None:
+            layer.y_label = str(params.get("y_label"))
+        self.state.commands.push(AddGraphCommand(project, graph))
+        self.state.active_graph_name = graph.name
+        self.state.dirty = True
+        self._bump()
+        return {"revision": self.revision, "graph": graph.name}
 
     def project_open(self, params: dict[str, Any]) -> dict[str, Any]:
         from graphmatrix.gpui.document import EditorState
@@ -2028,6 +2402,7 @@ class BridgeRuntime:
             "editor.redo": self.editor_redo,
             "session.set_active_sheet": self.session_set_active_sheet,
             "session.set_active_graph": self.session_set_active_graph,
+            "graph.create": self.graph_create,
             "graph.apply": self.graph_apply,
             "graph.add_layer": self.graph_add_layer,
             "graph.remove_layer": self.graph_remove_layer,

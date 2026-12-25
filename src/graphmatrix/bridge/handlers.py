@@ -21,6 +21,7 @@ METHOD_GROUPS: dict[str, tuple[str, ...]] = {
         "snapshot.delta",
     ),
     "graph": (
+        "graph.create",
         "graph.apply",
         "graph.add_layer",
         "graph.remove_layer",

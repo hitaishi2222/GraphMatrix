@@ -51,6 +51,8 @@ pub struct FigureLayout {
     pub y_label: Rect,
     pub x_range: [f64; 2],
     pub y_range: [f64; 2],
+    pub x_log: bool,
+    pub y_log: bool,
     pub x_ticks: Vec<(f64, String)>,
     pub y_ticks: Vec<(f64, String)>,
 }
@@ -61,6 +63,23 @@ pub fn annotation_box_size(fig: &Figure) -> (f32, f32) {
     (w, 22.0)
 }
 
+fn axis_t(value: f64, min: f64, max: f64, log: bool) -> f64 {
+    if log {
+        let lo = min.max(1e-12);
+        let hi = max.max(lo * 1.000001);
+        let v = value.max(1e-12);
+        if (hi.ln() - lo.ln()).abs() < f64::EPSILON {
+            0.5
+        } else {
+            (v.ln() - lo.ln()) / (hi.ln() - lo.ln())
+        }
+    } else if (max - min).abs() < f64::EPSILON {
+        0.5
+    } else {
+        (value - min) / (max - min)
+    }
+}
+
 impl FigureLayout {
     pub fn compute(fig: &Figure) -> Self {
         let plot = Rect::new(PLOT_X, PLOT_Y, PLOT_W, PLOT_H);
@@ -68,8 +87,18 @@ impl FigureLayout {
         let (ax, ay) = map_data(fig, &plot, fig.annotation.x, fig.annotation.y);
         let annotation = Rect::new(ax - aw * 0.5, ay - ah * 0.5, aw, ah);
         let (hx, hy) = map_data(fig, &plot, fig.hover.x, fig.hover.y);
-        let x_ticks = nice_ticks(fig.x_range[0], fig.x_range[1], 5);
-        let y_ticks = nice_ticks(fig.y_range[0], fig.y_range[1], 4);
+        let x_log = fig.x_scale.eq_ignore_ascii_case("log");
+        let y_log = fig.y_scale.eq_ignore_ascii_case("log");
+        let x_ticks = if x_log {
+            log_ticks(fig.x_range[0], fig.x_range[1], 5)
+        } else {
+            nice_ticks(fig.x_range[0], fig.x_range[1], 5)
+        };
+        let y_ticks = if y_log {
+            log_ticks(fig.y_range[0], fig.y_range[1], 4)
+        } else {
+            nice_ticks(fig.y_range[0], fig.y_range[1], 4)
+        };
         Self {
             paper: Rect::new(0.0, 0.0, PAPER_W, PAPER_H),
             plot,
@@ -95,6 +124,8 @@ impl FigureLayout {
             y_label: Rect::new(8.0, PLOT_Y + 62.0, 18.0, PLOT_H - 124.0),
             x_range: fig.x_range,
             y_range: fig.y_range,
+            x_log,
+            y_log,
             x_ticks,
             y_ticks,
         }
@@ -122,20 +153,22 @@ impl FigureLayout {
     }
 
     pub fn map(&self, x: f64, y: f64) -> (f32, f32) {
-        let tx = if (self.x_range[1] - self.x_range[0]).abs() < f64::EPSILON {
-            0.5
-        } else {
-            (x - self.x_range[0]) / (self.x_range[1] - self.x_range[0])
-        };
-        let ty = if (self.y_range[1] - self.y_range[0]).abs() < f64::EPSILON {
-            0.5
-        } else {
-            (y - self.y_range[0]) / (self.y_range[1] - self.y_range[0])
-        };
+        let tx = axis_t(x, self.x_range[0], self.x_range[1], self.x_log);
+        let ty = axis_t(y, self.y_range[0], self.y_range[1], self.y_log);
         (
             self.plot.x + tx as f32 * self.plot.w,
             self.plot.bottom() - ty as f32 * self.plot.h,
         )
+    }
+
+    pub fn map_x(&self, x: f64) -> f32 {
+        let tx = axis_t(x, self.x_range[0], self.x_range[1], self.x_log);
+        self.plot.x + tx as f32 * self.plot.w
+    }
+
+    pub fn map_y(&self, y: f64) -> f32 {
+        let ty = axis_t(y, self.y_range[0], self.y_range[1], self.y_log);
+        self.plot.bottom() - ty as f32 * self.plot.h
     }
 
     /// Hit-test the annotation box (the only movable label in the demo model).
@@ -204,6 +237,56 @@ pub fn nice_ticks(min: f64, max: f64, target: usize) -> Vec<(f64, String)> {
     values
 }
 
+/// Generate log-spaced ticks (1, 2, 5 × 10^n) inside a positive domain.
+pub fn log_ticks(min: f64, max: f64, target: usize) -> Vec<(f64, String)> {
+    if !min.is_finite() || !max.is_finite() || max <= min {
+        return Vec::new();
+    }
+    let lo = min.max(1e-12);
+    let hi = max.max(lo * 10.0);
+    let start_exp = lo.log10().floor() as i32;
+    let end_exp = hi.log10().ceil() as i32;
+    let mut values = Vec::new();
+    for exp in start_exp..=end_exp {
+        for mult in [1.0, 2.0, 5.0] {
+            let v = mult * 10f64.powi(exp);
+            if v >= lo * 0.999999 && v <= hi * 1.000001 {
+                values.push(v);
+            }
+        }
+    }
+    if values.len() > target * 2 + 2 {
+        // Keep full decades if the range spans many orders of magnitude.
+        let decades: Vec<f64> = values
+            .iter()
+            .cloned()
+            .filter(|v| {
+                let e = v.log10();
+                (e - e.round()).abs() < 1e-6
+            })
+            .collect();
+        if decades.len() >= 2 {
+            values = decades;
+        }
+    }
+    values
+        .into_iter()
+        .map(|v| (v, format_log_tick(v)))
+        .collect()
+}
+
+fn format_log_tick(value: f64) -> String {
+    let exp = value.log10();
+    if (exp - exp.round()).abs() < 1e-6 {
+        format!("10^{}", exp.round() as i32)
+    } else if value >= 0.01 && value < 100000.0 {
+        let text = format!("{value:.3}");
+        text.trim_end_matches('0').trim_end_matches('.').to_string()
+    } else {
+        format!("{value:.0e}")
+    }
+}
+
 fn decimals_for_step(step: f64) -> usize {
     for p in 0..=5 {
         let scaled = step * 10f64.powi(p);
@@ -227,20 +310,10 @@ fn format_tick_value(value: f64, decimals: usize) -> String {
 /// Map normalized data coordinates: x in [0, 1] corresponds to `x_range`,
 /// y in [-1, 1] corresponds to `y_range`.
 pub fn map_data(fig: &Figure, plot: &Rect, x: f64, y: f64) -> (f32, f32) {
-    let x0 = fig.x_range[0];
-    let x1 = fig.x_range[1];
-    let y0 = fig.y_range[0];
-    let y1 = fig.y_range[1];
-    let tx = if (x1 - x0).abs() < f64::EPSILON {
-        0.5
-    } else {
-        (x - x0) / (x1 - x0)
-    };
-    let ty = if (y1 - y0).abs() < f64::EPSILON {
-        0.5
-    } else {
-        (y - y0) / (y1 - y0)
-    };
+    let x_log = fig.x_scale.eq_ignore_ascii_case("log");
+    let y_log = fig.y_scale.eq_ignore_ascii_case("log");
+    let tx = axis_t(x, fig.x_range[0], fig.x_range[1], x_log);
+    let ty = axis_t(y, fig.y_range[0], fig.y_range[1], y_log);
     (
         plot.x + tx as f32 * plot.w,
         plot.bottom() - ty as f32 * plot.h,
@@ -249,10 +322,24 @@ pub fn map_data(fig: &Figure, plot: &Rect, x: f64, y: f64) -> (f32, f32) {
 
 /// Map a paper-local pixel back into data coordinates.
 pub fn unmap_data(fig: &Figure, plot: &Rect, px: f32, py: f32) -> (f64, f64) {
+    let x_log = fig.x_scale.eq_ignore_ascii_case("log");
+    let y_log = fig.y_scale.eq_ignore_ascii_case("log");
     let tx = ((px - plot.x) / plot.w) as f64;
     let ty = ((plot.bottom() - py) / plot.h) as f64;
-    let x = fig.x_range[0] + tx * (fig.x_range[1] - fig.x_range[0]);
-    let y = fig.y_range[0] + ty * (fig.y_range[1] - fig.y_range[0]);
+    let (x0, x1) = (fig.x_range[0], fig.x_range[1]);
+    let (y0, y1) = (fig.y_range[0], fig.y_range[1]);
+    let x = if x_log {
+        let (lo, hi) = (x0.max(1e-12), x1.max(x0.max(1e-12) * 1.000001));
+        (lo * (hi / lo).powf(tx)).max(1e-12)
+    } else {
+        x0 + tx * (x1 - x0)
+    };
+    let y = if y_log {
+        let (lo, hi) = (y0.max(1e-12), y1.max(y0.max(1e-12) * 1.000001));
+        (lo * (hi / lo).powf(ty)).max(1e-12)
+    } else {
+        y0 + ty * (y1 - y0)
+    };
     (x, y)
 }
 
@@ -399,5 +486,35 @@ mod tests {
         assert!((y - 0.05).abs() < 1e-3);
         let signal = &snap.figure.plots[0].points;
         assert!(sample_series(signal, 5.0).is_some());
+    }
+
+    #[test]
+    fn log_scale_maps_decades_and_generates_log_ticks() {
+        let mut fig = gm_bridge::demo_snapshot().figure;
+        fig.x_scale = "Log".into();
+        fig.x_range = [0.1, 10.0];
+        let layout = FigureLayout::compute(&fig);
+        assert!(layout.x_log);
+        let (x_lo, _) = layout.map(0.1, 0.0);
+        let (x_hi, _) = layout.map(10.0, 0.0);
+        assert!((x_lo - layout.plot.x).abs() < 1e-3);
+        assert!((x_hi - layout.plot.right()).abs() < 1e-3);
+        let values: Vec<f64> = layout.x_ticks.iter().map(|(v, _)| *v).collect();
+        assert!(values.contains(&0.1) || values.contains(&1.0));
+        assert!(values.contains(&10.0));
+        let labels: Vec<&str> = layout.x_ticks.iter().map(|(_, l)| l.as_str()).collect();
+        assert!(labels.iter().any(|l| l.contains("10^") || *l == "1" || *l == "10"));
+    }
+
+    #[test]
+    fn log_unmap_inverts_map() {
+        let mut fig = gm_bridge::demo_snapshot().figure;
+        fig.x_scale = "Log".into();
+        fig.x_range = [0.1, 10.0];
+        let layout = FigureLayout::compute(&fig);
+        let (px, py) = layout.map(2.0, 0.5);
+        let (x, y) = unmap_data(&fig, &layout.plot, px, py);
+        assert!((x - 2.0).abs() < 1e-6);
+        assert!((y - 0.5).abs() < 1e-6);
     }
 }

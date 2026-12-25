@@ -11,8 +11,8 @@ use gm_ui::ActionDispatch;
 use gm_bridge::{Figure, Plot};
 use gm_figure::{FigureLayout, FigureRenderOptions, PAPER_H, PAPER_W, render_paper};
 use gm_ui::{
-    BadgeTone, FONT_MONO, FONT_SANS, Theme, badge, icon, input_box, kbd, one_line, section_header,
-    segmented, select_box, toggle,
+    BadgeTone, ButtonKind, FONT_MONO, FONT_SANS, Theme, badge, button, icon, input_box, kbd,
+    one_line, section_header, segmented, select_box, toggle,
 };
 
 use crate::chrome::{on, on_ui};
@@ -249,6 +249,74 @@ fn fmt_num(v: f64) -> String {
 impl GraphMatrixApp {
     pub(crate) fn render_figure_workspace(&mut self, cx: &mut gpui::Context<Self>) -> AnyElement {
         let th = self.theme();
+        if self.figures.is_empty() {
+            return div()
+                .flex_1()
+                .min_w(px(0.0))
+                .h_full()
+                .bg(th.bg_workspace())
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    div()
+                        .w(px(420.0))
+                        .rounded(px(12.0))
+                        .border_1()
+                        .border_color(th.border_subtle())
+                        .bg(th.bg_panel())
+                        .px(px(22.0))
+                        .py(px(22.0))
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap(px(10.0))
+                        .child(
+                            div()
+                                .size(px(42.0))
+                                .rounded(px(10.0))
+                                .bg(th.accent_soft())
+                                .border_1()
+                                .border_color(th.accent_border())
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(icon("chart-spline", 20.0, th.accent_text())),
+                        )
+                        .child(one_line("No graph yet", 15.0, 600.0, th.text_primary()))
+                        .child(
+                            div()
+                                .font_family(FONT_SANS)
+                                .text_size(px(11.5))
+                                .line_height(px(17.0))
+                                .text_color(th.text_secondary())
+                                .child(
+                                    "Add a graph from your worksheet data, import a data file, or open an existing project.",
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(8.0))
+                                .pt(px(4.0))
+                                .child(
+                                    button("empty-add-graph", "Add Graph", Some("plus"), ButtonKind::Filled, th)
+                                        .on_click(on(cx, Act::NewGraph)),
+                                )
+                                .child(
+                                    button("empty-import", "Import Data", Some("upload"), ButtonKind::Outline, th)
+                                        .on_click(on(cx, Act::ImportData)),
+                                )
+                                .child(
+                                    button("empty-open", "Open Project", Some("folder-open"), ButtonKind::Outline, th)
+                                        .on_click(on(cx, Act::OpenProject)),
+                                ),
+                        ),
+                )
+                .into_any_element();
+        }
         let fig = self.display_figure();
         let opts = FigureRenderOptions {
             selected: self.selected_annotation,

@@ -547,6 +547,7 @@ impl GraphMatrixApp {
                 ("Cut", None, Some("⌘X"), Act::Cut),
                 ("Copy", None, Some("⌘C"), Act::Copy),
                 ("Paste", None, Some("⌘V"), Act::Paste),
+                ("Rename…", Some("square-pen"), Some("F2"), Act::RenameObject),
                 ("Delete", Some("trash-2"), Some("Del"), Act::DeleteSelection),
             ],
             MenuId::Data => vec![
@@ -555,6 +556,12 @@ impl GraphMatrixApp {
                 ("Import data…", Some("upload"), None, Act::ImportData),
                 ("Export worksheet CSV…", Some("download"), None, Act::ExportCsv),
                 ("Sample data", Some("sparkles"), None, Act::AddSampleData),
+                ("Add Row at End", Some("plus"), Some("⌘⌥N"), Act::WorksheetAddRow),
+                ("Add Column at End", Some("columns-3"), Some("⌘⌥C"), Act::WorksheetAddColumn),
+                ("Insert Row Above", Some("rows-3"), Some("⌘⌥="), Act::WorksheetInsertRow),
+                ("Insert Row Below", None, None, Act::WorksheetInsertRowBelow),
+                ("Delete Selected Rows", Some("trash-2"), Some("⌘⌥−"), Act::WorksheetDeleteRow),
+                ("Delete Selected Columns", Some("trash-2"), Some("⇧⌘⌥−"), Act::WorksheetDeleteColumn),
             ],
             MenuId::Analyze => vec![
                 ("Peak analysis", Some("waves"), None, Act::AnalysisTool("peaks")),
@@ -585,6 +592,7 @@ impl GraphMatrixApp {
                 ("Properties panel", Some("panel-right-close"), None, Act::ToggleInspector),
                 ("Data readout", Some("crosshair"), None, Act::ToggleReadout),
                 ("Canvas grid", Some("grid-3x3"), None, Act::ToggleGrid),
+                ("Welcome", Some("sparkles"), None, Act::ShowWelcome),
             ],
             MenuId::Tools => vec![
                 ("Digitize from image…", Some("scan-line"), None, Act::ShowDigitize),
@@ -607,7 +615,10 @@ impl GraphMatrixApp {
             if i > 0 && matches!(menu, MenuId::File) && i == 5 {
                 panel = panel.child(menu_separator(th));
             }
-            if i > 0 && matches!(menu, MenuId::Edit) && (i == 2 || i == 5) {
+            if i > 0 && matches!(menu, MenuId::Edit) && (i == 2 || i == 5 || i == 7) {
+                panel = panel.child(menu_separator(th));
+            }
+            if i > 0 && matches!(menu, MenuId::Data) && (i == 5 || i == 8) {
                 panel = panel.child(menu_separator(th));
             }
             if i > 0 && matches!(menu, MenuId::View) && (i == 6 || i == 8) {
@@ -1695,6 +1706,15 @@ impl GraphMatrixApp {
                     FormAction::SaveMacro => "Save macro",
                     FormAction::ExportAll => "Export all",
                     FormAction::NewProjectName => "Create project",
+                    FormAction::ColumnName => "Rename column",
+                    FormAction::ColumnUnits => "Set units",
+                    FormAction::ColumnComment => "Set comment",
+                    FormAction::ColumnType => "Set type",
+                    FormAction::ColumnDecimals => "Set decimals",
+                    FormAction::ColumnFormula => "Apply formula",
+                    FormAction::ColumnFill => "Fill column",
+                    FormAction::InsertColumnNamed => "Insert column",
+                    FormAction::InsertRowsCount => "Insert rows",
                 };
                 let mut body = div()
                     .flex()
@@ -2036,6 +2056,118 @@ impl GraphMatrixApp {
             .justify_center()
             .child(backdrop)
             .child(focus_ring)
+            .into_any_element()
+    }
+}
+
+
+impl GraphMatrixApp {
+    pub(crate) fn render_context_overlay(
+        &mut self,
+        window: &Window,
+        cx: &mut gpui::Context<Self>,
+    ) -> AnyElement {
+        let th = self.theme();
+        let Some(menu) = self.context_menu.clone() else {
+            return div().into_any_element();
+        };
+        let vp = window.viewport_size();
+        let vw = vp.width.to_f64() as f32;
+        let vh = vp.height.to_f64() as f32;
+        let estimated_h = 44.0
+            + menu
+                .items
+                .iter()
+                .map(|item| if item.action.is_some() { 28.0 } else { 22.0 })
+                .sum::<f32>();
+        let x = menu.x.min(vw - 264.0).max(8.0);
+        let y = menu.y.min(vh - estimated_h - 8.0).max(44.0);
+        let backdrop = div()
+            .id("ctx-backdrop")
+            .occlude()
+            .absolute()
+            .left(px(0.0))
+            .top(px(0.0))
+            .size_full()
+            .on_click(on_ui(cx, "ctx.close"));
+        let mut panel = div()
+            .occlude()
+            .absolute()
+            .left(px(x))
+            .top(px(y))
+            .w(px(252.0))
+            .rounded(px(8.0))
+            .border_1()
+            .border_color(th.border_strong())
+            .bg(th.bg_popover())
+            .shadow_lg()
+            .py(px(5.0))
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .h(px(24.0))
+                    .px(px(10.0))
+                    .flex()
+                    .items_center()
+                    .child(micro_small(&menu.title, th.text_tertiary())),
+            );
+        for (i, item) in menu.items.iter().enumerate() {
+            if let Some(action) = item.action.clone() {
+                let color = if item.danger {
+                    th.danger()
+                } else {
+                    th.text_primary()
+                };
+                let mut row = div()
+                    .id(SharedString::from(format!("ctx-item-{i}")))
+                    .h(px(28.0))
+                    .w_full()
+                    .px(px(10.0))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.0))
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(th.bg_hover()))
+                    .on_click(on_ui(cx, action))
+                    .child(
+                        div()
+                            .flex_1()
+                            .font_family(FONT_SANS)
+                            .text_size(px(11.5))
+                            .text_color(color)
+                            .child(item.label.clone()),
+                    );
+                if let Some(shortcut) = &item.shortcut {
+                    row = row.child(
+                        div()
+                            .font_family(FONT_MONO)
+                            .text_size(px(9.5))
+                            .text_color(th.text_tertiary())
+                            .child(shortcut.clone()),
+                    );
+                }
+                panel = panel.child(row);
+            } else {
+                panel = panel.child(
+                    div()
+                        .h(px(22.0))
+                        .px(px(10.0))
+                        .pt(px(5.0))
+                        .flex()
+                        .items_center()
+                        .child(micro_small(&item.label, th.text_tertiary())),
+                );
+            }
+        }
+        div()
+            .absolute()
+            .left(px(0.0))
+            .top(px(0.0))
+            .size_full()
+            .child(backdrop)
+            .child(panel)
             .into_any_element()
     }
 }

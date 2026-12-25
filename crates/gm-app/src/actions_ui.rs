@@ -167,10 +167,16 @@ impl GraphMatrixApp {
             Act::CloseExport => self.export_open = false,
             Act::OpenExport => {
                 self.open_menu = None;
-                self.export_open = true;
+                if self.has_graph() {
+                    self.export_open = true;
+                } else {
+                    self.notify_error("Create or open a graph first", cx);
+                }
             }
             Act::Workspace(ws) => {
                 self.workspace = ws;
+                self.show_welcome = false;
+                self.context_menu = None;
                 self.open_menu = None;
                 self.modal = None;
                 self.status_message = None;
@@ -225,6 +231,7 @@ impl GraphMatrixApp {
                 self.open_menu = None;
             }
             Act::ToggleLegend => {
+                if !self.has_graph() { self.notify_error("Create or open a graph first", cx); return; }
                 self.push_undo();
                 let value = {
                     let fig = self.active_figure_mut();
@@ -235,6 +242,7 @@ impl GraphMatrixApp {
                 self.mark_dirty();
             }
             Act::ToggleMinorTicks => {
+                if !self.has_graph() { self.notify_error("Create or open a graph first", cx); return; }
                 self.push_undo();
                 let value = {
                     let fig = self.active_figure_mut();
@@ -245,6 +253,7 @@ impl GraphMatrixApp {
                 self.mark_dirty();
             }
             Act::ToggleYAxis => {
+                if !self.has_graph() { self.notify_error("Create or open a graph first", cx); return; }
                 self.push_undo();
                 let value = {
                     let fig = self.active_figure_mut();
@@ -255,18 +264,21 @@ impl GraphMatrixApp {
                 self.mark_dirty();
             }
             Act::ToggleBold => {
+                if !self.has_graph() { self.notify_error("Create or open a graph first", cx); return; }
                 self.push_undo();
                 let fig = self.active_figure_mut();
                 fig.annotation.bold = !fig.annotation.bold;
                 self.mark_dirty();
             }
             Act::ToggleLeader => {
+                if !self.has_graph() { self.notify_error("Create or open a graph first", cx); return; }
                 self.push_undo();
                 let fig = self.active_figure_mut();
                 fig.annotation.leader = !fig.annotation.leader;
                 self.mark_dirty();
             }
             Act::ToggleXScale => {
+                if !self.has_graph() { self.notify_error("Create or open a graph first", cx); return; }
                 self.push_undo();
                 let value = {
                     let fig = self.active_figure_mut();
@@ -275,12 +287,22 @@ impl GraphMatrixApp {
                     } else {
                         "Linear".into()
                     };
+                    if fig.x_scale == "Log" {
+                        let max = fig.x_range[1].max(1.0);
+                        if fig.x_range[0] <= 0.0 {
+                            fig.x_range[0] = (max * 0.01).max(1e-3);
+                        }
+                        if fig.x_range[1] <= fig.x_range[0] {
+                            fig.x_range[1] = fig.x_range[0] * 10.0;
+                        }
+                    }
                     fig.x_scale.clone()
                 };
                 self.bridge_best_effort("graph.apply", json!({"fields": {"x_scale": value}}));
                 self.mark_dirty();
             }
             Act::ToggleYScale => {
+                if !self.has_graph() { self.notify_error("Create or open a graph first", cx); return; }
                 self.push_undo();
                 let value = {
                     let fig = self.active_figure_mut();
@@ -289,6 +311,15 @@ impl GraphMatrixApp {
                     } else {
                         "Linear".into()
                     };
+                    if fig.y_scale == "Log" {
+                        let max = fig.y_range[1].max(1.0);
+                        if fig.y_range[0] <= 0.0 {
+                            fig.y_range[0] = (max * 0.01).max(1e-3);
+                        }
+                        if fig.y_range[1] <= fig.y_range[0] {
+                            fig.y_range[1] = fig.y_range[0] * 10.0;
+                        }
+                    }
                     fig.y_scale.clone()
                 };
                 self.bridge_best_effort("graph.apply", json!({"fields": {"y_scale": value}}));
@@ -442,18 +473,22 @@ impl GraphMatrixApp {
                 self.workspace = Workspace::Analysis;
             }
             Act::OpenRecent(index) => {
-                let recent = self
-                    .snapshot
-                    .project
-                    .recent
-                    .get(index)
-                    .cloned()
-                    .or_else(|| self.snapshot.explorer.recent.get(index).cloned());
-                if let Some(recent) = recent {
-                    if !recent.open {
-                        self.open_project_path(&recent.path, cx);
-                    } else {
-                        self.status_message = Some(format!("{} is already open", recent.name));
+                if let Some(path) = self.recent_projects.get(index).cloned() {
+                    self.open_project_path(&path, cx);
+                } else {
+                    let recent = self
+                        .snapshot
+                        .project
+                        .recent
+                        .get(index)
+                        .cloned()
+                        .or_else(|| self.snapshot.explorer.recent.get(index).cloned());
+                    if let Some(recent) = recent {
+                        if !recent.open {
+                            self.open_project_path(&recent.path, cx);
+                        } else {
+                            self.status_message = Some(format!("{} is already open", recent.name));
+                        }
                     }
                 }
             }
@@ -476,11 +511,26 @@ impl GraphMatrixApp {
                 }));
             }
             Act::ToggleLiveFeed => self.toggle_live(cx),
-            Act::AddLayer => self.add_layer(cx),
-            Act::AddPlot => self.open_add_plot_modal(),
-            Act::AddAnnotation => self.add_annotation(cx),
-            Act::AddHLine => self.add_refline("h", cx),
-            Act::AddVLine => self.add_refline("v", cx),
+            Act::AddLayer => {
+                if self.has_graph() { self.add_layer(cx); } else { self.notify_error("Create or open a graph first", cx); }
+            }
+            Act::AddPlot => {
+                if self.has_graph() {
+                    self.open_add_plot_modal();
+                } else {
+                    self.new_graph(cx);
+                    self.open_add_plot_modal();
+                }
+            }
+            Act::AddAnnotation => {
+                if self.has_graph() { self.add_annotation(cx); } else { self.notify_error("Create or open a graph first", cx); }
+            }
+            Act::AddHLine => {
+                if self.has_graph() { self.add_refline("h", cx); } else { self.notify_error("Create or open a graph first", cx); }
+            }
+            Act::AddVLine => {
+                if self.has_graph() { self.add_refline("v", cx); } else { self.notify_error("Create or open a graph first", cx); }
+            }
             Act::SaveTemplate => {
                 self.modal = Some(Modal::Form(ModalForm {
                     title: "Save style template".into(),
@@ -680,11 +730,31 @@ impl GraphMatrixApp {
                 self.worksheet_row_op("insert_row", Some(end), cx)
             }
             Act::WorksheetAddColumn => self.worksheet_row_op("insert_col", None, cx),
-            Act::WorksheetInsertRow => self.worksheet_row_op("insert_row", None, cx),
-            Act::WorksheetDeleteRow => self.worksheet_row_op("delete_row", None, cx),
+            Act::WorksheetInsertRow => {
+                let span = self
+                    .snapshot
+                    .worksheet
+                    .selection
+                    .row_end
+                    .saturating_sub(self.snapshot.worksheet.selection.row_start)
+                    + 1;
+                self.worksheet_insert_rows(span.max(1), cx)
+            }
+            Act::WorksheetInsertRowBelow => {
+                let span = self
+                    .snapshot
+                    .worksheet
+                    .selection
+                    .row_end
+                    .saturating_sub(self.snapshot.worksheet.selection.row_start)
+                    + 1;
+                self.worksheet_insert_rows_below(span.max(1), cx)
+            }
+            Act::WorksheetDeleteRow => self.worksheet_delete_selected_rows(cx),
+            Act::WorksheetDeleteColumn => self.worksheet_delete_selected_columns(cx),
             Act::WorksheetFillColumn => self.worksheet_fill_column(cx),
             Act::WorksheetFormulaFocus => self.begin_edit_target(EditTarget::WorksheetFormula),
-            Act::WorksheetPlotSelected => self.worksheet_plot_selected(cx),
+            Act::WorksheetPlotSelected => self.worksheet_plot_selected_columns(cx),
             Act::AnalysisReset => self.reset_analysis_form(cx),
             Act::AnalysisRun => self.run_analysis(cx),
             Act::AnalysisMethods => {
@@ -760,6 +830,12 @@ impl GraphMatrixApp {
             Act::TimelineCompare => self.show_timeline_compare(),
             Act::ExportScript => self.export_script(cx),
             Act::ExportBundle => self.export_bundle(cx),
+            Act::ShowWelcome => {
+                self.show_welcome = true;
+                self.workspace = Workspace::Worksheet;
+                self.modal = None;
+                self.context_menu = None;
+            }
             Act::MinimizeWindow | Act::MaximizeWindow | Act::CloseWindow => {}
         }
         if !matches!(act, Act::ToggleMenu(_) | Act::Noop) {
@@ -797,6 +873,18 @@ impl GraphMatrixApp {
         index: usize,
         cx: &mut Context<Self>,
     ) {
+        if matches!(
+            action,
+            PickerAction::JournalPreset
+                | PickerAction::PlotTheme
+                | PickerAction::FigurePaper
+                | PickerAction::GraphType
+        ) && !self.has_graph()
+        {
+            self.notify_error("Create or open a graph first", cx);
+            self.modal = None;
+            return;
+        }
         match action {
             PickerAction::JournalPreset => {
                 self.push_undo();

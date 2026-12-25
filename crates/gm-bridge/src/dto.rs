@@ -357,6 +357,10 @@ pub struct CellSelection {
     pub active_row: u32,
     #[serde(default)]
     pub active_col: u32,
+    #[serde(default)]
+    pub column_selection: bool,
+    #[serde(default)]
+    pub selected_columns: Vec<u32>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]

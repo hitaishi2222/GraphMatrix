@@ -317,7 +317,15 @@ pub fn render_main(w: &Worksheet, th: Theme, dispatch: &ActionDispatch) -> Div {
     );
     for (index, column) in w.columns.iter().enumerate() {
         let width = column_width(w, index);
-        let selected_col = index == sel.active_col as usize;
+        let selected_col = if sel.column_selection {
+            if sel.selected_columns.is_empty() {
+                index >= sel.col_start as usize && index <= sel.col_end as usize
+            } else {
+                sel.selected_columns.contains(&(index as u32))
+            }
+        } else {
+            index == sel.active_col as usize
+        };
         let bg = if selected_col {
             if th.light {
                 th.accent_soft()
@@ -354,11 +362,41 @@ pub fn render_main(w: &Worksheet, th: Theme, dispatch: &ActionDispatch) -> Div {
         let letter = column.letter.clone();
         let name = column.name.clone();
         let units = column.units.clone();
+        let dispatch_left = dispatch.clone();
+        let dispatch_right = dispatch.clone();
         header_row.push(
             div()
                 .id(SharedString::from(format!("ws-col-header-{index}")))
                 .cursor_pointer()
-                .on_click(click_action(dispatch, format!("ws.col:{index}")))
+                .on_click(move |event: &gpui::ClickEvent, window, cx| {
+                    let mods = event.modifiers();
+                    let mode = if mods.shift {
+                        "shift"
+                    } else if mods.control || mods.platform {
+                        "ctrl"
+                    } else {
+                        ""
+                    };
+                    dispatch_left(
+                        &format!("ws.col_click:{index}:{mode}"),
+                        window,
+                        cx,
+                    );
+                    cx.stop_propagation();
+                })
+                .on_mouse_down(
+                    gpui::MouseButton::Right,
+                    move |event: &gpui::MouseDownEvent, window, cx| {
+                        let x = event.position.x.to_f64();
+                        let y = event.position.y.to_f64();
+                        dispatch_right(
+                            &format!("ws.context_col:{index}:{x:.0}:{y:.0}"),
+                            window,
+                            cx,
+                        );
+                        cx.stop_propagation();
+                    },
+                )
                 .w(px(width))
                 .h(px(HEADER_H))
                 .flex_none()
@@ -425,7 +463,8 @@ pub fn render_main(w: &Worksheet, th: Theme, dispatch: &ActionDispatch) -> Div {
     let mut row_els: Vec<AnyElement> = Vec::new();
     for row in &w.rows {
         let r = row.index;
-        let row_selected = r >= sel.row_start && r <= sel.row_end;
+        let row_selected = !sel.column_selection && r >= sel.row_start && r <= sel.row_end;
+        let row_header_selected = row_selected && sel.row_start == sel.row_end;
         let r_idx = row.index;
         let row_num_color = if row_selected {
             th.accent_text()
@@ -437,9 +476,42 @@ pub fn render_main(w: &Worksheet, th: Theme, dispatch: &ActionDispatch) -> Div {
         } else {
             th.bg_row_header()
         };
+        let dispatch_row_left = dispatch.clone();
+        let dispatch_row_right = dispatch.clone();
         let mut cells: Vec<AnyElement> = Vec::new();
         cells.push(
             div()
+                .id(SharedString::from(format!("ws-row-{r}")))
+                .cursor_pointer()
+                .on_click(move |event: &gpui::ClickEvent, window, cx| {
+                    let mods = event.modifiers();
+                    let mode = if mods.shift {
+                        "shift"
+                    } else if mods.control || mods.platform {
+                        "ctrl"
+                    } else {
+                        ""
+                    };
+                    dispatch_row_left(
+                        &format!("ws.row_click:{r}:{mode}"),
+                        window,
+                        cx,
+                    );
+                    cx.stop_propagation();
+                })
+                .on_mouse_down(
+                    gpui::MouseButton::Right,
+                    move |event: &gpui::MouseDownEvent, window, cx| {
+                        let x = event.position.x.to_f64();
+                        let y = event.position.y.to_f64();
+                        dispatch_row_right(
+                            &format!("ws.context_row:{r}:{x:.0}:{y:.0}"),
+                            window,
+                            cx,
+                        );
+                        cx.stop_propagation();
+                    },
+                )
                 .w(px(ROW_HEADER_W))
                 .h(px(23.0))
                 .flex_none()
@@ -450,20 +522,38 @@ pub fn render_main(w: &Worksheet, th: Theme, dispatch: &ActionDispatch) -> Div {
                 .pr(px(8.0))
                 .font_family(FONT_MONO)
                 .text_size(px(9.5))
-                .font_weight(FontWeight(if row_selected { 600.0 } else { 400.0 }))
+                .font_weight(FontWeight(if row_header_selected { 600.0 } else { 400.0 }))
                 .text_color(row_num_color)
                 .child(format!("{r_idx}"))
                 .into_any_element(),
         );
         for (c_index, column) in w.columns.iter().enumerate() {
             let width = column_width(w, c_index);
-            let in_cols = c_index >= sel.col_start as usize && c_index <= sel.col_end as usize;
+            let in_cols = if sel.column_selection && !sel.selected_columns.is_empty() {
+                sel.selected_columns.contains(&(c_index as u32))
+            } else {
+                c_index >= sel.col_start as usize && c_index <= sel.col_end as usize
+            };
             let active = r == sel.active_row && c_index == sel.active_col as usize;
-            let tinted = row_selected && in_cols && !active;
+            let tinted = !active && in_cols && (sel.column_selection || row_selected);
+            let dispatch_cell_right = dispatch.clone();
             let mut cell = div()
                 .id(SharedString::from(format!("ws-cell-{r}-{c_index}")))
                 .cursor_pointer()
                 .on_click(click_action(dispatch, format!("ws.cell:{r}:{c_index}")))
+                .on_mouse_down(
+                    gpui::MouseButton::Right,
+                    move |event: &gpui::MouseDownEvent, window, cx| {
+                        let x = event.position.x.to_f64();
+                        let y = event.position.y.to_f64();
+                        dispatch_cell_right(
+                            &format!("ws.context_cell:{r}:{c_index}:{x:.0}:{y:.0}"),
+                            window,
+                            cx,
+                        );
+                        cx.stop_propagation();
+                    },
+                )
                 .w(px(width))
                 .h(px(23.0))
                 .flex_none()

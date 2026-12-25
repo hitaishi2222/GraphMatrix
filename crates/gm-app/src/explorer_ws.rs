@@ -16,7 +16,25 @@ use gm_ui::{
 use crate::chrome::on;
 use crate::{Act, GraphMatrixApp, Workspace};
 use gm_ui::{ActionDispatch, click_action};
+use gpui::{App, MouseButton, MouseDownEvent, Window};
 use std::rc::Rc;
+
+fn tree_context_listener(
+    dispatch: ActionDispatch,
+    kind: String,
+    label: String,
+) -> impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static {
+    move |event: &MouseDownEvent, window, cx| {
+        let x = event.position.x.to_f64();
+        let y = event.position.y.to_f64();
+        dispatch(
+            &format!("exp.context:{kind}:{label}:{x:.0}:{y:.0}"),
+            window,
+            cx,
+        );
+        cx.stop_propagation();
+    }
+}
 
 fn metric_tile(metric: &Metric, th: Theme) -> Div {
     div()
@@ -192,6 +210,10 @@ impl GraphMatrixApp {
                     .gap(px(6.0))
                     .cursor_pointer()
                     .on_click(click_action(&dispatch, format!("exp.tree:project:{}", row.label)))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        tree_context_listener(dispatch.clone(), "project".into(), row.label.clone()),
+                    )
                     .child(icon(
                         if row.expanded { "chevron-down" } else { "chevron-right" },
                         12.0,
@@ -227,6 +249,10 @@ impl GraphMatrixApp {
                     .justify_between()
                     .cursor_pointer()
                     .on_click(click_action(&dispatch, format!("exp.tree:group:{}", row.label)))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        tree_context_listener(dispatch.clone(), "group".into(), row.label.clone()),
+                    )
                     .child(
                         div()
                             .flex()
@@ -273,6 +299,10 @@ impl GraphMatrixApp {
                         .gap(px(6.0))
                         .cursor_pointer()
                         .on_click(click_action(&dispatch, format!("exp.tree:{kind}:{}", row.label)))
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            tree_context_listener(dispatch.clone(), kind.to_string(), row.label.clone()),
+                        )
                         .child(icon(
                             match kind {
                                 "graph" => "chart-spline",
@@ -332,6 +362,10 @@ impl GraphMatrixApp {
                     .gap(px(6.0))
                     .cursor_pointer()
                     .on_click(click_action(&dispatch, format!("exp.tree:workbook:{}", row.label)))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        tree_context_listener(dispatch.clone(), "workbook".into(), row.label.clone()),
+                    )
                     .child(icon(
                         if row.expanded {
                             "chevron-down"
