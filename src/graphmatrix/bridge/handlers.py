@@ -27,6 +27,7 @@ METHOD_GROUPS: dict[str, tuple[str, ...]] = {
         "graph.add_layer",
         "graph.remove_layer",
         "graph.add_plot",
+        "graph.update_plot",
         "graph.remove_plot",
         "graph.add_annotation",
         "graph.remove_annotation",

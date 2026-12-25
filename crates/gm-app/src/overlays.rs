@@ -2,13 +2,13 @@
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, Bounds, Div, FontWeight, IntoElement, ParentElement, PathBuilder, Pixels, Point,
-    SharedString, Stateful, Styled, Window, canvas, div, point, px, rgb, rgba,
+    AnyElement, Bounds, Div, Entity, FontWeight, IntoElement, ParentElement, PathBuilder, Pixels,
+    Point, SharedString, Stateful, Styled, Window, canvas, div, point, px, rgb, rgba,
 };
 
 use gm_ui::{
-    ButtonKind, FONT_MONO, FONT_SANS, Theme, button, icon, input_box, micro, micro_small, one_line,
-    toggle,
+    ButtonKind, FONT_MONO, FONT_SANS, TextInputState, Theme, button, icon, micro, micro_small,
+    one_line, toggle,
 };
 
 use crate::chrome::{on, on_ui};
@@ -356,12 +356,22 @@ impl GraphMatrixApp {
             .child(menu_item(
                 cx,
                 "m-grid",
-                "Show grid",
-                if self.show_grid { Some("check") } else { None },
+                "Plot grid",
+                if self.active_figure().show_grid { Some("check") } else { None },
                 None,
                 false,
                 th,
-                Act::ToggleGrid,
+                Act::TogglePlotGrid,
+            ))
+            .child(menu_item(
+                cx,
+                "m-bg-grid",
+                "Background grid",
+                if self.show_bg_grid { Some("check") } else { None },
+                None,
+                false,
+                th,
+                Act::ToggleBackgroundGrid,
             ))
             .child(menu_item(
                 cx,
@@ -591,7 +601,8 @@ impl GraphMatrixApp {
                 },
                 ("Properties panel", Some("panel-right-close"), None, Act::ToggleInspector),
                 ("Data readout", Some("crosshair"), None, Act::ToggleReadout),
-                ("Canvas grid", Some("grid-3x3"), None, Act::ToggleGrid),
+                ("Plot grid", Some("grid-3x3"), None, Act::TogglePlotGrid),
+                ("Background grid", Some("layout-grid"), None, Act::ToggleBackgroundGrid),
                 ("Welcome", Some("sparkles"), None, Act::ShowWelcome),
             ],
             MenuId::Tools => vec![
@@ -900,6 +911,9 @@ impl GraphMatrixApp {
             ));
 
         // Size inputs.
+        let width_focus = matches!(self.editing.as_ref().map(|e| &e.target), Some(crate::EditTarget::ExportWidth));
+        let height_focus = matches!(self.editing.as_ref().map(|e| &e.target), Some(crate::EditTarget::ExportHeight));
+        let resolution_focus = matches!(self.editing.as_ref().map(|e| &e.target), Some(crate::EditTarget::ExportResolution));
         let size_row = div()
             .h(px(48.0))
             .w_full()
@@ -911,21 +925,21 @@ impl GraphMatrixApp {
                     .id("export-width")
                     .cursor_pointer()
                     .on_click(on_ui(cx, "export.field:width"))
-                    .child(size_field("Width", &ex.width_mm, "mm", 150.0, th)),
+                    .child(size_field("Width", &ex.width_mm, "mm", 150.0, th, if width_focus { Some(&self.text_input) } else { None })),
             )
             .child(
                 div()
                     .id("export-height")
                     .cursor_pointer()
                     .on_click(on_ui(cx, "export.field:height"))
-                    .child(size_field("Height", &ex.height_mm, "mm", 150.0, th)),
+                    .child(size_field("Height", &ex.height_mm, "mm", 150.0, th, if height_focus { Some(&self.text_input) } else { None })),
             )
             .child(
                 div()
                     .id("export-resolution")
                     .cursor_pointer()
                     .on_click(on_ui(cx, "export.field:resolution"))
-                    .child(size_field("Resolution", &ex.resolution, "DPI", 150.0, th)),
+                    .child(size_field("Resolution", &ex.resolution, "DPI", 150.0, th, if resolution_focus { Some(&self.text_input) } else { None })),
             )
             .child(
                 div()
@@ -1046,15 +1060,19 @@ impl GraphMatrixApp {
                             .items_center()
                             .gap(px(6.0))
                             .child(icon("folder-open", 13.0, th.text_tertiary()))
-                            .child(
+                            .child(if matches!(self.editing.as_ref().map(|e| &e.target), Some(crate::EditTarget::ExportSaveTo)) {
+                                gm_ui::active_input(&self.text_input, th, true, 10.5)
+                                    .into_any_element()
+                            } else {
                                 div()
                                     .font_family(FONT_MONO)
                                     .text_size(px(10.5))
                                     .text_color(th.text_primary())
                                     .whitespace_nowrap()
                                     .overflow_hidden()
-                                    .child(ex.save_to.clone()),
-                            ),
+                                    .child(ex.save_to.clone())
+                                    .into_any_element()
+                            }),
                     )
                     .child(
                         div()
@@ -1206,7 +1224,14 @@ impl GraphMatrixApp {
     }
 }
 
-fn size_field(label: &'static str, value: &str, unit: &'static str, width: f32, th: Theme) -> Div {
+fn size_field(
+    label: &'static str,
+    value: &str,
+    unit: &'static str,
+    width: f32,
+    th: Theme,
+    input_state: Option<&Entity<TextInputState>>,
+) -> Div {
     div()
         .w(px(width))
         .flex_none()
@@ -1220,20 +1245,23 @@ fn size_field(label: &'static str, value: &str, unit: &'static str, width: f32, 
                 .w_full()
                 .rounded(px(6.0))
                 .border_1()
-                .border_color(th.border_subtle())
+                .border_color(if input_state.is_some() { th.accent() } else { th.border_subtle() })
                 .bg(th.bg_input())
                 .px(px(8.0))
                 .flex()
                 .flex_row()
                 .items_center()
                 .justify_between()
-                .child(
+                .child(if let Some(state) = input_state {
+                    gm_ui::active_input(state, th, true, 11.5).into_any_element()
+                } else {
                     div()
                         .font_family(FONT_MONO)
                         .text_size(px(11.5))
                         .text_color(th.text_primary())
-                        .child(value.to_string()),
-                )
+                        .child(value.to_string())
+                        .into_any_element()
+                })
                 .child(
                     div()
                         .font_family(FONT_SANS)
@@ -1486,7 +1514,13 @@ impl GraphMatrixApp {
                             .items_center()
                             .gap(px(6.0))
                             .child(icon("search", 13.0, th.text_tertiary()))
-                            .child(
+                            .child(if self.input_active {
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.0))
+                                    .child(gm_ui::active_input(&self.text_input, th, true, 11.5))
+                                    .into_any_element()
+                            } else {
                                 div()
                                     .font_family(FONT_MONO)
                                     .text_size(px(11.5))
@@ -1499,8 +1533,9 @@ impl GraphMatrixApp {
                                         "Type a command…".to_string()
                                     } else {
                                         p.query.clone()
-                                    }),
-                            ),
+                                    })
+                                    .into_any_element()
+                            }),
                     )
                     .child(
                         div()
@@ -1648,7 +1683,24 @@ impl GraphMatrixApp {
                                     .id(SharedString::from(format!("form-field-{i}")))
                                     .cursor_pointer()
                                     .on_click(on_ui(cx, format!("form.field:{i}")))
-                                    .child(
+                                    .child({
+                                        let value_el: AnyElement = if active {
+                                            gm_ui::active_input(&self.text_input, th, field.mono, 11.5)
+                                                .into_any_element()
+                                        } else {
+                                            div()
+                                                .flex()
+                                                .flex_row()
+                                                .items_center()
+                                                .gap(px(1.0))
+                                                .whitespace_nowrap()
+                                                .child(if field.value.is_empty() {
+                                                    "—".to_string()
+                                                } else {
+                                                    field.value.clone()
+                                                })
+                                                .into_any_element()
+                                        };
                                         div()
                                             .h(px(30.0))
                                             .w_full()
@@ -1673,18 +1725,8 @@ impl GraphMatrixApp {
                                             })
                                             .whitespace_nowrap()
                                             .overflow_hidden()
-                                            .child(if field.value.is_empty() {
-                                                if active {
-                                                    "|".to_string()
-                                                } else {
-                                                    "—".to_string()
-                                                }
-                                            } else if active {
-                                                format!("{}|", field.value)
-                                            } else {
-                                                field.value.clone()
-                                            }),
-                                    ),
+                                            .child(value_el)
+                                    }),
                             ),
                     );
                 }
@@ -1876,7 +1918,13 @@ impl GraphMatrixApp {
                                         .id("prefs-canvas-theme")
                                         .cursor_pointer()
                                         .on_click(on_ui(cx, format!("prefs.cycle:{i}")))
-                                        .child(input_box(field.value.clone(), th, active, false)),
+                                        .child(gm_ui::input_box_with_state(
+                                            field.value.clone(),
+                                            th,
+                                            active,
+                                            false,
+                                            if active { Some(&self.text_input) } else { None },
+                                        )),
                                 ),
                         );
                     } else {
@@ -1897,7 +1945,13 @@ impl GraphMatrixApp {
                                         .id(SharedString::from(format!("prefs-field-{i}")))
                                         .cursor_pointer()
                                         .on_click(on_ui(cx, format!("prefs.field:{i}")))
-                                        .child(input_box(field.value.clone(), th, active, field.mono)),
+                                        .child(gm_ui::input_box_with_state(
+                                            field.value.clone(),
+                                            th,
+                                            active,
+                                            field.mono,
+                                            if active { Some(&self.text_input) } else { None },
+                                        )),
                                 ),
                         );
                     }
@@ -2171,4 +2225,498 @@ impl GraphMatrixApp {
             .child(panel)
             .into_any_element()
     }
+
+    pub(crate) fn render_quick_settings_overlay(
+        &mut self,
+        window: &Window,
+        cx: &mut gpui::Context<Self>,
+    ) -> AnyElement {
+        let th = self.theme();
+        let Some(qs) = self.quick_settings.clone() else {
+            return div().into_any_element();
+        };
+        let fig = self.active_figure().clone();
+        let style = gm_figure::figure_style(&fig);
+        let vp = window.viewport_size();
+        let vw = vp.width.to_f64() as f32;
+        let vh = vp.height.to_f64() as f32;
+        let width = 248.0;
+        let x = qs.x.min(vw - width - 8.0).max(8.0);
+        let y = qs.y.min((vh - 252.0).max(48.0)).max(48.0);
+
+        let title = match &qs.target {
+            crate::QuickTarget::Title => "QUICK SETTINGS · TITLE".to_string(),
+            crate::QuickTarget::Subtitle => "QUICK SETTINGS · SUBTITLE".to_string(),
+            crate::QuickTarget::XTicks => "QUICK SETTINGS · X AXIS TICKS".to_string(),
+            crate::QuickTarget::YTicks => "QUICK SETTINGS · Y AXIS TICKS".to_string(),
+            crate::QuickTarget::XLabel => "QUICK SETTINGS · X AXIS LABEL".to_string(),
+            crate::QuickTarget::YLabel => "QUICK SETTINGS · Y AXIS LABEL".to_string(),
+            crate::QuickTarget::PlotArea => "QUICK SETTINGS · PLOT AREA".to_string(),
+            crate::QuickTarget::PlotSeries(index) => {
+                let name = fig
+                    .plots
+                    .get(*index)
+                    .map(|p| p.legend.clone())
+                    .unwrap_or_default();
+                format!("QUICK SETTINGS · SERIES · {name}")
+            }
+        };
+
+        let mut panel = div()
+            .occlude()
+            .absolute()
+            .left(px(x))
+            .top(px(y))
+            .w(px(width))
+            .rounded(px(8.0))
+            .border_1()
+            .border_color(th.border_strong())
+            .bg(th.bg_popover())
+            .shadow_lg()
+            .py(px(5.0))
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .h(px(24.0))
+                    .px(px(10.0))
+                    .flex()
+                    .items_center()
+                    .child(micro_small(&title, th.text_tertiary())),
+            );
+
+        match &qs.target {
+            crate::QuickTarget::Title
+            | crate::QuickTarget::Subtitle
+            | crate::QuickTarget::XLabel
+            | crate::QuickTarget::YLabel => {
+                let (font_value, size_value) = match &qs.target {
+                    crate::QuickTarget::Title => (fig.title_font.clone(), style.title_pt),
+                    crate::QuickTarget::Subtitle => {
+                        (fig.subtitle_font.clone(), style.subtitle_pt)
+                    }
+                    _ => (fig.label_font.clone(), style.label_pt),
+                };
+                panel = panel
+                    .child(qs_row(
+                        "Font",
+                        qs_button(
+                            cx,
+                            "quick-font-toggle",
+                            font_display(&font_value),
+                            "quick.font_toggle",
+                            false,
+                            th,
+                        ),
+                        th,
+                    ))
+                    .child(qs_row(
+                        "Size",
+                        qs_size_control(cx, size_value, th),
+                        th,
+                    ));
+            }
+            crate::QuickTarget::XTicks | crate::QuickTarget::YTicks => {
+                let is_x = matches!(qs.target, crate::QuickTarget::XTicks);
+                let count = if is_x {
+                    if fig.x_tick_count == 0 { 5 } else { fig.x_tick_count }
+                } else if fig.y_tick_count == 0 {
+                    4
+                } else {
+                    fig.y_tick_count
+                };
+                panel = panel
+                    .child(qs_row(
+                        "Font",
+                        qs_button(
+                            cx,
+                            "quick-font-toggle",
+                            font_display(&fig.tick_font),
+                            "quick.font_toggle",
+                            false,
+                            th,
+                        ),
+                        th,
+                    ))
+                    .child(qs_row(
+                        "Size",
+                        qs_size_control(cx, style.tick_pt, th),
+                        th,
+                    ))
+                    .child(qs_row(
+                        "Major ticks",
+                        qs_step_control(
+                            cx,
+                            count as f32,
+                            "quick.ticks_down",
+                            "quick.ticks_up",
+                            th,
+                        ),
+                        th,
+                    ))
+                    .child(qs_toggle_row(
+                        cx,
+                        "quick-minor-ticks",
+                        "Minor ticks",
+                        fig.show_minor_ticks,
+                        "quick.toggle_minor",
+                        th,
+                    ))
+                    .child(qs_toggle_row(
+                        cx,
+                        "quick-plot-grid",
+                        "Plot grid",
+                        fig.show_grid,
+                        "quick.toggle_grid",
+                        th,
+                    ));
+                if is_x {
+                    panel = panel.child(qs_row(
+                        "Scale",
+                        qs_button(
+                            cx,
+                            "quick-scale-toggle",
+                            if fig.x_scale == "Log" { "Log" } else { "Linear" },
+                            "quick.toggle_xscale",
+                            fig.x_scale == "Log",
+                            th,
+                        ),
+                        th,
+                    ));
+                } else {
+                    panel = panel
+                        .child(qs_toggle_row(
+                            cx,
+                            "quick-y-axis",
+                            "Y axis",
+                            fig.show_y_axis,
+                            "quick.toggle_yaxis",
+                            th,
+                        ))
+                        .child(qs_row(
+                            "Scale",
+                            qs_button(
+                                cx,
+                                "quick-scale-toggle",
+                                if fig.y_scale == "Log" { "Log" } else { "Linear" },
+                                "quick.toggle_yscale",
+                                fig.y_scale == "Log",
+                                th,
+                            ),
+                            th,
+                        ));
+                }
+            }
+            crate::QuickTarget::PlotArea => {
+                panel = panel
+                    .child(qs_toggle_row(
+                        cx,
+                        "quick-plot-grid",
+                        "Plot grid",
+                        fig.show_grid,
+                        "quick.toggle_grid",
+                        th,
+                    ))
+                    .child(qs_toggle_row(
+                        cx,
+                        "quick-minor-ticks",
+                        "Minor ticks",
+                        fig.show_minor_ticks,
+                        "quick.toggle_minor",
+                        th,
+                    ))
+                    .child(qs_row(
+                        "X scale",
+                        qs_button(
+                            cx,
+                            "quick-xscale-toggle",
+                            if fig.x_scale == "Log" { "Log" } else { "Linear" },
+                            "quick.toggle_xscale",
+                            fig.x_scale == "Log",
+                            th,
+                        ),
+                        th,
+                    ))
+                    .child(qs_row(
+                        "Y scale",
+                        qs_button(
+                            cx,
+                            "quick-yscale-toggle",
+                            if fig.y_scale == "Log" { "Log" } else { "Linear" },
+                            "quick.toggle_yscale",
+                            fig.y_scale == "Log",
+                            th,
+                        ),
+                        th,
+                    ))
+                    .child(qs_hint(
+                        "Click a plotted line or point to edit that series.",
+                        th,
+                    ));
+            }
+            crate::QuickTarget::PlotSeries(index) => {
+                if let Some(plot) = fig.plots.get(*index) {
+                    let color = rgb(parse_hex_color(&plot.color, 0x0C8C93));
+                    let color_control = div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(5.0))
+                        .child(div().size(px(12.0)).rounded(px(3.0)).bg(color))
+                        .child(qs_button(
+                            cx,
+                            "quick-series-color",
+                            format!("#{}", plot.color.trim_start_matches('#').to_uppercase()),
+                            "quick.series_color",
+                            false,
+                            th,
+                        ));
+                    panel = panel
+                        .child(qs_row("Color", color_control, th))
+                        .child(qs_row(
+                            "Marker",
+                            qs_button(
+                                cx,
+                                "quick-series-symbol",
+                                marker_display(&plot.symbol),
+                                "quick.series_symbol",
+                                gm_figure::marker_shape(&plot.symbol).is_some(),
+                                th,
+                            ),
+                            th,
+                        ))
+                        .child(qs_toggle_row(
+                            cx,
+                            "quick-series-visible",
+                            "Visible",
+                            !plot.hidden,
+                            "quick.series_toggle",
+                            th,
+                        ))
+                        .child(qs_row(
+                            "Inspector",
+                            qs_button(
+                                cx,
+                                "quick-series-select",
+                                "Select plot",
+                                "quick.series_select",
+                                false,
+                                th,
+                            ),
+                            th,
+                        ));
+                }
+            }
+        }
+
+        let backdrop = div()
+            .id("quick-backdrop")
+            .occlude()
+            .absolute()
+            .left(px(0.0))
+            .top(px(0.0))
+            .size_full()
+            .on_click(on_ui(cx, "quick.close"));
+        div()
+            .absolute()
+            .left(px(0.0))
+            .top(px(0.0))
+            .size_full()
+            .child(backdrop)
+            .child(panel)
+            .into_any_element()
+    }
+}
+
+fn parse_hex_color(value: &str, fallback: u32) -> u32 {
+    u32::from_str_radix(value.trim_start_matches('#'), 16).unwrap_or(fallback)
+}
+
+fn font_display(font: &str) -> &'static str {
+    if font.to_ascii_lowercase().contains("mono") {
+        "JetBrains Mono"
+    } else {
+        "Inter"
+    }
+}
+
+fn marker_display(symbol: &str) -> &'static str {
+    match gm_figure::marker_shape(symbol) {
+        Some(gm_figure::MarkerShape::Circle) => "Circle",
+        Some(gm_figure::MarkerShape::Square) => "Square",
+        Some(gm_figure::MarkerShape::TriangleUp) => "Triangle up",
+        Some(gm_figure::MarkerShape::TriangleDown) => "Triangle down",
+        Some(gm_figure::MarkerShape::Diamond) => "Diamond",
+        Some(gm_figure::MarkerShape::Plus) => "Plus",
+        Some(gm_figure::MarkerShape::Cross) => "Cross",
+        Some(gm_figure::MarkerShape::Star) => "Star",
+        None => "None",
+    }
+}
+
+fn qs_row(label: &str, control: impl IntoElement, th: Theme) -> Div {
+    div()
+        .h(px(30.0))
+        .px(px(10.0))
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap(px(8.0))
+        .child(
+            div()
+                .font_family(FONT_SANS)
+                .text_size(px(11.0))
+                .text_color(th.text_secondary())
+                .child(label.to_string()),
+        )
+        .child(control)
+}
+
+fn qs_hint(label: &str, th: Theme) -> Div {
+    div()
+        .px(px(10.0))
+        .pt(px(2.0))
+        .pb(px(4.0))
+        .font_family(FONT_SANS)
+        .text_size(px(9.5))
+        .text_color(th.text_tertiary())
+        .child(label.to_string())
+}
+
+fn qs_button(
+    cx: &mut gpui::Context<GraphMatrixApp>,
+    id: &str,
+    label: impl Into<SharedString>,
+    action: &str,
+    active: bool,
+    th: Theme,
+) -> Stateful<Div> {
+    div()
+        .id(SharedString::from(format!("qs-btn-{id}")))
+        .h(px(22.0))
+        .px(px(8.0))
+        .rounded(px(5.0))
+        .border_1()
+        .border_color(if active {
+            th.accent_border()
+        } else {
+            th.border_subtle()
+        })
+        .bg(if active {
+            th.accent_soft()
+        } else {
+            th.bg_input()
+        })
+        .flex()
+        .items_center()
+        .cursor_pointer()
+        .font_family(FONT_SANS)
+        .text_size(px(10.5))
+        .text_color(if active {
+            th.accent_text()
+        } else {
+            th.text_primary()
+        })
+        .on_click(on_ui(cx, action))
+        .child(label.into())
+}
+
+fn qs_toggle_row(
+    cx: &mut gpui::Context<GraphMatrixApp>,
+    id: &str,
+    label: &str,
+    on: bool,
+    action: &str,
+    th: Theme,
+) -> Stateful<Div> {
+    div()
+        .id(SharedString::from(format!("qs-row-{id}")))
+        .h(px(30.0))
+        .px(px(10.0))
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .cursor_pointer()
+        .on_click(on_ui(cx, action))
+        .child(
+            div()
+                .font_family(FONT_SANS)
+                .text_size(px(11.0))
+                .text_color(th.text_secondary())
+                .child(label.to_string()),
+        )
+        .child(toggle(on, th))
+}
+
+fn qs_step_control(
+    cx: &mut gpui::Context<GraphMatrixApp>,
+    value: f32,
+    down_action: &str,
+    up_action: &str,
+    th: Theme,
+) -> Div {
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(4.0))
+        .child(qs_button(
+            cx,
+            "step-down",
+            "−",
+            down_action,
+            false,
+            th,
+        ))
+        .child(
+            div()
+                .w(px(36.0))
+                .flex()
+                .justify_center()
+                .font_family(FONT_MONO)
+                .text_size(px(10.5))
+                .text_color(th.text_primary())
+                .child(format!("{:.0}", value)),
+        )
+        .child(qs_button(cx, "step-up", "+", up_action, false, th))
+}
+
+fn qs_size_control(
+    cx: &mut gpui::Context<GraphMatrixApp>,
+    size: f32,
+    th: Theme,
+) -> Div {
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(4.0))
+        .child(qs_button(
+            cx,
+            "size-down",
+            "−",
+            "quick.size_down",
+            false,
+            th,
+        ))
+        .child(
+            div()
+                .w(px(44.0))
+                .flex()
+                .justify_center()
+                .font_family(FONT_MONO)
+                .text_size(px(10.5))
+                .text_color(th.text_primary())
+                .child(format!("{:.0} pt", size)),
+        )
+        .child(qs_button(
+            cx,
+            "size-up",
+            "+",
+            "quick.size_up",
+            false,
+            th,
+        ))
 }

@@ -1,12 +1,12 @@
 //! Timeline workspace: branching undo history tree and selected step details.
 
 use gpui::prelude::*;
-use gpui::{AnyElement, Div, FontWeight, IntoElement, ParentElement, Styled, div, px};
+use gpui::{AnyElement, Div, Entity, FontWeight, IntoElement, ParentElement, Styled, div, px};
 
 use gm_bridge::{Timeline, TimelineStep, UsedBy};
 use gm_ui::{
-    ActionDispatch, BadgeTone, FONT_MONO, FONT_SANS, Theme, badge, click_action, icon, micro_small,
-    one_line,
+    ActionDispatch, BadgeTone, FONT_MONO, FONT_SANS, TextInputState, Theme, badge, click_action,
+    icon, micro_small, one_line,
 };
 
 fn step_icon(name: &str) -> &'static str {
@@ -256,7 +256,14 @@ fn step_row(
     row
 }
 
-fn history_card(tl: &Timeline, th: Theme, dispatch: &ActionDispatch, filter: &str) -> Div {
+fn history_card(
+    tl: &Timeline,
+    th: Theme,
+    dispatch: &ActionDispatch,
+    filter: &str,
+    filter_focused: bool,
+    input_state: Option<&Entity<TextInputState>>,
+) -> Div {
     let header = div()
         .h(px(44.0))
         .w_full()
@@ -313,26 +320,36 @@ fn history_card(tl: &Timeline, th: Theme, dispatch: &ActionDispatch, filter: &st
                 .gap(px(6.0))
                 .px(px(6.0))
                 .child(icon("search", 12.0, th.text_tertiary()))
-                .child(
-                    div()
+                .child({
+                    let mut field = div()
                         .id("tl-filter")
                         .cursor_pointer()
                         .on_click(click_action(dispatch, "tl.field:filter"))
-                        .child(one_line(
-                            if filter.is_empty() {
-                                "Filter steps…".to_string()
-                            } else {
-                                format!("{filter}|")
-                            },
-                            10.5,
-                            400.0,
-                            if filter.is_empty() {
-                                th.text_tertiary()
-                            } else {
-                                th.text_primary()
-                            },
-                        )),
-                ),
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(1.0))
+                        .font_family(FONT_SANS)
+                        .text_size(px(10.5))
+                        .font_weight(FontWeight(400.0))
+                        .text_color(if filter.is_empty() {
+                            th.text_tertiary()
+                        } else {
+                            th.text_primary()
+                        });
+                    if filter_focused {
+                        if let Some(state) = input_state {
+                            field = field.child(gm_ui::active_input(state, th, false, 10.5));
+                        } else {
+                            field = field.child(filter.to_string());
+                        }
+                    } else if filter.is_empty() {
+                        field = field.child("Filter steps…");
+                    } else {
+                        field = field.child(filter.to_string());
+                    }
+                    field
+                }),
         );
 
     let q = filter.trim().to_lowercase();
@@ -801,6 +818,17 @@ fn details_card(tl: &Timeline, th: Theme, dispatch: &ActionDispatch) -> Div {
 }
 
 pub fn render(tl: &Timeline, th: Theme, dispatch: &ActionDispatch, filter: &str) -> Div {
+    render_with_focus(tl, th, dispatch, filter, false, None)
+}
+
+pub fn render_with_focus(
+    tl: &Timeline,
+    th: Theme,
+    dispatch: &ActionDispatch,
+    filter: &str,
+    filter_focused: bool,
+    input_state: Option<&Entity<TextInputState>>,
+) -> Div {
     let header = div()
         .h(px(56.0))
         .w_full()
@@ -849,7 +877,7 @@ pub fn render(tl: &Timeline, th: Theme, dispatch: &ActionDispatch, filter: &str)
                 .flex_row()
                 .gap(px(12.0))
                 .overflow_hidden()
-                .child(history_card(tl, th, dispatch, filter))
+                .child(history_card(tl, th, dispatch, filter, filter_focused, input_state))
                 .child(details_card(tl, th, dispatch)),
         )
 }

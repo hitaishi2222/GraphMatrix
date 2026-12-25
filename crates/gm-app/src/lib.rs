@@ -134,7 +134,8 @@ pub enum Act {
     Tool(Tool),
     ToggleInspector,
     ToggleReadout,
-    ToggleGrid,
+    TogglePlotGrid,
+    ToggleBackgroundGrid,
     ToggleTheme,
     SetTheme(bool),
     SelectTab(usize),
@@ -142,6 +143,7 @@ pub enum Act {
     NewGraph,
     GraphType(usize),
     ToggleLegend,
+    ToggleLegendBorder,
     ToggleMinorTicks,
     ToggleYAxis,
     ToggleBold,
@@ -271,8 +273,141 @@ pub struct ContextMenu {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub enum QuickTarget {
+    Title,
+    Subtitle,
+    XTicks,
+    YTicks,
+    XLabel,
+    YLabel,
+    PlotArea,
+    PlotSeries(usize),
+}
+
+#[derive(Clone, Debug)]
+pub struct QuickSettings {
+    pub x: f32,
+    pub y: f32,
+    pub target: QuickTarget,
+}
+
+/// Toggle one axis between linear and log, remembering the linear limits so
+/// switching back restores the original domain.
+pub(crate) fn toggle_axis_scale(
+    scale: &mut String,
+    range: &mut [f64; 2],
+    saved_linear: &mut Option<[f64; 2]>,
+) {
+    if scale == "Linear" {
+        *saved_linear = Some(*range);
+        *scale = "Log".into();
+        let max = range[1].max(1.0);
+        if range[0] <= 0.0 {
+            range[0] = (max * 0.01).max(1e-3);
+        }
+        if range[1] <= range[0] {
+            range[1] = range[0] * 10.0;
+        }
+    } else {
+        *scale = "Linear".into();
+        if let Some(linear) = *saved_linear {
+            *range = linear;
+        }
+    }
+}
+
+fn point_segment_distance(
+    px: f32,
+    py: f32,
+    a: (f32, f32),
+    b: (f32, f32),
+) -> f32 {
+    let dx = b.0 - a.0;
+    let dy = b.1 - a.1;
+    let len_sq = dx * dx + dy * dy;
+    if len_sq <= 1e-9 {
+        return ((px - a.0).powi(2) + (py - a.1).powi(2)).sqrt();
+    }
+    let t = (((px - a.0) * dx + (py - a.1) * dy) / len_sq).clamp(0.0, 1.0);
+    let qx = a.0 + t * dx;
+    let qy = a.1 + t * dy;
+    ((px - qx).powi(2) + (py - qy).powi(2)).sqrt()
+}
+
+fn quick_target_at(
+    fig: &Figure,
+    layout: &gm_figure::FigureLayout,
+    x: f32,
+    y: f32,
+) -> Option<QuickTarget> {
+    if fig.show_title
+        && !fig.title.trim().is_empty()
+        && layout.title.contains(x, y)
+    {
+        return Some(QuickTarget::Title);
+    }
+    if fig.show_subtitle
+        && !fig.subtitle.trim().is_empty()
+        && layout.subtitle.contains(x, y)
+    {
+        return Some(QuickTarget::Subtitle);
+    }
+    if !fig.x_label.trim().is_empty() && layout.x_label.contains(x, y) {
+        return Some(QuickTarget::XLabel);
+    }
+    if fig.show_y_axis && !fig.y_label.trim().is_empty() && layout.y_label.contains(x, y) {
+        return Some(QuickTarget::YLabel);
+    }
+    let plot = layout.plot;
+    if x >= plot.x - 16.0
+        && x <= plot.right() + 16.0
+        && y >= plot.bottom() - 1.0
+        && y <= plot.bottom() + 34.0
+    {
+        return Some(QuickTarget::XTicks);
+    }
+    if fig.show_y_axis
+        && x >= plot.x - 68.0
+        && x <= plot.x - 2.0
+        && y >= plot.y - 10.0
+        && y <= plot.bottom() + 10.0
+    {
+        return Some(QuickTarget::YTicks);
+    }
+    if plot.contains(x, y) {
+        let mut best: Option<(usize, f32)> = None;
+        for (index, plot_spec) in fig.plots.iter().enumerate() {
+            if plot_spec.hidden || plot_spec.points.len() < 2 {
+                continue;
+            }
+            let mut min_d = f32::INFINITY;
+            let mut prev: Option<(f32, f32)> = None;
+            for pt in &plot_spec.points {
+                let current = layout.map(pt[0], pt[1]);
+                if let Some(prev) = prev {
+                    let d = point_segment_distance(x, y, prev, current);
+                    if d < min_d {
+                        min_d = d;
+                    }
+                }
+                prev = Some(current);
+            }
+            if min_d <= 10.0 && best.is_none_or(|(_, best_d)| min_d < best_d) {
+                best = Some((index, min_d));
+            }
+        }
+        if let Some((index, _)) = best {
+            return Some(QuickTarget::PlotSeries(index));
+        }
+        return Some(QuickTarget::PlotArea);
+    }
+    None
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub enum EditTarget {
     FigureTitle,
+    FigureSubtitle,
     FigureXLabel,
     FigureYLabel,
     FigureXMin,
@@ -506,7 +641,7 @@ pub struct GraphMatrixApp {
     pub light: bool,
     pub inspector_open: bool,
     pub show_readout: bool,
-    pub show_grid: bool,
+    pub show_bg_grid: bool,
     pub selected_annotation: bool,
     pub annotation_editing: Option<String>,
     pub active_tool: Tool,
@@ -543,12 +678,20 @@ pub struct GraphMatrixApp {
     pub explorer_filter: String,
     pub timeline_filter: String,
     pub console_filter: String,
-    pub fig_sections: [bool; 5],
+    pub fig_sections: [bool; 6],
     pub prefs: Preferences,
     pub toast: Option<(String, bool)>,
     pub context_menu: Option<ContextMenu>,
+    pub quick_settings: Option<QuickSettings>,
     pub column_anchor: Option<usize>,
     pub row_anchor: Option<u32>,
+    pub legend_drag: Option<((f32, f32), (f64, f64))>,
+    pub opacity_drag: bool,
+    pub linear_limits: HashMap<(String, u8), [f64; 2]>,
+    pub text_input: gpui::Entity<gm_ui::TextInputState>,
+    _input_subscription: gpui::Subscription,
+    pub input_key: Option<String>,
+    pub input_active: bool,
 }
 
 pub struct AppAssets;
@@ -575,6 +718,7 @@ pub fn open_app(snapshot: Option<AppSnapshot>, options: AppOptions, bridge: Opti
         .with_assets(AppAssets)
         .run(move |cx: &mut App| {
             install_fonts(cx);
+            gm_ui::init_text_inputs(cx);
             let options_for_window = options.clone();
             let snapshot_for_window = snapshot.clone();
             let bridge = std::cell::RefCell::new(bridge);
@@ -591,7 +735,7 @@ pub fn open_app(snapshot: Option<AppSnapshot>, options: AppOptions, bridge: Opti
                     ..Default::default()
                 },
                 move |window, cx| {
-                    cx.new(|cx| {
+                    let view = cx.new(|cx| {
                         GraphMatrixApp::new(
                             snapshot_for_window.clone(),
                             options_for_window.clone(),
@@ -599,7 +743,8 @@ pub fn open_app(snapshot: Option<AppSnapshot>, options: AppOptions, bridge: Opti
                             window,
                             cx,
                         )
-                    })
+                    });
+                    cx.new(|cx| gpui_component::Root::new(view, window, cx))
                 },
             )
             .expect("open GraphMatrix window");
@@ -681,6 +826,13 @@ impl GraphMatrixApp {
         }
         let focus_handle = cx.focus_handle();
         window.focus(&focus_handle);
+        let text_input = cx.new(|cx| gm_ui::TextInputState::new(window, cx));
+        let input_subscription = cx.subscribe(
+            &text_input,
+            |this, _, event: &gm_ui::TextInputEvent, cx| {
+                this.on_text_input_event(event, cx);
+            },
+        );
         let workspace = options
             .workspace
             .unwrap_or(match options.workspace_name.as_deref() {
@@ -705,7 +857,7 @@ impl GraphMatrixApp {
             light: options.light,
             inspector_open: !options.inspector_collapsed,
             show_readout: options.show_readout.unwrap_or(true),
-            show_grid: true,
+            show_bg_grid: true,
             selected_annotation: true,
             annotation_editing: None,
             active_tool: Tool::Select,
@@ -742,7 +894,7 @@ impl GraphMatrixApp {
             explorer_filter: String::new(),
             timeline_filter: String::new(),
             console_filter: String::new(),
-            fig_sections: [true, true, true, true, true],
+            fig_sections: [true, true, true, true, true, true],
             prefs: Preferences {
                 wheel_zoom: true,
                 autosave: true,
@@ -752,8 +904,16 @@ impl GraphMatrixApp {
             },
             toast: None,
             context_menu: None,
+            quick_settings: None,
             column_anchor: None,
             row_anchor: None,
+            legend_drag: None,
+            opacity_drag: false,
+            linear_limits: HashMap::new(),
+            text_input,
+            _input_subscription: input_subscription,
+            input_key: None,
+            input_active: false,
         }
     }
 
@@ -800,8 +960,9 @@ impl GraphMatrixApp {
     }
 
     fn pointer_over_paper(&self, x: f32, y: f32) -> bool {
-        let w = gm_figure::PAPER_W * self.page_zoom;
-        let h = gm_figure::PAPER_H * self.page_zoom;
+        let (paper_w, paper_h) = gm_figure::paper_size(self.active_figure());
+        let w = paper_w * self.page_zoom;
+        let h = paper_h * self.page_zoom;
         x >= self.paper_origin.0
             && x <= self.paper_origin.0 + w
             && y >= self.paper_origin.1
@@ -823,6 +984,38 @@ impl GraphMatrixApp {
         let key = event.keystroke.key.as_str();
         let mods = event.keystroke.modifiers;
         let ch = event.keystroke.key_char.as_deref();
+        if self.input_active {
+            if self.modal.is_some() {
+                if key == "escape" || matches!(key, "tab" | "up" | "down") {
+                    self.handle_modal_key(key, mods, ch, cx);
+                }
+                return;
+            }
+            if self.annotation_editing.is_some() {
+                match key {
+                    "escape" => {
+                        self.annotation_editing = None;
+                        cx.notify();
+                    }
+                    "enter" | "tab" => self.commit_annotation_edit(cx),
+                    _ => {}
+                }
+                return;
+            }
+            if self.editing.is_some() {
+                match key {
+                    "escape" => {
+                        self.cancel_edit();
+                        cx.notify();
+                    }
+                    "tab" => {
+                        self.handle_inline_key("enter", mods, ch, cx);
+                    }
+                    _ => {}
+                }
+                return;
+            }
+        }
         if self.modal.is_some() {
             if self.handle_modal_key(key, mods, ch, cx) {
                 return;
@@ -885,6 +1078,7 @@ impl GraphMatrixApp {
         }
         if key == "escape" {
             self.open_menu = None;
+            self.quick_settings = None;
             self.export_open = false;
             self.annotation_editing = None;
             self.dragging = None;
@@ -1124,6 +1318,7 @@ impl GraphMatrixApp {
                     "left" | "right" | "up" | "down" => {
                         let zoom = self.zoom as f64 / 100.0;
                         let page_zoom = self.page_zoom as f64;
+                        let plot = gm_figure::FigureLayout::compute(self.active_figure()).plot;
                         let fig = self.active_figure_mut();
                         let dx = if key == "left" {
                             -step
@@ -1141,8 +1336,8 @@ impl GraphMatrixApp {
                         };
                         let x_span = (fig.x_range[1] - fig.x_range[0]) / zoom;
                         let y_span = (fig.y_range[1] - fig.y_range[0]) / zoom;
-                        fig.annotation.x += dx as f64 / page_zoom * x_span / 538.0;
-                        fig.annotation.y -= dy_screen as f64 / page_zoom * y_span / 308.0;
+                        fig.annotation.x += dx as f64 / page_zoom * x_span / plot.w as f64;
+                        fig.annotation.y -= dy_screen as f64 / page_zoom * y_span / plot.h as f64;
                         self.status_message = Some(format!("Nudged annotation ({key})"));
                     }
                     "f2" | "enter" => {
@@ -1238,6 +1433,8 @@ impl GraphMatrixApp {
             self.commit_edit(edit, cx);
         }
         self.open_menu = None;
+        self.context_menu = None;
+        self.quick_settings = None;
         let start_win = (
             event.position.x.to_f64() as f32,
             event.position.y.to_f64() as f32,
@@ -1309,9 +1506,31 @@ impl GraphMatrixApp {
                     moved: false,
                 });
             }
+        } else if self.active_figure().show_legend
+            && !self.active_figure().legend.is_empty()
+            && layout.legend.contains(local_x, local_y)
+        {
+            self.push_undo();
+            self.selected_annotation = false;
+            self.annotation_editing = None;
+            self.dragging = None;
+            let fig = self.active_figure();
+            self.legend_drag = Some((start_win, (fig.legend_x, fig.legend_y)));
         } else {
             self.selected_annotation = false;
             self.annotation_editing = None;
+            if let Some(target) = quick_target_at(&display, &layout, local_x, local_y) {
+                if let QuickTarget::PlotSeries(index) = target {
+                    self.selected_plot = Some(index);
+                } else {
+                    self.selected_plot = None;
+                }
+                self.quick_settings = Some(QuickSettings {
+                    x: start_win.0,
+                    y: start_win.1,
+                    target,
+                });
+            }
         }
         cx.notify();
     }
@@ -1322,6 +1541,21 @@ impl GraphMatrixApp {
         }
         let win_x = event.position.x.to_f64() as f32;
         let win_y = event.position.y.to_f64() as f32;
+        if let Some((start, start_pos)) = self.legend_drag {
+            let dx = (win_x - start.0) / self.page_zoom;
+            let dy = (win_y - start.1) / self.page_zoom;
+            let (pw, ph) = gm_figure::paper_size(self.active_figure());
+            let sx = (pw / gm_figure::PAPER_W).max(0.01);
+            let sy = (ph / gm_figure::PAPER_H).max(0.01);
+            let layout = gm_figure::FigureLayout::compute(self.active_figure());
+            let max_x = (gm_figure::PAPER_W - layout.legend.w / sx).max(0.0) as f64;
+            let max_y = (gm_figure::PAPER_H - layout.legend.h / sy).max(0.0) as f64;
+            let fig = self.active_figure_mut();
+            fig.legend_x = (start_pos.0 + dx as f64 / sx as f64).clamp(0.0, max_x);
+            fig.legend_y = (start_pos.1 + dy as f64 / sy as f64).clamp(0.0, max_y);
+            cx.notify();
+            return;
+        }
         if let Some((start, start_pan)) = self.page_pan_drag {
             let dx = win_x - start.0;
             let dy = win_y - start.1;
@@ -1341,13 +1575,14 @@ impl GraphMatrixApp {
             let dy = win_y - drag.start_win.1;
             let zoom = self.zoom as f64 / 100.0;
             let page_zoom = self.page_zoom as f64;
+            let plot = gm_figure::FigureLayout::compute(self.active_figure()).plot;
             let fig = self.active_figure_mut();
             let (x0, x1) = (fig.x_range[0], fig.x_range[1]);
             let (y0, y1) = (fig.y_range[0], fig.y_range[1]);
             fig.annotation.x =
-                drag.start_ann.0 + dx as f64 / page_zoom * ((x1 - x0) / zoom) / 538.0;
+                drag.start_ann.0 + dx as f64 / page_zoom * ((x1 - x0) / zoom) / plot.w as f64;
             fig.annotation.y =
-                drag.start_ann.1 - dy as f64 / page_zoom * ((y1 - y0) / zoom) / 308.0;
+                drag.start_ann.1 - dy as f64 / page_zoom * ((y1 - y0) / zoom) / plot.h as f64;
             self.dragging = Some(DragState {
                 moved: drag.moved || dx.abs() > 0.5 || dy.abs() > 0.5,
                 ..drag
@@ -1393,6 +1628,18 @@ impl GraphMatrixApp {
     }
 
     pub fn paper_mouse_up(&mut self, _event: &MouseUpEvent, cx: &mut Context<Self>) {
+        if self.legend_drag.take().is_some() {
+            let (x, y) = {
+                let fig = self.active_figure();
+                (fig.legend_x, fig.legend_y)
+            };
+            self.bridge_best_effort(
+                "graph.apply",
+                serde_json::json!({"fields": {"legend_x": x, "legend_y": y}}),
+            );
+            self.mark_dirty();
+            self.status_message = Some("Legend repositioned — drag it on the figure to move".into());
+        }
         if self.page_pan_drag.take().is_some() {
             self.status_message = Some("Figure page panned — Fit (⌘0) resets view".into());
         }
@@ -1417,6 +1664,8 @@ impl GraphMatrixApp {
 impl Render for GraphMatrixApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let th = self.theme();
+        gm_ui::sync_component_theme(th, cx);
+        self.sync_text_input(window, cx);
         let vp = window.viewport_size();
         let inspector_w = if self.show_welcome {
             0.0
@@ -1427,8 +1676,9 @@ impl Render for GraphMatrixApp {
         };
         let workspace_w = vp.width.to_f64() as f32 - NAV - inspector_w;
         self.canvas_width = workspace_w;
-        let page_w = gm_figure::PAPER_W * self.page_zoom;
-        let page_h = gm_figure::PAPER_H * self.page_zoom;
+        let (paper_w_base, paper_h_base) = gm_figure::paper_size(self.active_figure());
+        let page_w = paper_w_base * self.page_zoom;
+        let page_h = paper_h_base * self.page_zoom;
         let page_left = (workspace_w - page_w) * 0.5 + self.page_pan.0;
         let page_top = 362.0 - page_h * 0.5 + self.page_pan.1;
         self.paper_origin = (
@@ -1451,6 +1701,12 @@ impl Render for GraphMatrixApp {
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::handle_key_down))
             .on_key_up(cx.listener(Self::handle_key_up))
+            .on_mouse_up(
+                gpui::MouseButton::Left,
+                cx.listener(|this, _: &gpui::MouseUpEvent, _window, _cx| {
+                    this.opacity_drag = false;
+                }),
+            )
             .child(self.render_menu_bar(cx))
             .child(self.render_toolbar(cx))
             .child(self.render_workspace(window, cx))
@@ -1467,6 +1723,9 @@ impl Render for GraphMatrixApp {
         }
         if self.context_menu.is_some() {
             root = root.child(self.render_context_overlay(window, cx));
+        }
+        if self.quick_settings.is_some() {
+            root = root.child(self.render_quick_settings_overlay(window, cx));
         }
         root
     }
@@ -1508,6 +1767,49 @@ mod tests {
         );
         assert!((projected.0 - cursor.0).abs() < 1e-3);
         assert!((projected.1 - cursor.1).abs() < 1e-3);
+    }
+
+    #[test]
+    fn toggling_log_back_restores_linear_limits() {
+        let mut scale = "Linear".to_string();
+        let mut range = [0.0, 10.0];
+        let mut saved = None;
+        toggle_axis_scale(&mut scale, &mut range, &mut saved);
+        assert_eq!(scale, "Log");
+        assert!(range[0] > 0.0);
+        toggle_axis_scale(&mut scale, &mut range, &mut saved);
+        assert_eq!(scale, "Linear");
+        assert_eq!(range, [0.0, 10.0]);
+    }
+
+    #[test]
+    fn quick_targets_hit_axis_ticks_labels_and_series() {
+        let snap = gm_bridge::demo_snapshot();
+        let fig = &snap.figure;
+        let layout = gm_figure::FigureLayout::compute(fig);
+        let plot = layout.plot;
+        assert_eq!(
+            quick_target_at(fig, &layout, plot.x + 10.0, plot.bottom() + 15.0),
+            Some(QuickTarget::XTicks)
+        );
+        assert_eq!(
+            quick_target_at(fig, &layout, plot.x - 20.0, plot.y + 20.0),
+            Some(QuickTarget::YTicks)
+        );
+        assert_eq!(
+            quick_target_at(fig, &layout, plot.x + 50.0, layout.x_label.y + 2.0),
+            Some(QuickTarget::XLabel)
+        );
+        assert_eq!(
+            quick_target_at(fig, &layout, layout.title.x + 100.0, layout.title.y + 4.0),
+            Some(QuickTarget::Title)
+        );
+        let signal = &fig.plots[0];
+        let (sx, sy) = layout.map(signal.points[0][0], signal.points[0][1]);
+        assert_eq!(
+            quick_target_at(fig, &layout, sx + 2.0, sy + 2.0),
+            Some(QuickTarget::PlotSeries(0))
+        );
     }
 
     #[test]

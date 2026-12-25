@@ -9,8 +9,8 @@ use gpui::{
 
 use gm_bridge::{Metric, Worksheet};
 use gm_ui::{
-    ActionDispatch, BadgeTone, FONT_MONO, FONT_SANS, Theme, badge, click_action, icon, input_box,
-    micro_small, one_line, select_box,
+    ActionDispatch, BadgeTone, FONT_MONO, FONT_SANS, TextInputState, Theme, badge, click_action,
+    icon, micro_small, one_line, select_box,
 };
 
 const ROW_H: f32 = 24.0;
@@ -37,6 +37,17 @@ fn role_color(role: &str, th: Theme) -> (gpui::Rgba, gpui::Rgba) {
 }
 
 pub fn render_main(w: &Worksheet, th: Theme, dispatch: &ActionDispatch) -> Div {
+    render_main_with_focus(w, th, dispatch, false, None, None)
+}
+
+pub fn render_main_with_focus(
+    w: &Worksheet,
+    th: Theme,
+    dispatch: &ActionDispatch,
+    formula_focused: bool,
+    editing_cell: Option<(u32, u32)>,
+    input_state: Option<&gpui::Entity<TextInputState>>,
+) -> Div {
     let sel = &w.selection;
     let linked_badge = badge(
         if w.linked {
@@ -186,8 +197,12 @@ pub fn render_main(w: &Worksheet, th: Theme, dispatch: &ActionDispatch) -> Div {
                 .flex_1()
                 .h(px(28.0))
                 .rounded(px(6.0))
-                .border(px(1.5))
-                .border_color(th.accent())
+                .border(px(if formula_focused { 1.5 } else { 1.0 }))
+                .border_color(if formula_focused {
+                    th.accent()
+                } else {
+                    th.border_subtle()
+                })
                 .bg(th.bg_input())
                 .flex()
                 .flex_row()
@@ -195,14 +210,27 @@ pub fn render_main(w: &Worksheet, th: Theme, dispatch: &ActionDispatch) -> Div {
                 .justify_between()
                 .px(px(10.0))
                 .overflow_hidden()
-                .child(
+                .child(if formula_focused {
+                    if let Some(state) = input_state {
+                        gm_ui::active_input(state, th, true, 11.5).into_any_element()
+                    } else {
+                        div()
+                            .font_family(FONT_MONO)
+                            .text_size(px(11.5))
+                            .text_color(th.text_primary())
+                            .whitespace_nowrap()
+                            .child(w.formula_text.clone())
+                            .into_any_element()
+                    }
+                } else {
                     div()
                         .font_family(FONT_MONO)
                         .text_size(px(11.5))
                         .text_color(th.text_primary())
                         .whitespace_nowrap()
-                        .child(w.formula_text.clone()),
-                )
+                        .child(w.formula_text.clone())
+                        .into_any_element()
+                })
                 .child(
                     div()
                         .font_family(FONT_MONO)
@@ -599,7 +627,17 @@ pub fn render_main(w: &Worksheet, th: Theme, dispatch: &ActionDispatch) -> Div {
                 }
             }
             let text = row.cells.get(c_index).cloned().unwrap_or_default();
-            cells.push(cell.child(text).into_any_element());
+            let editing_this = editing_cell == Some((r, c_index as u32));
+            if editing_this {
+                if let Some(state) = input_state {
+                    cell = cell.child(gm_ui::active_input(state, th, true, 10.5));
+                } else {
+                    cell = cell.child(text);
+                }
+            } else {
+                cell = cell.child(text);
+            }
+            cells.push(cell.into_any_element());
         }
         row_els.push(
             div()
@@ -775,6 +813,16 @@ fn metric_tile(metric: &Metric, th: Theme) -> Div {
 }
 
 pub fn render_inspector(w: &Worksheet, th: Theme, dispatch: &ActionDispatch) -> Div {
+    render_inspector_with_focus(w, th, dispatch, None, None)
+}
+
+pub fn render_inspector_with_focus(
+    w: &Worksheet,
+    th: Theme,
+    dispatch: &ActionDispatch,
+    focused_field: Option<&str>,
+    input_state: Option<&gpui::Entity<TextInputState>>,
+) -> Div {
     let p = &w.column_props;
     let section_label = |label: &'static str| -> Div {
         div()
@@ -807,7 +855,13 @@ pub fn render_inspector(w: &Worksheet, th: Theme, dispatch: &ActionDispatch) -> 
                         .cursor_pointer()
                         .on_click(click_action(dispatch, "ws.field:name"))
                         .flex_1()
-                        .child(input_box(p.name.clone(), th, false, false)),
+                        .child(gm_ui::input_box_with_state(
+                            p.name.clone(),
+                            th,
+                            focused_field == Some("name"),
+                            false,
+                            if focused_field == Some("name") { input_state } else { None },
+                        )),
                 ),
         )
         .child(
@@ -862,7 +916,13 @@ pub fn render_inspector(w: &Worksheet, th: Theme, dispatch: &ActionDispatch) -> 
                         .cursor_pointer()
                         .on_click(click_action(dispatch, "ws.field:units"))
                         .flex_1()
-                        .child(input_box(p.units.clone(), th, false, false)),
+                        .child(gm_ui::input_box_with_state(
+                            p.units.clone(),
+                            th,
+                            focused_field == Some("units"),
+                            false,
+                            if focused_field == Some("units") { input_state } else { None },
+                        )),
                 ),
         )
         .child(
@@ -896,13 +956,25 @@ pub fn render_inspector(w: &Worksheet, th: Theme, dispatch: &ActionDispatch) -> 
                         .items_center()
                         .justify_between()
                         .px(px(8.0))
-                        .child(
+                        .child(if focused_field == Some("decimals") {
+                            if let Some(state) = input_state {
+                                gm_ui::active_input(state, th, true, 11.5).into_any_element()
+                            } else {
+                                div()
+                                    .font_family(FONT_MONO)
+                                    .text_size(px(11.5))
+                                    .text_color(th.text_primary())
+                                    .child(p.decimals.clone())
+                                    .into_any_element()
+                            }
+                        } else {
                             div()
                                 .font_family(FONT_MONO)
                                 .text_size(px(11.5))
                                 .text_color(th.text_primary())
-                                .child(p.decimals.clone()),
-                        )
+                                .child(p.decimals.clone())
+                                .into_any_element()
+                        })
                         .child(
                             div()
                                 .flex()
@@ -935,7 +1007,13 @@ pub fn render_inspector(w: &Worksheet, th: Theme, dispatch: &ActionDispatch) -> 
                         .cursor_pointer()
                         .on_click(click_action(dispatch, "ws.field:comment"))
                         .flex_1()
-                        .child(input_box(p.comment.clone(), th, false, false)),
+                        .child(gm_ui::input_box_with_state(
+                            p.comment.clone(),
+                            th,
+                            focused_field == Some("comment"),
+                            false,
+                            if focused_field == Some("comment") { input_state } else { None },
+                        )),
                 ),
         );
 
@@ -1098,9 +1176,9 @@ pub fn render_inspector(w: &Worksheet, th: Theme, dispatch: &ActionDispatch) -> 
                         .flex()
                         .flex_row()
                         .gap(px(6.0))
-                        .child(fill_box("Start", &p.fill_start, th, dispatch, "ws.field:fill_start"))
-                        .child(fill_box("Stop", &p.fill_stop, th, dispatch, "ws.field:fill_stop"))
-                        .child(fill_box("Step", &p.fill_step, th, dispatch, "ws.field:fill_step")),
+                        .child(fill_box("Start", &p.fill_start, th, dispatch, "ws.field:fill_start", focused_field == Some("fill_start"), input_state))
+                        .child(fill_box("Stop", &p.fill_stop, th, dispatch, "ws.field:fill_stop", focused_field == Some("fill_stop"), input_state))
+                        .child(fill_box("Step", &p.fill_step, th, dispatch, "ws.field:fill_step", focused_field == Some("fill_step"), input_state))
                 )
                 .child(
                     div()
@@ -1188,6 +1266,8 @@ fn fill_box(
     th: Theme,
     dispatch: &ActionDispatch,
     action: &'static str,
+    focused: bool,
+    input_state: Option<&gpui::Entity<TextInputState>>,
 ) -> Stateful<Div> {
     div()
         .id(SharedString::from(format!("fill-{action}")))
@@ -1197,7 +1277,7 @@ fn fill_box(
         .h(px(38.0))
         .rounded(px(6.0))
         .border_1()
-        .border_color(th.border_subtle())
+        .border_color(if focused { th.accent() } else { th.border_subtle() })
         .bg(th.bg_input())
         .px(px(8.0))
         .flex()
@@ -1210,13 +1290,25 @@ fn fill_box(
                 .text_color(th.text_tertiary())
                 .child(label),
         )
-        .child(
+        .child(if focused {
+            if let Some(state) = input_state {
+                gm_ui::active_input(state, th, true, 10.0).into_any_element()
+            } else {
+                div()
+                    .font_family(FONT_MONO)
+                    .text_size(px(10.0))
+                    .text_color(th.text_primary())
+                    .child(value.to_string())
+                    .into_any_element()
+            }
+        } else {
             div()
                 .font_family(FONT_MONO)
                 .text_size(px(10.0))
                 .text_color(th.text_primary())
-                .child(value.to_string()),
-        )
+                .child(value.to_string())
+                .into_any_element()
+        })
 }
 
 fn panel_action(

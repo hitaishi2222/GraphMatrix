@@ -1,13 +1,70 @@
 //! Custom GPUI widgets for the Precision Instrument shell.
 
+use std::time::Duration;
+
 use gpui::{
-    Div, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, SharedString, Stateful,
-    Styled, Svg, div, px, svg,
+    Animation, AnimationExt, Div, Entity, FontWeight, Hsla, InteractiveElement, IntoElement,
+    ParentElement, SharedString, Stateful, StatefulInteractiveElement, Styled, Svg, div, px, svg,
 };
 
-use crate::tokens::{FONT_MONO, FONT_SANS, Theme, c, tracked};
+use crate::tokens::{FONT_MONO, FONT_SANS, Theme, tracked};
 
-pub fn sans(text: impl Into<SharedString>, size: f32, weight: f32, color: impl Into<Hsla>) -> Div {
+pub use gpui_component::input::{InputEvent as TextInputEvent, InputState as TextInputState};
+
+pub fn init_text_inputs(cx: &mut gpui::App) {
+    gpui_component::init(cx);
+}
+
+/// Keep the gpui-component input theme in step with our design tokens.
+pub fn sync_component_theme(th: Theme, cx: &mut gpui::App) {
+    let g = gpui_component::theme::Theme::global_mut(cx);
+    g.foreground = th.text_primary().into();
+    g.muted_foreground = th.text_tertiary().into();
+    g.background = th.bg_input().into();
+    g.input = th.border_subtle().into();
+    g.border = th.border_subtle().into();
+    g.caret = th.text_primary().into();
+    let mut selection: Hsla = th.accent().into();
+    selection.a = 0.28;
+    g.selection = selection;
+    g.ring = th.accent().into();
+    g.accent = th.accent().into();
+    g.accent_foreground = th.accent_text().into();
+    g.danger = th.danger().into();
+    g.danger_foreground = th.danger().into();
+}
+
+/// The real GPUI-component text input, stripped to fit inside our own field chrome.
+pub fn active_input(
+    state: &Entity<gpui_component::input::InputState>,
+    th: Theme,
+    mono: bool,
+    font_size: f32,
+) -> Stateful<Div> {
+    div()
+        .id(("active-input-shell", state.entity_id()))
+        .flex()
+        .items_center()
+        .flex_1()
+        .min_w(px(0.0))
+        .h(px((font_size * 1.65).max(18.0)))
+        .on_click(|_, _, cx| cx.stop_propagation())
+        .child(
+            gpui_component::input::Input::new(state)
+                .appearance(false)
+                .bordered(false)
+                .focus_bordered(false)
+                .px(px(0.0))
+                .py(px(0.0))
+                .font_family(if mono { FONT_MONO } else { FONT_SANS })
+                .text_size(px(font_size))
+                .line_height(px(font_size * 1.35))
+                .text_color(th.text_primary())
+                .cursor(gpui::CursorStyle::IBeam),
+        )
+}
+
+fn sans(text: impl Into<SharedString>, size: f32, weight: f32, color: impl Into<Hsla>) -> Div {
     div()
         .font_family(FONT_SANS)
         .text_size(px(size))
@@ -68,18 +125,6 @@ pub fn icon(name: &'static str, size: f32, color: impl Into<Hsla>) -> Svg {
 
 pub fn vline(height: f32, color: impl Into<Hsla>) -> Div {
     div().w(px(1.0)).h(px(height)).bg(color.into()).flex_none()
-}
-
-pub fn hline(width: f32, color: impl Into<Hsla>) -> Div {
-    div().h(px(1.0)).w(px(width)).bg(color.into()).flex_none()
-}
-
-pub fn dot(size: f32, color: impl Into<Hsla>) -> Div {
-    div()
-        .size(px(size))
-        .rounded_full()
-        .bg(color.into())
-        .flex_none()
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -201,39 +246,35 @@ pub fn button(
     el.child(label)
 }
 
-/// Lazily-built version (dynamic string label) used inside loops.
-pub fn button_owned(
-    id: impl Into<SharedString>,
-    label: impl Into<SharedString>,
-    icon_name: Option<&'static str>,
-    kind: ButtonKind,
-    th: Theme,
-) -> Stateful<Div> {
-    button(id, label, icon_name, kind, th)
-}
-
-pub fn icon_button(
-    id: impl Into<SharedString>,
-    name: &'static str,
-    size: f32,
-    th: Theme,
-) -> Stateful<Div> {
-    let id: SharedString = id.into();
+/// Blinking insertion caret for custom text inputs.
+pub fn caret(id: &'static str, height: f32, th: Theme) -> impl IntoElement {
     div()
-        .id(id)
-        .flex()
-        .items_center()
-        .justify_center()
-        .size(px(size))
-        .rounded(px(6.0))
+        .w(px(1.5))
+        .h(px(height))
         .flex_none()
-        .cursor_pointer()
-        .hover(move |s| s.bg(th.bg_hover()))
-        .child(icon(name, 15.0, th.text_tertiary()))
+        .rounded(px(0.75))
+        .bg(th.text_primary())
+        .with_animation(
+            SharedString::from(format!("caret-{id}")),
+            Animation::new(Duration::from_secs(1))
+                .repeat()
+                .with_easing(|delta| if delta < 0.5 { 1.0 } else { 0.0 }),
+            |el, delta| el.opacity(delta),
+        )
 }
 
-/// Static filled input box containing text.
+/// Filled input box containing text; appends a blinking caret when focused.
 pub fn input_box(text: impl Into<SharedString>, th: Theme, focused: bool, mono_font: bool) -> Div {
+    input_box_with_state(text, th, focused, mono_font, None)
+}
+
+pub fn input_box_with_state(
+    text: impl Into<SharedString>,
+    th: Theme,
+    focused: bool,
+    mono_font: bool,
+    state: Option<&Entity<gpui_component::input::InputState>>,
+) -> Div {
     let border = if focused {
         th.accent()
     } else {
@@ -263,7 +304,17 @@ pub fn input_box(text: impl Into<SharedString>, th: Theme, focused: bool, mono_f
     } else {
         el = el.font_family(FONT_SANS).line_height(px(14.0));
     }
-    el.child(text.into())
+    if focused {
+        if let Some(state) = state {
+            el = el.child(active_input(state, th, mono_font, 11.5));
+        } else {
+            el = el.child(text.into());
+            el = el.child(caret("input", if mono_font { 15.0 } else { 14.0 }, th));
+        }
+    } else {
+        el = el.child(text.into());
+    }
+    el
 }
 
 pub fn select_box(value: impl Into<SharedString>, th: Theme) -> Div {
@@ -287,27 +338,6 @@ pub fn select_box(value: impl Into<SharedString>, th: Theme) -> Div {
         .whitespace_nowrap()
         .child(value.into())
         .child(icon("chevron-down", 13.0, th.text_tertiary()))
-}
-
-/// Inspector form row: 66 px label + flexible control.
-pub fn form_row<'a>(label: impl Into<SharedString>, control: impl IntoElement, th: Theme) -> Div {
-    div()
-        .h(px(28.0))
-        .w_full()
-        .flex()
-        .flex_row()
-        .items_center()
-        .child(
-            div()
-                .w(px(74.0))
-                .flex_none()
-                .font_family(FONT_SANS)
-                .text_size(px(11.0))
-                .line_height(px(13.0))
-                .text_color(th.text_secondary())
-                .child(label.into()),
-        )
-        .child(div().flex_1().min_w(px(0.0)).child(control))
 }
 
 /// Small pill toggle (26 × 15) matching the design.
@@ -429,15 +459,6 @@ pub fn section_header(title: &'static str, open: bool, th: Theme) -> Div {
             13.0,
             th.text_tertiary(),
         ))
-}
-
-pub fn swatch(hex: u32) -> Div {
-    div()
-        .size(px(14.0))
-        .rounded(px(3.0))
-        .bg(c(hex))
-        .border_1()
-        .border_color(c(0x3A4A60))
 }
 
 /// Callback type used by presentational workspace crates to report user

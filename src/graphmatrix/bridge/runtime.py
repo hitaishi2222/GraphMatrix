@@ -528,6 +528,17 @@ class BridgeRuntime:
                     "x_range": [0.0, 1.0],
                     "y_range": [0.0, 1.0],
                     "show_legend": False,
+                    "show_grid": False,
+                    "tick_font": "",
+                    "tick_size": 0.0,
+                    "label_font": "",
+                    "label_size": 0.0,
+                    "title_font": "",
+                    "title_size": 0.0,
+                    "subtitle_font": "",
+                    "subtitle_size": 0.0,
+                    "x_tick_count": 0,
+                    "y_tick_count": 0,
                     "show_minor_ticks": True,
                     "show_y_axis": True,
                     "layer_name": "Layer 1",
@@ -620,12 +631,52 @@ class BridgeRuntime:
                 x_max = x_max + (x_max - x_min) * 0.02
         else:
             x_min, x_max, y_min, y_max = 0.0, 1.0, -1.0, 1.0
+        graph_layout = getattr(graph, "layout", None)
+        if not isinstance(graph_layout, dict):
+            graph_layout = {}
+        journal_name = str(getattr(graph, "journal_preset", "") or "")
+        journal_label = journal_name or "Default"
+        if "(" in journal_name and "column" in journal_name:
+            journal_label = journal_name.replace(
+                " (single column)", " · 1 column"
+            ).replace(" (double column)", " · 2 column")
+        try:
+            from graphmatrix.core.journals import figure_size
+
+            size_w, size_h = figure_size(journal_name)
+        except Exception:  # noqa: BLE001
+            size_w, size_h = 100.0, 75.0
+        width_mm = float(graph_layout.get("width_mm", size_w))
+        height_mm = float(graph_layout.get("height_mm", size_h))
+        dpi = int(graph_layout.get("dpi", 600 if journal_name else 300))
+        title = str(graph_layout.get("title_override", graph.title or graph.name))
+        subtitle = str(
+            graph_layout.get("subtitle", f"{len(plots)} series · publication paper")
+        )
         out.update(
             {
                 "id": graph.name,
                 "name": graph.name,
-                "title": graph.title or graph.name,
-                "subtitle": f"{len(plots)} series · publication paper",
+                "title": title,
+                "subtitle": subtitle,
+                "show_title": bool(graph_layout.get("show_title", bool(title))),
+                "show_subtitle": bool(
+                    graph_layout.get("show_subtitle", bool(subtitle))
+                ),
+                "journal": str(graph_layout.get("journal", journal_label)),
+                "paper_label": str(
+                    graph_layout.get(
+                        "paper_label",
+                        f"Light · {width_mm:.0f} × {height_mm:.0f} mm",
+                    )
+                ),
+                "width_mm": width_mm,
+                "height_mm": height_mm,
+                "dpi": dpi,
+                "legend_border": bool(graph_layout.get("legend_border", True)),
+                "legend_x": float(graph_layout.get("legend_x", 486.0)),
+                "legend_y": float(graph_layout.get("legend_y", 88.0)),
+                "legend_bg_opacity": float(graph_layout.get("legend_bg_opacity", 1.0)),
                 "graph_type": "Simple panel",
                 "x_label": layer.x_label,
                 "y_label": layer.y_label,
@@ -634,6 +685,17 @@ class BridgeRuntime:
                 "x_range": [x_min, x_max],
                 "y_range": [y_min, y_max],
                 "show_legend": bool(layer.show_legend),
+                "show_grid": bool(graph.show_grid),
+                "tick_font": str(graph_layout.get("tick_font", "")),
+                "tick_size": float(graph_layout.get("tick_size", 0.0) or 0.0),
+                "label_font": str(graph_layout.get("label_font", "")),
+                "label_size": float(graph_layout.get("label_size", 0.0) or 0.0),
+                "title_font": str(graph_layout.get("title_font", "")),
+                "title_size": float(graph_layout.get("title_size", 0.0) or 0.0),
+                "subtitle_font": str(graph_layout.get("subtitle_font", "")),
+                "subtitle_size": float(graph_layout.get("subtitle_size", 0.0) or 0.0),
+                "x_tick_count": int(graph_layout.get("x_tick_count", 0) or 0),
+                "y_tick_count": int(graph_layout.get("y_tick_count", 0) or 0),
                 "show_minor_ticks": bool(layer.minor_ticks),
                 "show_y_axis": bool(layer.show_y_axis),
                 "layer_name": layer.name,
@@ -1019,6 +1081,14 @@ class BridgeRuntime:
                     fig["y_scale"] = str(value).capitalize()
                 elif key == "show_legend":
                     fig["show_legend"] = bool(value)
+                elif key == "show_grid":
+                    fig["show_grid"] = bool(value)
+                elif key in ("tick_font", "label_font", "title_font", "subtitle_font"):
+                    fig[key] = str(value or "")
+                elif key in ("tick_size", "label_size", "title_size", "subtitle_size"):
+                    fig[key] = float(value or 0.0)
+                elif key in ("x_tick_count", "y_tick_count"):
+                    fig[key] = int(value or 0)
                 elif key == "minor_ticks":
                     fig["show_minor_ticks"] = bool(value)
                 elif key == "show_y_axis":
@@ -1033,8 +1103,58 @@ class BridgeRuntime:
                     fig["annotation"].update(value)
                 elif key == "hover_y":
                     fig["hover"]["y"] = float(value)
+                elif key in ("width_mm", "height_mm"):
+                    fig[key] = float(value)
+                elif key == "dpi":
+                    fig[key] = int(value)
+                elif key in (
+                    "show_title",
+                    "show_subtitle",
+                    "legend_border",
+                ):
+                    fig[key] = bool(value)
+                elif key in ("legend_x", "legend_y", "legend_bg_opacity"):
+                    fig[key] = float(value)
+                elif key == "subtitle":
+                    fig["subtitle"] = str(value)
         graph = self.state.active_graph
         if graph is not None:
+            ui_layout_keys = {
+                "width_mm",
+                "height_mm",
+                "dpi",
+                "paper_label",
+                "title",
+                "show_title",
+                "show_subtitle",
+                "legend_border",
+                "legend_x",
+                "legend_y",
+                "legend_bg_opacity",
+                "subtitle",
+                "tick_font",
+                "tick_size",
+                "label_font",
+                "label_size",
+                "title_font",
+                "title_size",
+                "subtitle_font",
+                "subtitle_size",
+                "x_tick_count",
+                "y_tick_count",
+            }
+            ui_layout_updates = {
+                key: value for key, value in fields.items() if key in ui_layout_keys
+            }
+            if ui_layout_updates:
+                layout = getattr(graph, "layout", None)
+                if not isinstance(layout, dict):
+                    layout = {}
+                    graph.layout = layout
+                if "title" in ui_layout_updates:
+                    layout["title_override"] = ui_layout_updates.pop("title")
+                layout.update(ui_layout_updates)
+                self.state.dirty = True
             graph_fields: dict[str, Any] = {}
             layer_fields: dict[str, Any] = {}
             for key, value in fields.items():
@@ -1132,6 +1252,48 @@ class BridgeRuntime:
             raise BridgeError("cannot remove the only layer")
         self.state.commands.push(RemoveLayerCommand(graph, graph.layers[index]))
         return {"revision": self._bump(), "removed": index}
+
+    def graph_update_plot(self, params: dict[str, Any]) -> dict[str, Any]:
+        from graphmatrix.core.commands import SetAttributesCommand
+
+        index = int(params.get("index", 0))
+        layer_index = int(params.get("layer", 0))
+        fields: dict[str, Any] = {}
+        if "legend" in params:
+            fields["legend"] = str(params.get("legend") or "")
+        if "color" in params:
+            fields["color"] = str(params.get("color") or "")
+        if "symbol" in params:
+            fields["symbol"] = str(params.get("symbol") or "")
+        graph = self.state.active_graph
+        if graph is not None:
+            try:
+                layer = graph.layers[min(layer_index, len(graph.layers) - 1)]
+                spec = layer.plots[index]
+                if fields:
+                    self.state.commands.push(
+                        SetAttributesCommand(spec, "Edit Plot", **fields)
+                    )
+                    self.state.dirty = True
+            except (IndexError, ValueError):
+                pass
+        if self.demo_mode:
+            plots = self.demo["figure"]["plots"]
+            if 0 <= index < len(plots):
+                if "legend" in fields:
+                    plots[index]["legend"] = fields["legend"]
+                    plots[index]["name"] = fields["legend"]
+                if "color" in fields:
+                    plots[index]["color"] = fields["color"]
+                if "symbol" in fields:
+                    plots[index]["symbol"] = fields["symbol"]
+            legend = self.demo["figure"]["legend"]
+            if 0 <= index < len(legend):
+                if "legend" in fields:
+                    legend[index]["name"] = fields["legend"]
+                if "color" in fields:
+                    legend[index]["color"] = fields["color"]
+        return {"revision": self._bump(), "index": index}
 
     def graph_add_plot(self, params: dict[str, Any]) -> dict[str, Any]:
         from graphmatrix.core.commands import AddPlotCommand
@@ -2430,6 +2592,7 @@ class BridgeRuntime:
             "graph.add_layer": self.graph_add_layer,
             "graph.remove_layer": self.graph_remove_layer,
             "graph.add_plot": self.graph_add_plot,
+            "graph.update_plot": self.graph_update_plot,
             "graph.remove_plot": self.graph_remove_plot,
             "graph.add_annotation": self.graph_add_annotation,
             "graph.remove_annotation": self.graph_remove_annotation,

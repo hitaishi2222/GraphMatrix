@@ -3,14 +3,14 @@
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, Div, FontWeight, InteractiveElement, IntoElement, ParentElement, Styled, canvas,
-    div, px, rgb,
+    AnyElement, Div, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, Styled,
+    canvas, div, px, rgb,
 };
 
 use gm_bridge::{Analysis, Metric, ToolGroup};
 use gm_ui::{
-    ActionDispatch, BadgeTone, FONT_MONO, FONT_SANS, Theme, badge, click_action, icon, micro_small,
-    one_line, select_box, toggle_row,
+    ActionDispatch, BadgeTone, FONT_MONO, FONT_SANS, TextInputState, Theme, badge, click_action,
+    icon, micro_small, one_line, select_box, toggle_row,
 };
 
 fn metric_card(metric: &Metric, th: Theme) -> Div {
@@ -209,7 +209,13 @@ fn leak_icon(name: &str) -> &'static str {
     }
 }
 
-fn setup_panel(analysis: &Analysis, th: Theme, dispatch: &ActionDispatch) -> Div {
+fn setup_panel(
+    analysis: &Analysis,
+    th: Theme,
+    dispatch: &ActionDispatch,
+    focused_param: Option<usize>,
+    input_state: Option<&Entity<TextInputState>>,
+) -> Div {
     let tool = &analysis.selected_tool;
     let mut body = div().flex().flex_col();
     for (idx, item) in analysis.form.iter().enumerate() {
@@ -228,7 +234,7 @@ fn setup_panel(analysis: &Analysis, th: Theme, dispatch: &ActionDispatch) -> Div
             continue;
         }
         let control = if item.kind == "number" {
-            number_field(&item.value, &item.unit, th)
+            number_field(&item.value, &item.unit, th, focused_param == Some(idx), input_state)
         } else {
             select_box(item.value.clone(), th)
         };
@@ -427,27 +433,46 @@ fn leak_label(label: &str) -> &'static str {
     }
 }
 
-fn number_field(value: &str, unit: &str, th: Theme) -> Div {
+fn number_field(
+    value: &str,
+    unit: &str,
+    th: Theme,
+    focused: bool,
+    input_state: Option<&Entity<TextInputState>>,
+) -> Div {
     div()
         .h(px(28.0))
         .w_full()
         .rounded(px(6.0))
         .border_1()
-        .border_color(th.border_subtle())
+        .border_color(if focused { th.accent() } else { th.border_subtle() })
         .bg(th.bg_input())
         .flex()
         .flex_row()
         .items_center()
         .px(px(8.0))
         .gap(px(6.0))
-        .child(
+        .child(if focused {
+            if let Some(state) = input_state {
+                gm_ui::active_input(state, th, true, 11.5).into_any_element()
+            } else {
+                div()
+                    .flex_1()
+                    .font_family(FONT_MONO)
+                    .text_size(px(11.5))
+                    .text_color(th.text_primary())
+                    .child(value.to_string())
+                    .into_any_element()
+            }
+        } else {
             div()
                 .flex_1()
                 .font_family(FONT_MONO)
                 .text_size(px(11.5))
                 .text_color(th.text_primary())
-                .child(value.to_string()),
-        )
+                .child(value.to_string())
+                .into_any_element()
+        })
         .child(one_line(unit.to_string(), 9.5, 400.0, th.text_tertiary()))
         .child(icon("chevrons-up-down", 12.0, th.text_tertiary()))
 }
@@ -962,6 +987,16 @@ fn results_panel(analysis: &Analysis, th: Theme, dispatch: &ActionDispatch) -> D
 }
 
 pub fn render(analysis: &Analysis, th: Theme, dispatch: &ActionDispatch) -> Div {
+    render_with_focus(analysis, th, dispatch, None, None)
+}
+
+pub fn render_with_focus(
+    analysis: &Analysis,
+    th: Theme,
+    dispatch: &ActionDispatch,
+    focused_param: Option<usize>,
+    input_state: Option<&Entity<TextInputState>>,
+) -> Div {
     let header = div()
         .h(px(54.0))
         .w_full()
@@ -1015,7 +1050,7 @@ pub fn render(analysis: &Analysis, th: Theme, dispatch: &ActionDispatch) -> Div 
         .gap(px(12.0))
         .overflow_hidden()
         .child(tools_rail(analysis, th, dispatch))
-        .child(setup_panel(analysis, th, dispatch))
+        .child(setup_panel(analysis, th, dispatch, focused_param, input_state))
         .child(results_panel(analysis, th, dispatch));
 
     div()

@@ -35,6 +35,90 @@ impl Rect {
     }
 }
 
+/// Visual styling derived from the figure's paper and journal preset.
+#[derive(Clone, Copy, Debug)]
+pub struct FigureStyle {
+    pub paper_bg: u32,
+    pub ink: u32,
+    pub ink_secondary: u32,
+    pub grid_color: u32,
+    pub title_pt: f32,
+    pub subtitle_pt: f32,
+    pub label_pt: f32,
+    pub tick_pt: f32,
+    pub legend_pt: f32,
+    pub line_scale: f32,
+}
+
+pub fn figure_style(fig: &Figure) -> FigureStyle {
+    let paper = fig.paper_label.to_lowercase();
+    let dark_paper = paper.contains("dark");
+    let white_paper = paper.contains("white");
+    let (paper_bg, ink, ink_secondary, grid_color) = if dark_paper {
+        (0x1B232E, 0xF2F6FA, 0xB7C4D4, 0x314257)
+    } else if white_paper {
+        (0xFFFFFF, 0x18222F, 0x4C5B6D, 0xE3E9F0)
+    } else {
+        (0xFCFCF8, 0x18222F, 0x4C5B6D, 0xE7ECF1)
+    };
+    let journal = fig.journal.to_lowercase();
+    let (title_pt, subtitle_pt, label_pt, tick_pt, legend_pt, line_scale) =
+        if journal.contains("science") {
+            (10.0, 6.5, 7.5, 6.0, 6.5, 0.5)
+        } else if journal.contains("nature") {
+            (12.0, 7.5, 8.5, 6.5, 7.0, 0.55)
+        } else if journal.contains("ieee") || journal.contains("aps") {
+            (13.0, 8.0, 9.5, 8.0, 8.0, 0.55)
+        } else {
+            (17.0, 9.5, 11.5, 10.0, 10.0, 1.0)
+        };
+    let mut style = FigureStyle {
+        paper_bg,
+        ink,
+        ink_secondary,
+        grid_color,
+        title_pt,
+        subtitle_pt,
+        label_pt,
+        tick_pt,
+        legend_pt,
+        line_scale,
+    };
+    if fig.title_size > 0.0 {
+        style.title_pt = fig.title_size.clamp(4.0, 72.0);
+    }
+    if fig.subtitle_size > 0.0 {
+        style.subtitle_pt = fig.subtitle_size.clamp(4.0, 48.0);
+    }
+    if fig.label_size > 0.0 {
+        style.label_pt = fig.label_size.clamp(4.0, 48.0);
+    }
+    if fig.tick_size > 0.0 {
+        style.tick_pt = fig.tick_size.clamp(4.0, 32.0);
+    }
+    style
+}
+
+/// Pixel size of the paper page, preserving the 660x440 base at 180x120 mm
+/// while letting paper/journal aspect ratios change the rendered page.
+pub fn paper_size(fig: &Figure) -> (f32, f32) {
+    let w_mm = if fig.width_mm.is_finite() && fig.width_mm > 0.0 {
+        fig.width_mm as f32
+    } else {
+        180.0
+    };
+    let h_mm = if fig.height_mm.is_finite() && fig.height_mm > 0.0 {
+        fig.height_mm as f32
+    } else {
+        120.0
+    };
+    let ratio = (w_mm / h_mm).clamp(0.35, 3.5);
+    let area = PAPER_W * PAPER_H;
+    let w = (area * ratio).sqrt();
+    let h = w / ratio;
+    (w, h)
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct FigureLayout {
     pub paper: Rect,
@@ -58,7 +142,9 @@ pub struct FigureLayout {
 }
 
 pub fn annotation_box_size(fig: &Figure) -> (f32, f32) {
-    let chars = fig.annotation.text.chars().count() as f32;
+    let chars = crate::math::render_math(&fig.annotation.text)
+        .chars()
+        .count() as f32;
     let w = (chars * 6.6 + 20.0).max(44.0);
     (w, 22.0)
 }
@@ -82,46 +168,94 @@ fn axis_t(value: f64, min: f64, max: f64, log: bool) -> f64 {
 
 impl FigureLayout {
     pub fn compute(fig: &Figure) -> Self {
-        let plot = Rect::new(PLOT_X, PLOT_Y, PLOT_W, PLOT_H);
+        let (pw, ph) = paper_size(fig);
+        let sx = pw / PAPER_W;
+        let sy = ph / PAPER_H;
+        let has_title = fig.show_title && !fig.title.trim().is_empty();
+        let has_subtitle = fig.show_subtitle && !fig.subtitle.trim().is_empty();
+        // Reclaim vertical space when the title/subtitle are removed so the
+        // plot grows instead of leaving an empty band at the top of the paper.
+        let (title_y, subtitle_y, plot_y) = match (has_title, has_subtitle) {
+            (true, true) => (20.0, 44.0, PLOT_Y),
+            (true, false) => (20.0, 44.0, 54.0),
+            (false, true) => (20.0, 20.0, 46.0),
+            (false, false) => (20.0, 44.0, 20.0),
+        };
+        let plot_bottom = (PLOT_Y + PLOT_H) * sy;
+        let plot_top = plot_y * sy;
+        let plot = Rect::new(
+            PLOT_X * sx,
+            plot_top,
+            PLOT_W * sx,
+            (plot_bottom - plot_top).max(40.0 * sy),
+        );
         let (aw, ah) = annotation_box_size(fig);
         let (ax, ay) = map_data(fig, &plot, fig.annotation.x, fig.annotation.y);
         let annotation = Rect::new(ax - aw * 0.5, ay - ah * 0.5, aw, ah);
         let (hx, hy) = map_data(fig, &plot, fig.hover.x, fig.hover.y);
         let x_log = fig.x_scale.eq_ignore_ascii_case("log");
         let y_log = fig.y_scale.eq_ignore_ascii_case("log");
-        let x_ticks = if x_log {
-            log_ticks(fig.x_range[0], fig.x_range[1], 5)
+        let x_target = if fig.x_tick_count > 0 {
+            fig.x_tick_count.clamp(2, 12) as usize
         } else {
-            nice_ticks(fig.x_range[0], fig.x_range[1], 5)
+            5
+        };
+        let y_target = if fig.y_tick_count > 0 {
+            fig.y_tick_count.clamp(2, 12) as usize
+        } else {
+            4
+        };
+        let x_ticks = if x_log {
+            log_ticks(fig.x_range[0], fig.x_range[1], x_target)
+        } else {
+            nice_ticks(fig.x_range[0], fig.x_range[1], x_target)
         };
         let y_ticks = if y_log {
-            log_ticks(fig.y_range[0], fig.y_range[1], 4)
+            log_ticks(fig.y_range[0], fig.y_range[1], y_target)
         } else {
-            nice_ticks(fig.y_range[0], fig.y_range[1], 4)
+            nice_ticks(fig.y_range[0], fig.y_range[1], y_target)
         };
+        let legend_style = figure_style(fig);
+        let legend_entries = fig.legend.len().max(1) as f32;
+        let max_chars = fig
+            .legend
+            .iter()
+            .map(|e| crate::math::render_math(&e.name).chars().count() as f32)
+            .fold(0.0_f32, f32::max)
+            .max(6.0);
+        let legend_row_h = (legend_style.legend_pt * 1.8).max(13.0);
+        let legend_w = (max_chars * legend_style.legend_pt * 0.62 + 48.0).max(118.0);
+        let legend_h = (legend_entries * legend_row_h + 18.0).max(46.0);
+        let legend_x = (fig.legend_x as f32).clamp(0.0, (PAPER_W - legend_w).max(0.0)) * sx;
+        let legend_y = (fig.legend_y as f32).clamp(0.0, (PAPER_H - legend_h).max(0.0)) * sy;
         Self {
-            paper: Rect::new(0.0, 0.0, PAPER_W, PAPER_H),
+            paper: Rect::new(0.0, 0.0, pw, ph),
             plot,
-            title: Rect::new(0.0, 20.0, PAPER_W, 22.0),
-            subtitle: Rect::new(0.0, 44.0, PAPER_W, 14.0),
-            legend: Rect::new(486.0, 88.0, 118.0, 46.0),
+            title: Rect::new(0.0, title_y * sy, pw, 22.0 * sy),
+            subtitle: Rect::new(0.0, subtitle_y * sy, pw, 14.0 * sy),
+            legend: Rect::new(legend_x, legend_y, legend_w * sx, legend_h * sy),
             annotation,
             hover_point: (hx, hy),
             hover_x_badge: Rect::new(
-                (hx - 21.0).clamp(plot.x - 22.0, plot.right() - 20.0),
+                (hx - 21.0).clamp(plot.x - 22.0, (plot.right() - 20.0).max(plot.x)),
                 plot.bottom() + 5.0,
                 42.0,
                 17.0,
             ),
-            hover_y_badge: Rect::new(52.0, hy - 8.5, 46.0, 17.0),
+            hover_y_badge: Rect::new(52.0 * sx, hy - 8.5, 46.0, 17.0),
             hover_readout: Rect::new(
-                (hx - 172.0).clamp(8.0, PAPER_W - 160.0),
+                (hx - 172.0).clamp(8.0, (pw - 160.0).max(8.0)),
                 hy + 28.0,
                 152.0,
                 66.0,
             ),
-            x_label: Rect::new(PLOT_X, 404.0, PLOT_W, 18.0),
-            y_label: Rect::new(8.0, PLOT_Y + 62.0, 18.0, PLOT_H - 124.0),
+            x_label: Rect::new(plot.x, ph - 36.0 * sy, plot.w, 18.0 * sy),
+            y_label: Rect::new(
+                8.0 * sx,
+                plot.y + 62.0 * sy,
+                18.0 * sx,
+                (plot.h - 124.0 * sy).max(20.0),
+            ),
             x_range: fig.x_range,
             y_range: fig.y_range,
             x_log,
@@ -190,8 +324,11 @@ pub fn view_figure(base: &Figure, zoom: f64, pan: (f32, f32)) -> Figure {
     let (y0, y1) = (base.y_range[0], base.y_range[1]);
     let x_span = (x1 - x0) / zoom;
     let y_span = (y1 - y0) / zoom;
-    let cx = (x0 + x1) * 0.5 - (pan.0 as f64 / PLOT_W as f64) * x_span;
-    let cy = (y0 + y1) * 0.5 + (pan.1 as f64 / PLOT_H as f64) * y_span;
+    let (pw, ph) = paper_size(base);
+    let plot_w = PLOT_W * (pw / PAPER_W);
+    let plot_h = PLOT_H * (ph / PAPER_H);
+    let cx = (x0 + x1) * 0.5 - (pan.0 as f64 / plot_w as f64) * x_span;
+    let cy = (y0 + y1) * 0.5 + (pan.1 as f64 / plot_h as f64) * y_span;
     fig.x_range = [cx - x_span * 0.5, cx + x_span * 0.5];
     fig.y_range = [cy - y_span * 0.5, cy + y_span * 0.5];
     fig
@@ -516,5 +653,49 @@ mod tests {
         let (x, y) = unmap_data(&fig, &layout.plot, px, py);
         assert!((x - 2.0).abs() < 1e-6);
         assert!((y - 0.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn paper_size_and_journal_style_change_with_preset() {
+        let mut fig = gm_bridge::demo_snapshot().figure;
+        let (w, h) = paper_size(&fig);
+        assert!((w - 660.0).abs() < 0.01);
+        assert!((h - 440.0).abs() < 0.01);
+        fig.journal = "Science · 1 column".into();
+        fig.width_mm = 55.0;
+        fig.height_mm = 45.0;
+        let style = figure_style(&fig);
+        assert!(style.label_pt < 9.0);
+        assert!(style.line_scale < 1.0);
+        let (w2, h2) = paper_size(&fig);
+        assert!((w2 / h2 - 55.0 / 45.0).abs() < 0.01);
+        fig.paper_label = "Dark · 55 × 45 mm".into();
+        let dark = figure_style(&fig);
+        assert_ne!(dark.paper_bg, style.paper_bg);
+        assert!(dark.ink != style.ink);
+    }
+
+    #[test]
+    fn hiding_title_and_subtitle_expands_plot_into_freed_space() {
+        let mut fig = gm_bridge::demo_snapshot().figure;
+        let base = FigureLayout::compute(&fig);
+        assert_eq!(base.plot.y, 71.0);
+        assert_eq!(base.plot.h, 308.0);
+
+        fig.show_subtitle = false;
+        let no_sub = FigureLayout::compute(&fig);
+        assert!(no_sub.plot.y < base.plot.y);
+        assert!(no_sub.plot.h > base.plot.h);
+
+        fig.show_title = false;
+        let none = FigureLayout::compute(&fig);
+        assert!(none.plot.y < no_sub.plot.y);
+        assert!(none.plot.h > no_sub.plot.h);
+        assert_eq!(none.plot.bottom(), base.plot.bottom());
+
+        fig.show_title = true;
+        fig.show_subtitle = true;
+        let back = FigureLayout::compute(&fig);
+        assert_eq!(back.plot, base.plot);
     }
 }

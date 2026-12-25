@@ -137,8 +137,14 @@ impl GraphMatrixApp {
                     .gap(px(7.0))
                     .px(px(9.0))
                     .child(icon("search", 13.0, th.text_tertiary()))
-                    .child(
-                        div()
+                    .child({
+                        let focused = self.editing.as_ref().map(|e| &e.target)
+                            == Some(&crate::EditTarget::ExplorerFilter);
+                        let mut field = div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(1.0))
                             .flex_1()
                             .font_family(FONT_SANS)
                             .text_size(px(11.5))
@@ -146,13 +152,16 @@ impl GraphMatrixApp {
                                 th.text_tertiary()
                             } else {
                                 th.text_primary()
-                            })
-                            .child(if self.explorer_filter.is_empty() {
-                                "Filter project…".to_string()
-                            } else {
-                                format!("{}|", self.explorer_filter)
-                            }),
-                    )
+                            });
+                        if focused {
+                            field = field.child(gm_ui::active_input(&self.text_input, th, false, 11.5));
+                        } else if self.explorer_filter.is_empty() {
+                            field = field.child("Filter project…".to_string());
+                        } else {
+                            field = field.child(self.explorer_filter.clone());
+                        }
+                        field
+                    })
                     .child(
                         div()
                             .h(px(18.0))

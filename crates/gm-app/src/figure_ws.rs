@@ -3,23 +3,55 @@
 use gpui::prelude::*;
 use gpui::{
     AnyElement, Div, FontWeight, Hsla, IntoElement, MouseButton, ParentElement, SharedString,
-    Stateful, Styled, div, px, rgb,
+    Stateful, Styled, div, px, relative, rgb,
 };
 use std::rc::Rc;
 use gm_ui::ActionDispatch;
 
 use gm_bridge::{Figure, Plot};
-use gm_figure::{FigureLayout, FigureRenderOptions, PAPER_H, PAPER_W, render_paper};
+use gm_figure::{FigureLayout, FigureRenderOptions, render_paper};
 use gm_ui::{
-    BadgeTone, ButtonKind, FONT_MONO, FONT_SANS, Theme, badge, button, icon, input_box, kbd,
-    one_line, section_header, segmented, select_box, toggle,
+    BadgeTone, ButtonKind, FONT_MONO, FONT_SANS, Theme, badge, button, icon, kbd, one_line,
+    section_header, segmented, select_box, toggle,
 };
 
 use crate::chrome::{on, on_ui};
 use crate::{Act, EditTarget, GraphMatrixApp};
 
+fn boxed_input(
+    app: &GraphMatrixApp,
+    text: String,
+    th: Theme,
+    focused: bool,
+    mono: bool,
+) -> Div {
+    gm_ui::input_box_with_state(
+        text,
+        th,
+        focused,
+        mono,
+        if focused { Some(&app.text_input) } else { None },
+    )
+}
+
 fn parse_hex(value: &str, fallback: u32) -> u32 {
     u32::from_str_radix(value.trim_start_matches('#'), 16).unwrap_or(fallback)
+}
+
+fn marker_icon(symbol: &str, color: gpui::Rgba, bg: gpui::Rgba) -> AnyElement {
+    match gm_figure::marker_shape(symbol) {
+        Some(shape) => gpui::canvas(
+            |_bounds, _window, _cx| (),
+            move |bounds, _state, window, _cx| {
+                gm_figure::paint_marker_in_bounds(bounds, shape, color, bg, 1.4, window);
+            },
+        )
+        .w(px(14.0))
+        .h(px(14.0))
+        .flex_none()
+        .into_any_element(),
+        None => div().w(px(14.0)).h(px(2.0)).bg(color).into_any_element(),
+    }
 }
 
 pub(crate) fn calibration_figure(base: &Figure) -> Figure {
@@ -204,7 +236,7 @@ fn editable_range_row(
                         .w(px(100.0))
                         .cursor_pointer()
                         .on_click(on_ui(cx, left_action))
-                        .child(input_box(a_val, th, editing(app, left_target), true)),
+                        .child(boxed_input(app, a_val, th, editing(app, left_target), true)),
                 )
                 .child(
                     div()
@@ -212,7 +244,7 @@ fn editable_range_row(
                         .w(px(100.0))
                         .cursor_pointer()
                         .on_click(on_ui(cx, right_action))
-                        .child(input_box(b_val, th, editing(app, right_target), true)),
+                        .child(boxed_input(app, b_val, th, editing(app, right_target), true)),
                 ),
         )
 }
@@ -225,7 +257,7 @@ fn inspector_section_fields() -> Div {
 fn edit_value(app: &GraphMatrixApp, target: &EditTarget, fallback: String) -> String {
     if let Some(edit) = app.editing.as_ref() {
         if &edit.target == target {
-            return format!("{}|", edit.text);
+            return edit.text.clone();
         }
     }
     fallback
@@ -327,8 +359,9 @@ impl GraphMatrixApp {
             page_scale: self.page_zoom,
         };
         let page_z = self.page_zoom;
-        let page_w = PAPER_W * page_z;
-        let page_h = PAPER_H * page_z;
+        let (paper_px_w, paper_px_h) = gm_figure::paper_size(&fig);
+        let page_w = paper_px_w * page_z;
+        let page_h = paper_px_h * page_z;
         let page_left = (self.canvas_width - page_w) * 0.5 + self.page_pan.0;
         let page_top = 362.0 - page_h * 0.5 + self.page_pan.1;
 
@@ -511,7 +544,7 @@ impl GraphMatrixApp {
                 this.handle_scroll(event, window, cx);
             }));
 
-        if self.show_grid {
+        if self.show_bg_grid {
             canvas_area = canvas_area.child(
                 div()
                     .absolute()
@@ -692,19 +725,80 @@ impl GraphMatrixApp {
 
         // FIGURE section.
         let title_focus = editing(self, &EditTarget::FigureTitle);
+        let subtitle_focus = editing(self, &EditTarget::FigureSubtitle);
         let figure_fields = inspector_section_fields()
             .child(field_row(
                 "Title",
                 div()
-                    .id("fig-title")
-                    .cursor_pointer()
-                    .on_click(on_ui(cx, "fig.field:title"))
-                    .child(input_box(
-                        edit_value(self, &EditTarget::FigureTitle, fig.title.clone()),
-                        th,
-                        title_focus,
-                        false,
-                    )),
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(6.0))
+                    .child(
+                        div()
+                            .id("fig-title")
+                            .cursor_pointer()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .on_click(on_ui(cx, "fig.field:title"))
+                            .child(boxed_input(
+                                self,
+                                edit_value(self, &EditTarget::FigureTitle, fig.title.clone()),
+                                th,
+                                title_focus,
+                                false,
+                            )),
+                    )
+                    .child(
+                        div()
+                            .id("fig-title-delete")
+                            .size(px(24.0))
+                            .rounded(px(5.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(th.danger_soft()))
+                            .on_click(on_ui(cx, "fig.title_delete"))
+                            .child(icon("trash-2", 13.0, th.danger())),
+                    ),
+                th,
+            ))
+            .child(field_row(
+                "Subtitle",
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(6.0))
+                    .child(
+                        div()
+                            .id("fig-subtitle")
+                            .cursor_pointer()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .on_click(on_ui(cx, "fig.field:subtitle"))
+                            .child(boxed_input(
+                                self,
+                                edit_value(self, &EditTarget::FigureSubtitle, fig.subtitle.clone()),
+                                th,
+                                subtitle_focus,
+                                false,
+                            )),
+                    )
+                    .child(
+                        div()
+                            .id("fig-subtitle-delete")
+                            .size(px(24.0))
+                            .rounded(px(5.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(th.danger_soft()))
+                            .on_click(on_ui(cx, "fig.subtitle_delete"))
+                            .child(icon("trash-2", 13.0, th.danger())),
+                    ),
                 th,
             ))
             .child(field_row(
@@ -747,7 +841,8 @@ impl GraphMatrixApp {
                     .id("fig-xlabel")
                     .cursor_pointer()
                     .on_click(on_ui(cx, "fig.field:x_label"))
-                    .child(input_box(
+                    .child(boxed_input(
+                        self,
                         edit_value(self, &EditTarget::FigureXLabel, fig.x_label.clone()),
                         th,
                         xlabel_focus,
@@ -761,7 +856,8 @@ impl GraphMatrixApp {
                     .id("fig-ylabel")
                     .cursor_pointer()
                     .on_click(on_ui(cx, "fig.field:y_label"))
-                    .child(input_box(
+                    .child(boxed_input(
+                        self,
                         edit_value(self, &EditTarget::FigureYLabel, fig.y_label.clone()),
                         th,
                         ylabel_focus,
@@ -880,11 +976,22 @@ impl GraphMatrixApp {
             );
 
         let ann_text_display = if let Some(buf) = &self.annotation_editing {
-            format!("{buf}|")
+            buf.clone()
         } else {
             annotation.text.clone()
         };
         let ann_text_focus = self.annotation_editing.is_some();
+        let ann_text_value: AnyElement = if ann_text_focus {
+            gm_ui::active_input(&self.text_input, th, false, 11.5).into_any_element()
+        } else {
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .whitespace_nowrap()
+                .child(ann_text_display)
+                .into_any_element()
+        };
         let text_input = div()
             .id("ann-text")
             .cursor_pointer()
@@ -905,7 +1012,7 @@ impl GraphMatrixApp {
                     .text_color(th.text_primary())
                     .whitespace_nowrap()
                     .overflow_hidden()
-                    .child(ann_text_display),
+                    .child(ann_text_value),
             );
 
         let size_val = edit_value(
@@ -942,14 +1049,18 @@ impl GraphMatrixApp {
                             .flex_row()
                             .items_center()
                             .gap(px(6.0))
-                            .child(
+                            .child(if editing(self, &EditTarget::AnnotationSize) {
+                                gm_ui::active_input(&self.text_input, th, true, 11.5)
+                                    .into_any_element()
+                            } else {
                                 div()
                                     .flex_1()
                                     .font_family(FONT_MONO)
                                     .text_size(px(11.5))
                                     .text_color(th.text_primary())
-                                    .child(size_val),
-                            )
+                                    .child(size_val)
+                                    .into_any_element()
+                            })
                             .child(one_line("pt", 10.0, 400.0, th.text_tertiary()))
                             .child(icon("chevrons-up-down", 12.0, th.text_tertiary())),
                     ),
@@ -1068,7 +1179,7 @@ impl GraphMatrixApp {
             .child(div().h(px(0.0)));
         for (i, plot) in fig.plots.iter().enumerate() {
             let color = rgb(parse_hex(&plot.color, 0x0C8C93));
-            let symbol = plot.style_kind == "line+symbol";
+            let symbol_shape = gm_figure::marker_shape(&plot.symbol);
             let mut glyph = div().relative().w(px(20.0)).h(px(14.0));
             glyph = glyph.child(
                 div()
@@ -1079,17 +1190,20 @@ impl GraphMatrixApp {
                     .h(px(2.0))
                     .bg(color),
             );
-            if symbol {
+            if let Some(shape) = symbol_shape {
+                let fill = th.paper();
                 glyph = glyph.child(
-                    div()
-                        .absolute()
-                        .left(px(7.0))
-                        .top(px(4.5))
-                        .size(px(5.0))
-                        .rounded_full()
-                        .bg(th.paper())
-                        .border_1()
-                        .border_color(color),
+                    gpui::canvas(
+                        |_bounds, _window, _cx| (),
+                        move |bounds, _state, window, _cx| {
+                            gm_figure::paint_marker_in_bounds(bounds, shape, color, fill, 1.4, window);
+                        },
+                    )
+                    .absolute()
+                    .left(px(3.0))
+                    .top(px(0.0))
+                    .w(px(14.0))
+                    .h(px(14.0)),
                 );
             }
             let legend_display = edit_value(
@@ -1270,7 +1384,8 @@ impl GraphMatrixApp {
                                     .cursor_pointer()
                                     .on_click(on_ui(cx, format!("fig.refline_value:{i}")))
                                     .flex_1()
-                                    .child(div().h(px(24.0)).child(input_box(
+                                    .child(div().h(px(24.0)).child(boxed_input(
+                                        self,
                                         value_text,
                                         th,
                                         value_focus,
@@ -1283,8 +1398,9 @@ impl GraphMatrixApp {
                                     .cursor_pointer()
                                     .on_click(on_ui(cx, format!("fig.refline_label:{i}")))
                                     .flex_1()
-                                    .child(div().h(px(24.0)).child(input_box(
-                                        if label_text.is_empty() {
+                                    .child(div().h(px(24.0)).child(boxed_input(
+                                        self,
+                                        if label_text.is_empty() && !label_focus {
                                             "Label (optional)".into()
                                         } else {
                                             label_text
@@ -1317,6 +1433,237 @@ impl GraphMatrixApp {
                             .justify_center()
                             .on_click(on(cx, Act::AddVLine)),
                     ),
+            );
+
+        // LEGEND section.
+        let mut legend_rows = div().flex().flex_col().gap(px(5.0));
+        if fig.legend.is_empty() {
+            legend_rows = legend_rows.child(
+                div()
+                    .font_family(FONT_SANS)
+                    .text_size(px(10.0))
+                    .text_color(th.text_tertiary())
+                    .child("No legend entries yet — add a plot first."),
+            );
+        }
+        for (i, entry) in fig.legend.iter().enumerate() {
+            let plot_idx = fig
+                .plots
+                .iter()
+                .position(|p| p.legend == entry.name || p.name == entry.name)
+                .unwrap_or(i);
+            let hidden = fig.plots.get(plot_idx).map(|p| p.hidden).unwrap_or(false);
+            let symbol = fig
+                .plots
+                .get(plot_idx)
+                .map(|p| p.symbol.clone())
+                .unwrap_or_default();
+            let color = rgb(parse_hex(&entry.color, 0x0C8C93));
+            let label_text = edit_value(
+                self,
+                &EditTarget::PlotLegend(plot_idx),
+                entry.name.clone(),
+            );
+            let label_focus = editing(self, &EditTarget::PlotLegend(plot_idx));
+            legend_rows = legend_rows.child(
+                div()
+                    .id(SharedString::from(format!("legend-entry-{i}")))
+                    .h(px(28.0))
+                    .w_full()
+                    .rounded(px(6.0))
+                    .border_1()
+                    .border_color(th.border_subtle())
+                    .bg(th.bg_input())
+                    .px(px(6.0))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(6.0))
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("legend-color-{i}")))
+                            .cursor_pointer()
+                            .on_click(on_ui(cx, format!("fig.plot_color:{plot_idx}")))
+                            .child(div().size(px(13.0)).rounded(px(3.0)).bg(color)),
+                    )
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("legend-symbol-{i}")))
+                            .size(px(22.0))
+                            .rounded(px(4.0))
+                            .border_1()
+                            .border_color(th.border_subtle())
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .on_click(on_ui(cx, format!("fig.plot_symbol:{plot_idx}")))
+                            .child(marker_icon(&symbol, color, th.paper())),
+                    )
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("legend-label-{i}")))
+                            .cursor_pointer()
+                            .on_click(on_ui(cx, format!("fig.plot:{plot_idx}")))
+                            .flex_1()
+                            .child(boxed_input(self, label_text, th, label_focus, false)),
+                    )
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("legend-eye-{i}")))
+                            .cursor_pointer()
+                            .on_click(on_ui(cx, format!("fig.plot_toggle:{plot_idx}")))
+                            .child(icon(
+                                if hidden { "eye-off" } else { "eye" },
+                                13.0,
+                                if hidden {
+                                    th.text_muted()
+                                } else {
+                                    th.text_tertiary()
+                                },
+                            )),
+                    ),
+            );
+        }
+        let opacity = fig.legend_bg_opacity.clamp(0.0, 1.0);
+        let opacity_pct = (opacity * 100.0).round() as u32;
+        let mut slider_segments = div()
+            .absolute()
+            .left(px(0.0))
+            .right(px(0.0))
+            .top(px(0.0))
+            .h(px(18.0))
+            .flex()
+            .flex_row()
+            .items_center();
+        for step in 0..=20u32 {
+            let pct_val = step * 5;
+            let value = pct_val as f64 / 100.0;
+            slider_segments = slider_segments.child(
+                div()
+                    .id(SharedString::from(format!("legend-opacity-step-{step}")))
+                    .flex_1()
+                    .h(px(18.0))
+                    .cursor_pointer()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _: &gpui::MouseDownEvent, _window, cx| {
+                            this.begin_legend_opacity(value, cx);
+                        }),
+                    )
+                    .on_mouse_move(cx.listener(move |this, _: &gpui::MouseMoveEvent, _window, cx| {
+                        if this.opacity_drag {
+                            this.set_legend_opacity(value, cx);
+                        }
+                    })),
+            );
+        }
+        let opacity_control = div()
+            .flex()
+            .flex_col()
+            .gap(px(4.0))
+            .w_full()
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .font_family(FONT_SANS)
+                            .text_size(px(10.5))
+                            .text_color(th.text_secondary())
+                            .child("Background opacity"),
+                    )
+                    .child(
+                        div()
+                            .font_family(FONT_MONO)
+                            .text_size(px(10.0))
+                            .text_color(th.text_tertiary())
+                            .child(format!("{opacity_pct}%")),
+                    ),
+            )
+            .child(
+                div()
+                    .relative()
+                    .w_full()
+                    .h(px(18.0))
+                    .child(
+                        div()
+                            .absolute()
+                            .left(px(0.0))
+                            .right(px(0.0))
+                            .top(px(6.0))
+                            .h(px(4.0))
+                            .rounded(px(2.0))
+                            .bg(th.bg_elevated()),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .left(relative((opacity * 0.94).clamp(0.0, 1.0) as f32))
+                            .top(px(2.0))
+                            .size(px(12.0))
+                            .rounded_full()
+                            .bg(th.accent())
+                            .border_1()
+                            .border_color(th.accent_border()),
+                    )
+                    .child(slider_segments),
+            );
+        let legend_fields = inspector_section_fields()
+            .child(
+                div()
+                    .h(px(24.0))
+                    .w_full()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .child(toggle_btn(
+                        cx,
+                        "tog-legend-box",
+                        "Legend",
+                        fig.show_legend,
+                        th,
+                        Act::ToggleLegend,
+                    ))
+                    .child(toggle_btn(
+                        cx,
+                        "tog-legend-border",
+                        "Border",
+                        fig.legend_border,
+                        th,
+                        Act::ToggleLegendBorder,
+                    )),
+            )
+            .child(field_row("Opacity", opacity_control, th))
+            .child(legend_rows)
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(6.0))
+                    .pt(px(1.0))
+                    .child(
+                        icon("info", 12.0, th.text_tertiary()),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .font_family(FONT_SANS)
+                            .text_size(px(9.5))
+                            .text_color(th.text_tertiary())
+                            .child("Drag the legend on the figure to move it. Edit labels above; use the eye to hide/show entries."),
+                    ),
+            )
+            .child(
+                button("legend-reset-pos", "Reset position", Some("rotate-ccw"), ButtonKind::Outline, th)
+                    .w_full()
+                    .justify_center()
+                    .on_click(on_ui(cx, "fig.legend_reset_pos")),
             );
 
         div()
@@ -1395,6 +1742,19 @@ impl GraphMatrixApp {
                     )
                     .when(self.fig_sections[4], |d| d.child(reflines_fields)),
             )
+            .child(div().h(px(1.0)).w_full().flex_none().bg(th.border_subtle()))
+            .child(
+                div()
+                    .px(px(14.0))
+                    .child(
+                        div()
+                            .id("fig-sec-5")
+                            .cursor_pointer()
+                            .on_click(on_ui(cx, "fig.section:5"))
+                            .child(section_header("LEGEND", self.fig_sections[5], th)),
+                    )
+                    .when(self.fig_sections[5], |d| d.child(legend_fields)),
+            )
     }
 
     pub(crate) fn render_worksheet_workspace(
@@ -1409,7 +1769,30 @@ impl GraphMatrixApp {
             })
             .ok();
         });
-        let main = gm_worksheet::render_main(&self.snapshot.worksheet, th, &dispatch);
+        let target = self.editing.as_ref().map(|edit| &edit.target);
+        let formula_focused = target == Some(&EditTarget::WorksheetFormula);
+        let editing_cell = match target {
+            Some(EditTarget::WorksheetCell(row, col)) => Some((*row, *col)),
+            _ => None,
+        };
+        let focused_field = match target {
+            Some(EditTarget::ColumnName) => Some("name"),
+            Some(EditTarget::ColumnUnits) => Some("units"),
+            Some(EditTarget::ColumnDecimals) => Some("decimals"),
+            Some(EditTarget::ColumnComment) => Some("comment"),
+            Some(EditTarget::FillStart) => Some("fill_start"),
+            Some(EditTarget::FillStop) => Some("fill_stop"),
+            Some(EditTarget::FillStep) => Some("fill_step"),
+            _ => None,
+        };
+        let main = gm_worksheet::render_main_with_focus(
+            &self.snapshot.worksheet,
+            th,
+            &dispatch,
+            formula_focused,
+            editing_cell,
+            Some(&self.text_input),
+        );
         if self.inspector_open {
             div()
                 .flex_1()
@@ -1426,10 +1809,12 @@ impl GraphMatrixApp {
                         .h_full()
                         .border_l_1()
                         .border_color(th.border_subtle())
-                        .child(gm_worksheet::render_inspector(
+                        .child(gm_worksheet::render_inspector_with_focus(
                             &self.snapshot.worksheet,
                             th,
                             &dispatch,
+                            focused_field,
+                            Some(&self.text_input),
                         )),
                 )
                 .into_any_element()

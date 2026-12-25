@@ -8,7 +8,9 @@ use gpui::{
 use gm_bridge::{Figure, Plot};
 use gm_ui::{FONT_MONO, FONT_SANS, Theme};
 
-use crate::layout::{FigureLayout, PAPER_H, PAPER_W, Rect, sample_series};
+use crate::layout::{FigureLayout, Rect, figure_style, sample_series};
+use crate::marker::{MarkerShape, marker_shape};
+use crate::math::render_math;
 
 #[derive(Clone, Debug)]
 pub struct FigureRenderOptions {
@@ -35,6 +37,18 @@ impl Default for FigureRenderOptions {
 
 fn hex(value: &str, fallback: u32) -> u32 {
     u32::from_str_radix(value.trim_start_matches('#'), 16).unwrap_or(fallback)
+}
+
+fn is_mono_font(font: &str) -> bool {
+    font.to_ascii_lowercase().contains("mono")
+}
+
+fn figure_font(font: &str) -> &'static str {
+    if is_mono_font(font) {
+        FONT_MONO
+    } else {
+        FONT_SANS
+    }
 }
 
 fn alpha(hex_color: u32, a: u8) -> gpui::Rgba {
@@ -98,6 +112,139 @@ fn stroke_polyline(
     }
 }
 
+/// Paint a marker centered at `center` in absolute window pixels.
+pub fn paint_marker_at(
+    window: &mut Window,
+    center: Point<Pixels>,
+    radius: Pixels,
+    shape: MarkerShape,
+    color: gpui::Rgba,
+    fill: gpui::Rgba,
+    stroke_w: Pixels,
+) {
+    let cx = center.x.to_f64() as f32;
+    let cy = center.y.to_f64() as f32;
+    let r = radius.to_f64().max(1.0) as f32;
+    match shape {
+        MarkerShape::Plus | MarkerShape::Cross => {
+            let d = if shape == MarkerShape::Plus { r } else { r * 0.75 };
+            let pairs: [((f32, f32), (f32, f32)); 2] = if shape == MarkerShape::Plus {
+                [((cx - d, cy), (cx + d, cy)), ((cx, cy - d), (cx, cy + d))]
+            } else {
+                [((cx - d, cy - d), (cx + d, cy + d)), ((cx - d, cy + d), (cx + d, cy - d))]
+            };
+            for (a, b) in pairs {
+                let mut builder = PathBuilder::stroke(stroke_w);
+                builder.move_to(point(px(a.0), px(a.1)));
+                builder.line_to(point(px(b.0), px(b.1)));
+                if let Ok(path) = builder.build() {
+                    window.paint_path(path, color);
+                }
+            }
+        }
+        _ => {
+            let pts = marker_polygon(shape, cx, cy, r);
+            let mut fill_builder = PathBuilder::fill();
+            for (i, (x, y)) in pts.iter().enumerate() {
+                if i == 0 {
+                    fill_builder.move_to(point(px(*x), px(*y)));
+                } else {
+                    fill_builder.line_to(point(px(*x), px(*y)));
+                }
+            }
+            fill_builder.close();
+            if let Ok(path) = fill_builder.build() {
+                window.paint_path(path, fill);
+            }
+            let mut stroke_builder = PathBuilder::stroke(stroke_w);
+            for (i, (x, y)) in pts.iter().enumerate() {
+                if i == 0 {
+                    stroke_builder.move_to(point(px(*x), px(*y)));
+                } else {
+                    stroke_builder.line_to(point(px(*x), px(*y)));
+                }
+            }
+            stroke_builder.close();
+            if let Ok(path) = stroke_builder.build() {
+                window.paint_path(path, color);
+            }
+        }
+    }
+}
+
+/// Paint a marker filling `bounds` (used by the inspector legend previews).
+pub fn paint_marker_in_bounds(
+    bounds: Bounds<Pixels>,
+    shape: MarkerShape,
+    color: gpui::Rgba,
+    fill: gpui::Rgba,
+    width: f32,
+    window: &mut Window,
+) {
+    let w = bounds.size.width.to_f64() as f32;
+    let h = bounds.size.height.to_f64() as f32;
+    let center = point(
+        bounds.origin.x + px(w * 0.5),
+        bounds.origin.y + px(h * 0.5),
+    );
+    let radius = px(w.min(h) * 0.34);
+    paint_marker_at(window, center, radius, shape, color, fill, px(width));
+}
+
+fn marker_polygon(shape: MarkerShape, cx: f32, cy: f32, r: f32) -> Vec<(f32, f32)> {
+    match shape {
+        MarkerShape::Circle => (0..20)
+            .map(|i| {
+                let a = i as f32 * std::f32::consts::TAU / 20.0;
+                (cx + r * a.cos(), cy + r * a.sin())
+            })
+            .collect(),
+        MarkerShape::Square => {
+            let s = r * 0.82;
+            vec![
+                (cx - s, cy - s),
+                (cx + s, cy - s),
+                (cx + s, cy + s),
+                (cx - s, cy + s),
+            ]
+        }
+        MarkerShape::TriangleUp => vec![
+            (cx, cy - r),
+            (cx + r * 0.95, cy + r * 0.78),
+            (cx - r * 0.95, cy + r * 0.78),
+        ],
+        MarkerShape::TriangleDown => vec![
+            (cx, cy + r),
+            (cx + r * 0.95, cy - r * 0.78),
+            (cx - r * 0.95, cy - r * 0.78),
+        ],
+        MarkerShape::Diamond => vec![
+            (cx, cy - r),
+            (cx + r * 0.85, cy),
+            (cx, cy + r),
+            (cx - r * 0.85, cy),
+        ],
+        MarkerShape::Star => (0..10)
+            .map(|i| {
+                let a = -std::f32::consts::FRAC_PI_2
+                    + i as f32 * std::f32::consts::TAU / 10.0;
+                let radius = if i % 2 == 0 { r } else { r * 0.42 };
+                (cx + radius * a.cos(), cy + radius * a.sin())
+            })
+            .collect(),
+        MarkerShape::Plus | MarkerShape::Cross => Vec::new(),
+    }
+}
+
+fn plot_marker_shape(entry_symbol: bool, plot: Option<&Plot>) -> Option<MarkerShape> {
+    plot.and_then(|p| marker_shape(&p.symbol))
+        .or(if entry_symbol {
+            Some(MarkerShape::Circle)
+        } else {
+            None
+        })
+}
+
 fn hover_in_view(fig: &Figure) -> bool {
     fig.hover.active
         && fig.hover.x >= fig.x_range[0]
@@ -116,9 +263,11 @@ fn paint_plot(
 ) {
     let z = scale.clamp(0.1, 8.0);
     let plot = layout.plot;
-    let grid = rgb(0xE7ECF1);
-    let spine = rgb(0x273447);
-    let hover_line = rgb(0x4C5B6D);
+    let style = figure_style(fig);
+    let grid = rgb(style.grid_color);
+    let spine = rgb(style.ink);
+    let hover_line = rgb(style.ink_secondary);
+    let line_scale = style.line_scale.max(0.5);
     let hover_visible = opts.show_readout && hover_in_view(fig);
 
     let plot_bounds = Bounds {
@@ -131,28 +280,30 @@ fn paint_plot(
         }),
         |window| {
             // Grid lines follow the active axis ticks so zoom/pan stays readable.
-            for (value, _) in &layout.x_ticks {
-                let x = layout.map_x(*value);
-                stroke_line(
-                    window,
-                    origin,
-                    (x, plot.y),
-                    (x, plot.bottom()),
-                    1.0 * z,
-                    grid,
-                );
-            }
-            if fig.show_y_axis {
-                for (value, _) in &layout.y_ticks {
-                    let y = layout.map_y(*value);
+            if fig.show_grid {
+                for (value, _) in &layout.x_ticks {
+                    let x = layout.map_x(*value);
                     stroke_line(
                         window,
                         origin,
-                        (plot.x, y),
-                        (plot.right(), y),
+                        (x, plot.y),
+                        (x, plot.bottom()),
                         1.0 * z,
                         grid,
                     );
+                }
+                if fig.show_y_axis {
+                    for (value, _) in &layout.y_ticks {
+                        let y = layout.map_y(*value);
+                        stroke_line(
+                            window,
+                            origin,
+                            (plot.x, y),
+                            (plot.right(), y),
+                            1.0 * z,
+                            grid,
+                        );
+                    }
                 }
             }
 
@@ -195,7 +346,7 @@ fn paint_plot(
                     window,
                     origin,
                     &pts,
-                    if index == 0 { 2.5 } else { 2.1 } * z,
+                    if index == 0 { 2.5 } else { 2.1 } * line_scale * z,
                     rgb(color),
                 );
             }
@@ -206,7 +357,45 @@ fn paint_plot(
                     .iter()
                     .map(|p| layout.map(p[0], p[1]))
                     .collect();
-                stroke_polyline(window, origin, &pts, 2.5 * z, rgb(color));
+                stroke_polyline(window, origin, &pts, 2.5 * line_scale * z, rgb(color));
+            }
+
+            // Data markers: one species per visible plot, sampled at readable x.
+            let x_span = (fig.x_range[1] - fig.x_range[0]).max(1e-9);
+            let step = if x_span <= 24.0 {
+                1.0
+            } else if x_span <= 60.0 {
+                2.0
+            } else {
+                5.0
+            };
+            let start = (fig.x_range[0] / step).ceil() * step;
+            for plot_spec in fig.plots.iter().filter(|p| !p.hidden) {
+                let Some(shape) = marker_shape(&plot_spec.symbol) else {
+                    continue;
+                };
+                let color = rgb(hex(&plot_spec.color, 0xD8524F));
+                let fill = rgb(style.paper_bg);
+                let mut value = start;
+                let mut count = 0;
+                while value <= fig.x_range[1] + 1e-9 && count < 80 {
+                    if let Some(y) = sample_series(&plot_spec.points, value) {
+                        if y >= fig.y_range[0] && y <= fig.y_range[1] {
+                            let (px_x, px_y) = layout.map(value, y);
+                            paint_marker_at(
+                                window,
+                                point_at(origin, px_x, px_y),
+                                px(3.2 * z),
+                                shape,
+                                color,
+                                fill,
+                                px((1.0 * z).max(0.6)),
+                            );
+                        }
+                    }
+                    value += step;
+                    count += 1;
+                }
             }
 
             // Threshold / reference lines.
@@ -246,7 +435,7 @@ fn paint_plot(
                     (hx, plot.bottom()),
                     0.9 * z,
                     &[px(3.0 * z), px(3.0 * z)],
-                    alpha(0x4C5B6D, 0x99),
+                    rgba((style.ink_secondary << 8) | 0x99),
                 );
                 stroke_dashed(
                     window,
@@ -255,7 +444,7 @@ fn paint_plot(
                     (plot.right(), hy),
                     0.9 * z,
                     &[px(3.0 * z), px(3.0 * z)],
-                    alpha(0x4C5B6D, 0x99),
+                    rgba((style.ink_secondary << 8) | 0x99),
                 );
             }
         },
@@ -280,7 +469,7 @@ fn paint_plot(
         1.4 * z,
         spine,
     );
-    let pale = rgb(0xD5DEE7);
+    let pale = rgb(style.grid_color);
     stroke_line(
         window,
         origin,
@@ -299,7 +488,7 @@ fn paint_plot(
     );
 
     // Ticks along the bottom and left edges, following the active domains.
-    let minor = alpha(0x273447, 0x8C);
+    let minor = rgba((style.ink << 8) | 0x8C);
     if fig.show_minor_ticks {
         for pair in layout.x_ticks.windows(2) {
             let (a, b) = (pair[0].0, pair[1].0);
@@ -370,9 +559,13 @@ fn paint_plot(
     }
 }
 
-pub fn render_paper(fig: &Figure, theme: Theme, opts: &FigureRenderOptions) -> gpui::Div {
+pub fn render_paper(fig: &Figure, _theme: Theme, opts: &FigureRenderOptions) -> gpui::Div {
     let z = opts.page_scale.clamp(0.1, 8.0);
-    let layout = FigureLayout::compute(fig).scaled(z);
+    let base_layout = FigureLayout::compute(fig);
+    let style = figure_style(fig);
+    let paper_w = base_layout.paper.w * z;
+    let paper_h = base_layout.paper.h * z;
+    let layout = base_layout.scaled(z);
     let paint_fig = fig.clone();
     let paint_layout = layout.clone();
     let paint_opts = opts.clone();
@@ -393,21 +586,21 @@ pub fn render_paper(fig: &Figure, theme: Theme, opts: &FigureRenderOptions) -> g
     .absolute()
     .left(px(0.0))
     .top(px(0.0))
-    .w(px(PAPER_W * z))
-    .h(px(PAPER_H * z));
+    .w(px(paper_w))
+    .h(px(paper_h));
 
     let mut paper = div()
         .relative()
-        .w(px(PAPER_W * z))
-        .h(px(PAPER_H * z))
-        .bg(rgb(theme.p().paper))
+        .w(px(paper_w))
+        .h(px(paper_h))
+        .bg(rgb(style.paper_bg))
         .rounded(px(3.0 * z))
         .shadow_lg()
         .child(canvas_el);
 
-    // Title + subtitle.
-    paper = paper
-        .child(
+    // Title + subtitle (optional).
+    if fig.show_title && !fig.title.trim().is_empty() {
+        paper = paper.child(
             div()
                 .absolute()
                 .left(px(layout.title.x))
@@ -415,15 +608,17 @@ pub fn render_paper(fig: &Figure, theme: Theme, opts: &FigureRenderOptions) -> g
                 .w(px(layout.title.w))
                 .flex()
                 .justify_center()
-                .font_family(FONT_SANS)
-                .text_size(px(17.0 * z))
+                .font_family(figure_font(&fig.title_font))
+                .text_size(px(style.title_pt * z))
                 .font_weight(FontWeight(700.0))
-                .line_height(px(21.0 * z))
-                .text_color(rgb(0x18222F))
+                .line_height(px(style.title_pt * 1.25 * z))
+                .text_color(rgb(style.ink))
                 .whitespace_nowrap()
-                .child(fig.title.clone()),
-        )
-        .child(
+                .child(render_math(&fig.title)),
+        );
+    }
+    if fig.show_subtitle && !fig.subtitle.trim().is_empty() {
+        paper = paper.child(
             div()
                 .absolute()
                 .left(px(layout.subtitle.x))
@@ -431,14 +626,15 @@ pub fn render_paper(fig: &Figure, theme: Theme, opts: &FigureRenderOptions) -> g
                 .w(px(layout.subtitle.w))
                 .flex()
                 .justify_center()
-                .font_family(FONT_SANS)
-                .text_size(px(9.5 * z))
+                .font_family(figure_font(&fig.subtitle_font))
+                .text_size(px(style.subtitle_pt * z))
                 .font_weight(FontWeight(400.0))
-                .line_height(px(12.0 * z))
-                .text_color(rgb(0x7A8898))
+                .line_height(px(style.subtitle_pt * 1.25 * z))
+                .text_color(rgb(style.ink_secondary))
                 .whitespace_nowrap()
-                .child(fig.subtitle.clone()),
+                .child(render_math(&fig.subtitle)),
         );
+    }
 
     // X ticks.
     for (value, label) in &layout.x_ticks {
@@ -447,17 +643,17 @@ pub fn render_paper(fig: &Figure, theme: Theme, opts: &FigureRenderOptions) -> g
             div()
                 .absolute()
                 .left(px(x - 22.0 * z))
-                .top(px(388.0 * z))
+                .top(px(layout.plot.bottom() + 9.0 * z))
                 .w(px(44.0 * z))
                 .flex()
                 .justify_center()
-                .font_family(FONT_SANS)
-                .text_size(px(10.0 * z))
+                .font_family(figure_font(&fig.tick_font))
+                .text_size(px(style.tick_pt * z))
                 .font_weight(FontWeight(400.0))
-                .line_height(px(12.0 * z))
-                .text_color(rgb(0x4C5B6D))
+                .line_height(px(style.tick_pt * 1.2 * z))
+                .text_color(rgb(style.ink_secondary))
                 .whitespace_nowrap()
-                .child(label.clone()),
+                .child(render_math(&format!("${label}$"))),
         );
     }
 
@@ -468,18 +664,18 @@ pub fn render_paper(fig: &Figure, theme: Theme, opts: &FigureRenderOptions) -> g
             paper = paper.child(
                 div()
                     .absolute()
-                    .left(px(22.0 * z))
+                    .left(px(layout.plot.x - 54.0 * z))
                     .top(px(y - 6.5 * z))
                     .w(px(42.0 * z))
                     .flex()
                     .justify_end()
-                    .font_family(FONT_SANS)
-                    .text_size(px(10.0 * z))
+                    .font_family(figure_font(&fig.tick_font))
+                    .text_size(px(style.tick_pt * z))
                     .font_weight(FontWeight(400.0))
-                    .line_height(px(12.0 * z))
-                    .text_color(rgb(0x4C5B6D))
+                    .line_height(px(style.tick_pt * 1.2 * z))
+                    .text_color(rgb(style.ink_secondary))
                     .whitespace_nowrap()
-                    .child(label.clone()),
+                    .child(render_math(&format!("${label}$"))),
             );
         }
     }
@@ -493,28 +689,41 @@ pub fn render_paper(fig: &Figure, theme: Theme, opts: &FigureRenderOptions) -> g
             .w(px(layout.x_label.w))
             .flex()
             .justify_center()
-            .font_family(FONT_SANS)
-            .text_size(px(11.5 * z))
+            .font_family(figure_font(&fig.label_font))
+            .text_size(px(style.label_pt * z))
             .font_weight(FontWeight(600.0))
-            .line_height(px(14.0 * z))
-            .text_color(rgb(0x18222F))
+            .line_height(px(style.label_pt * 1.2 * z))
+            .text_color(rgb(style.ink))
             .whitespace_nowrap()
-            .child(fig.x_label.clone()),
+            .child(render_math(&fig.x_label)),
     );
 
     // Y axis label: glyph outlines in a rotated SVG asset, tinted ink.
     if fig.show_y_axis {
-        let y_label_w = gm_ui::text_outline::measure_text_width(&fig.y_label, 11.5, 600) * z;
-        let y_label_path = gm_ui::text_outline::rotated_text_path(&fig.y_label, 11.5, 600);
+        let y_label_pt = style.label_pt;
+        let y_label_text = render_math(&fig.y_label);
+        let y_label_mono = is_mono_font(&fig.label_font);
+        let y_label_w = gm_ui::text_outline::measure_text_width_styled(
+            &y_label_text,
+            y_label_pt,
+            600,
+            y_label_mono,
+        ) * z;
+        let y_label_path = gm_ui::text_outline::rotated_text_path_styled(
+            &y_label_text,
+            y_label_pt,
+            600,
+            y_label_mono,
+        );
         paper = paper.child(
             svg()
                 .path(y_label_path)
                 .absolute()
-                .left(px(9.0 * z))
+                .left(px((layout.plot.x - 67.0 * z).max(2.0 * z)))
                 .top(px(layout.plot.y + (layout.plot.h - y_label_w) * 0.5))
                 .w(px(16.0 * z))
                 .h(px(y_label_w))
-                .text_color(rgb(0x18222F)),
+                .text_color(rgb(style.ink)),
         );
     }
 
@@ -540,9 +749,9 @@ pub fn render_paper(fig: &Figure, theme: Theme, opts: &FigureRenderOptions) -> g
                     .text_size(px(9.5 * z))
                     .font_weight(FontWeight(400.0))
                     .line_height(px(12.0 * z))
-                    .text_color(rgb(0x4C5B6D))
+                    .text_color(rgb(style.ink_secondary))
                     .whitespace_nowrap()
-                    .child(refline.label.clone()),
+                    .child(render_math(&refline.label)),
             );
         } else if refline.axis != "h"
             && refline.value >= fig.x_range[0]
@@ -559,107 +768,89 @@ pub fn render_paper(fig: &Figure, theme: Theme, opts: &FigureRenderOptions) -> g
                     .text_size(px(9.5 * z))
                     .font_weight(FontWeight(400.0))
                     .line_height(px(12.0 * z))
-                    .text_color(rgb(0x4C5B6D))
+                    .text_color(rgb(style.ink_secondary))
                     .whitespace_nowrap()
-                    .child(refline.label.clone()),
+                    .child(render_math(&refline.label)),
             );
-        }
-    }
-
-    // Data markers on the primary signal series at readable x positions.
-    if let Some(signal) = fig.plots.first() {
-        let color = rgb(hex(&signal.color, 0x0C8C93));
-        let x_span = (fig.x_range[1] - fig.x_range[0]).max(1e-9);
-        let step = if x_span <= 24.0 {
-            1.0
-        } else if x_span <= 60.0 {
-            2.0
-        } else {
-            5.0
-        };
-        let start = (fig.x_range[0] / step).ceil() * step;
-        let mut value = start;
-        let mut count = 0;
-        while value <= fig.x_range[1] + 1e-9 && count < 80 {
-            if let Some(y) = sample_series(&signal.points, value) {
-                if y >= fig.y_range[0] && y <= fig.y_range[1] {
-                    let (px_x, px_y) = layout.map(value, y);
-                    paper = paper.child(
-                        div()
-                            .absolute()
-                            .left(px(px_x - 3.2 * z))
-                            .top(px(px_y - 3.2 * z))
-                            .size(px(6.4 * z))
-                            .rounded_full()
-                            .bg(rgb(0xFCFCF8))
-                            .border(px((1.0 * z).max(0.5)))
-                            .border_color(color),
-                    );
-                }
-            }
-            value += step;
-            count += 1;
         }
     }
 
     // Legend.
     if fig.show_legend {
         let legend = layout.legend;
+        let legend_alpha = (fig.legend_bg_opacity.clamp(0.0, 1.0) * 255.0).round() as u8;
         let mut legend_el = div()
             .absolute()
             .left(px(legend.x))
             .top(px(legend.y))
             .w(px(legend.w))
             .h(px(legend.h))
-            .bg(rgb(0xFCFCF8))
-            .border(px((1.0 * z).max(0.5)))
-            .border_color(rgb(0xDCE3EA))
+            .bg(alpha(style.paper_bg, legend_alpha))
             .rounded(px(2.0 * z))
             .flex()
             .flex_col()
             .px(px(10.0 * z))
             .pt(px(7.0 * z));
+        if fig.legend_border {
+            legend_el = legend_el
+                .border(px((1.0 * z).max(0.5)))
+                .border_color(rgb(style.grid_color));
+        }
         for entry in &fig.legend {
+            let Some(plot) = fig
+                .plots
+                .iter()
+                .find(|p| !p.hidden && (p.legend == entry.name || p.name == entry.name))
+            else {
+                continue;
+            };
             let color = rgb(hex(&entry.color, 0x0C8C93));
+            let fill = rgb(style.paper_bg);
+            let shape = plot_marker_shape(entry.symbol, Some(plot));
+            let row_h = (style.legend_pt * 1.75).max(12.0) * z;
             let mut row = div()
-                .h(px(18.0 * z))
+                .h(px(row_h))
                 .flex()
                 .flex_row()
                 .items_center()
                 .gap(px(8.0 * z));
-            if entry.symbol {
-                row = row.child(
-                    div()
-                        .relative()
-                        .w(px(20.0 * z))
-                        .h(px(8.0 * z))
-                        .flex()
-                        .items_center()
-                        .child(div().w(px(20.0 * z)).h(px(2.0 * z)).bg(color))
-                        .child(
-                            div()
-                                .absolute()
-                                .left(px(7.0 * z))
-                                .top(px(1.0 * z))
-                                .size(px(6.0 * z))
-                                .rounded_full()
-                                .bg(rgb(0xFCFCF8))
-                                .border(px((1.0 * z).max(0.5)))
-                                .border_color(color),
-                        ),
-                );
-            } else {
-                row = row.child(div().w(px(20.0 * z)).h(px(2.0 * z)).bg(color));
-            }
+            let glyph = canvas(
+                |_bounds, _window, _cx| (),
+                move |bounds, _state, window, _cx| {
+                    let w = bounds.size.width.to_f64() as f32;
+                    let h = bounds.size.height.to_f64() as f32;
+                    let cy = bounds.origin.y + px(h * 0.5);
+                    let mut builder = PathBuilder::stroke(px((2.0 * z).max(0.7)));
+                    builder.move_to(point(bounds.origin.x, cy));
+                    builder.line_to(point(bounds.origin.x + px(w), cy));
+                    if let Ok(path) = builder.build() {
+                        window.paint_path(path, color);
+                    }
+                    if let Some(shape) = shape {
+                        paint_marker_at(
+                            window,
+                            point(bounds.origin.x + px(w * 0.5), cy),
+                            px(3.2 * z),
+                            shape,
+                            color,
+                            fill,
+                            px((1.0 * z).max(0.6)),
+                        );
+                    }
+                },
+            )
+            .w(px(20.0 * z))
+            .h(px(row_h));
+            row = row.child(glyph);
             row = row.child(
                 div()
                     .font_family(FONT_SANS)
-                    .text_size(px(10.0 * z))
+                    .text_size(px(style.legend_pt * z))
                     .font_weight(FontWeight(600.0))
-                    .line_height(px(12.0 * z))
-                    .text_color(rgb(0x18222F))
+                    .line_height(px(style.legend_pt * 1.2 * z))
+                    .text_color(rgb(style.ink))
                     .whitespace_nowrap()
-                    .child(entry.name.clone()),
+                    .child(render_math(&entry.name)),
             );
             legend_el = legend_el.child(row);
         }
@@ -674,7 +865,7 @@ pub fn render_paper(fig: &Figure, theme: Theme, opts: &FigureRenderOptions) -> g
             .clone()
             .unwrap_or_else(|| fig.annotation.text.clone())
     } else {
-        fig.annotation.text.clone()
+        render_math(&fig.annotation.text)
     };
     let mut ann_el = div()
         .absolute()
@@ -725,7 +916,7 @@ pub fn render_paper(fig: &Figure, theme: Theme, opts: &FigureRenderOptions) -> g
                     .top(px(hy))
                     .size(px(7.0 * z))
                     .rounded(px(2.0 * z))
-                    .bg(rgb(0xFCFCF8))
+                    .bg(rgb(style.paper_bg))
                     .border(px(1.5 * z))
                     .border_color(rgb(0x0E9C8C)),
             );
@@ -741,7 +932,7 @@ pub fn render_paper(fig: &Figure, theme: Theme, opts: &FigureRenderOptions) -> g
                 .top(px(px_y - 3.0 * z))
                 .size(px(6.0 * z))
                 .rounded_full()
-                .bg(rgb(0x18222F)),
+                .bg(rgb(style.ink)),
         );
     }
 
@@ -855,7 +1046,7 @@ pub fn render_paper(fig: &Figure, theme: Theme, opts: &FigureRenderOptions) -> g
                                 .font_weight(FontWeight(600.0))
                                 .text_color(rgb(0xEAF0F7))
                                 .whitespace_nowrap()
-                                .child(fig.hover.series.clone()),
+                                .child(render_math(&fig.hover.series)),
                         )
                         .child(
                             div()

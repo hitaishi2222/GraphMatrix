@@ -8,6 +8,7 @@ use crate::{
     Act, EditTarget, FormAction, FormField, GraphMatrixApp, InfoModal, Modal, ModalForm,
     PickerAction, PickerModal, Workspace,
 };
+use gm_figure::next_marker_token;
 use crate::actions::palette_items;
 
 impl GraphMatrixApp {
@@ -1122,6 +1123,128 @@ impl GraphMatrixApp {
         }
     }
 
+    pub(crate) fn desired_input_state(&self) -> Option<(String, String)> {
+        if let Some(modal) = &self.modal {
+            return match modal {
+                Modal::Palette(p) => Some(("palette.query".into(), p.query.clone())),
+                Modal::Form(f) => f
+                    .fields
+                    .get(f.active)
+                    .map(|field| (format!("form.{}", f.active), field.value.clone())),
+                Modal::Preferences(p) if p.active_toggle.is_none() => p
+                    .fields
+                    .get(p.active_field)
+                    .map(|field| (format!("prefs.{}", p.active_field), field.value.clone())),
+                _ => None,
+            };
+        }
+        if let Some(text) = &self.annotation_editing {
+            return Some(("annotation".into(), text.clone()));
+        }
+        self.editing
+            .as_ref()
+            .map(|edit| (format!("edit:{:?}", edit.target), edit.text.clone()))
+    }
+
+    pub(crate) fn sync_text_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((key, text)) = self.desired_input_state() {
+            let key_changed = self.input_key.as_deref() != Some(key.as_str());
+            let current = self.text_input.read(cx).value().to_string();
+            if key_changed || current != text {
+                self.input_key = Some(key);
+                self.text_input.update(cx, |state, cx| {
+                    state.set_value(text, window, cx);
+                });
+            }
+            let focus_handle = gpui::Focusable::focus_handle(self.text_input.read(cx), cx);
+            self.input_active = true;
+            if !focus_handle.is_focused(window) {
+                self.text_input
+                    .update(cx, |state, cx| state.focus(window, cx));
+            }
+        } else if self.input_active {
+            self.input_active = false;
+            self.input_key = None;
+            window.focus(&self.focus_handle);
+        }
+    }
+
+    pub(crate) fn commit_annotation_edit(&mut self, cx: &mut Context<Self>) {
+        if let Some(buffer) = self.annotation_editing.take() {
+            let text = buffer.trim().to_string();
+            if !text.is_empty() {
+                let fig = self.active_figure_mut();
+                fig.annotation.text = text.clone();
+                let ann = fig.annotation.clone();
+                self.bridge_best_effort(
+                    "graph.apply",
+                    json!({"fields": {"annotation": {"text": ann.text, "x": ann.x, "y": ann.y, "size": ann.size, "bold": ann.bold, "leader": ann.leader, "color": ann.color}}}),
+                );
+                self.mark_dirty();
+            }
+            self.status_message = Some("Annotation text committed".into());
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn on_text_input_event(
+        &mut self,
+        event: &gm_ui::TextInputEvent,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            gm_ui::TextInputEvent::Change => {
+                let value = self.text_input.read(cx).value().to_string();
+                if let Some(modal) = self.modal.as_mut() {
+                    match modal {
+                        Modal::Palette(p) => {
+                            if p.query != value {
+                                p.query = value;
+                                p.selected = 0;
+                            }
+                        }
+                        Modal::Form(f) => {
+                            if let Some(field) = f.fields.get_mut(f.active) {
+                                field.value = value;
+                            }
+                        }
+                        Modal::Preferences(p) => {
+                            if p.active_toggle.is_none() {
+                                if let Some(field) = p.fields.get_mut(p.active_field) {
+                                    field.value = value;
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                } else if self.annotation_editing.is_some() {
+                    if let Some(buffer) = self.annotation_editing.as_mut() {
+                        if *buffer != value {
+                            *buffer = value;
+                        }
+                    }
+                } else if self
+                    .editing
+                    .as_ref()
+                    .is_some_and(|edit| edit.text != value)
+                {
+                    self.set_edit_text(value);
+                }
+                cx.notify();
+            }
+            gm_ui::TextInputEvent::PressEnter { .. } => {
+                if self.modal.is_some() {
+                    self.submit_current_modal(cx);
+                } else if self.annotation_editing.is_some() {
+                    self.commit_annotation_edit(cx);
+                } else if self.editing.is_some() {
+                    self.handle_inline_key("enter", gpui::Modifiers::default(), None, cx);
+                }
+            }
+            gm_ui::TextInputEvent::Focus | gm_ui::TextInputEvent::Blur => {}
+        }
+    }
+
     pub(crate) fn handle_inline_key(
         &mut self,
         key: &str,
@@ -1277,6 +1400,16 @@ impl GraphMatrixApp {
         window.focus(&self.focus_handle);
         if id == "ctx.close" {
             self.context_menu = None;
+            cx.notify();
+            return;
+        }
+        if id == "quick.close" {
+            self.quick_settings = None;
+            cx.notify();
+            return;
+        }
+        if id.starts_with("quick.") {
+            self.handle_quick_action(id, cx);
             cx.notify();
             return;
         }
@@ -1436,6 +1569,7 @@ impl GraphMatrixApp {
         if let Some(rest) = id.strip_prefix("fig.field:") {
             let target = match rest {
                 "title" => EditTarget::FigureTitle,
+                "subtitle" => EditTarget::FigureSubtitle,
                 "x_label" => EditTarget::FigureXLabel,
                 "y_label" => EditTarget::FigureYLabel,
                 "x_min" => EditTarget::FigureXMin,
@@ -1486,25 +1620,14 @@ impl GraphMatrixApp {
         }
         if let Some(rest) = id.strip_prefix("fig.plot_color:") {
             if let Ok(idx) = rest.parse::<usize>() {
-                let palette = [
-                    "0C8C93", "D8524F", "6B5BE0", "F5B455", "4FA6D9", "C77DBA", "7AB87A",
-                    "8B95A7",
-                ];
-                let current = self
-                    .active_figure()
-                    .plots
-                    .get(idx)
-                    .map(|p| p.color.to_uppercase())
-                    .unwrap_or_default();
-                let cur = palette.iter().position(|c| *c == current).unwrap_or(0);
-                let next = palette[(cur + 1) % palette.len()].to_string();
-                if let Some(plot) = self.active_figure_mut().plots.get_mut(idx) {
-                    plot.color = next.clone();
-                }
-                if let Some(entry) = self.active_figure_mut().legend.get_mut(idx) {
-                    entry.color = next;
-                }
-                self.mark_dirty();
+                self.cycle_plot_color(idx);
+            }
+            cx.notify();
+            return;
+        }
+        if let Some(rest) = id.strip_prefix("fig.plot_symbol:") {
+            if let Ok(idx) = rest.parse::<usize>() {
+                self.cycle_plot_symbol(idx);
             }
             cx.notify();
             return;
@@ -1560,6 +1683,54 @@ impl GraphMatrixApp {
             if let Ok(idx) = rest.parse::<usize>() {
                 self.delete_refline(idx, cx);
             }
+            return;
+        }
+        if id == "fig.title_delete" {
+            if self.has_graph() {
+                self.push_undo();
+                let fig = self.active_figure_mut();
+                fig.title.clear();
+                fig.show_title = false;
+                self.bridge_best_effort(
+                    "graph.apply",
+                    json!({"fields": {"title": "", "show_title": false}}),
+                );
+                self.mark_dirty();
+                self.status_message = Some("Title removed".into());
+            }
+            cx.notify();
+            return;
+        }
+        if id == "fig.subtitle_delete" {
+            if self.has_graph() {
+                self.push_undo();
+                let fig = self.active_figure_mut();
+                fig.subtitle.clear();
+                fig.show_subtitle = false;
+                self.bridge_best_effort(
+                    "graph.apply",
+                    json!({"fields": {"subtitle": "", "show_subtitle": false}}),
+                );
+                self.mark_dirty();
+                self.status_message = Some("Subtitle removed".into());
+            }
+            cx.notify();
+            return;
+        }
+        if id == "fig.legend_reset_pos" {
+            if self.has_graph() {
+                self.push_undo();
+                let fig = self.active_figure_mut();
+                fig.legend_x = 486.0;
+                fig.legend_y = 88.0;
+                self.bridge_best_effort(
+                    "graph.apply",
+                    json!({"fields": {"legend_x": 486.0, "legend_y": 88.0}}),
+                );
+                self.mark_dirty();
+                self.status_message = Some("Legend position reset".into());
+            }
+            cx.notify();
             return;
         }
         if id == "fig.add_plot" {
@@ -1877,17 +2048,23 @@ impl GraphMatrixApp {
             }
             "ws.formula.preview" => {
                 let expr = self.snapshot.worksheet.formula_text.clone();
-                let values = self.eval_formula_local(&expr);
-                let preview = values
-                    .iter()
-                    .take(3)
-                    .map(|v| format!("{v:.4}"))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                self.status_message = Some(format!(
-                    "Formula preview · {} values · first: {preview}",
-                    values.len()
-                ));
+                match self.eval_formula_local(&expr) {
+                    Ok(values) => {
+                        let preview = values
+                            .iter()
+                            .take(3)
+                            .map(|v| format!("{v:.4}"))
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        self.status_message = Some(format!(
+                            "Formula preview · {} values · first: {preview}",
+                            values.len()
+                        ));
+                    }
+                    Err(err) => {
+                        self.status_message = Some(format!("Formula error: {err}"));
+                    }
+                }
                 cx.notify();
             }
             "ws.fill" => self.worksheet_fill_column(cx),
@@ -2233,6 +2410,193 @@ impl GraphMatrixApp {
             let _ = rest;
             self.worksheet_plot_selected_columns(cx);
             return;
+        }
+    }
+
+    pub(crate) fn cycle_plot_color(&mut self, idx: usize) {
+        let palette = [
+            "0C8C93", "D8524F", "6B5BE0", "F5B455", "4FA6D9", "C77DBA", "7AB87A", "8B95A7",
+        ];
+        let current = self
+            .active_figure()
+            .plots
+            .get(idx)
+            .map(|p| p.color.to_uppercase())
+            .unwrap_or_default();
+        let cur = palette.iter().position(|c| *c == current).unwrap_or(0);
+        let next = palette[(cur + 1) % palette.len()].to_string();
+        if let Some(plot) = self.active_figure_mut().plots.get_mut(idx) {
+            plot.color = next.clone();
+        }
+        if let Some(entry) = self.active_figure_mut().legend.get_mut(idx) {
+            entry.color = next.clone();
+        }
+        self.bridge_best_effort(
+            "graph.update_plot",
+            json!({"index": idx, "color": next}),
+        );
+        self.mark_dirty();
+    }
+
+    pub(crate) fn cycle_plot_symbol(&mut self, idx: usize) {
+        let current = self
+            .active_figure()
+            .plots
+            .get(idx)
+            .map(|p| p.symbol.clone())
+            .unwrap_or_default();
+        let next = next_marker_token(&current);
+        if let Some(plot) = self.active_figure_mut().plots.get_mut(idx) {
+            plot.symbol = next.to_string();
+            plot.style_kind = if next.is_empty() {
+                "line".into()
+            } else {
+                "line+symbol".into()
+            };
+            let n = plot.points.len();
+            plot.style = if next.is_empty() {
+                format!("Line · {n} pts")
+            } else {
+                format!("Line + symbols · {n} pts")
+            };
+        }
+        if let Some(entry) = self.active_figure_mut().legend.get_mut(idx) {
+            entry.symbol = !next.is_empty();
+        }
+        self.bridge_best_effort(
+            "graph.update_plot",
+            json!({"index": idx, "symbol": next}),
+        );
+        self.mark_dirty();
+        self.status_message = Some(format!(
+            "Marker → {}",
+            if next.is_empty() { "none" } else { next }
+        ));
+    }
+
+    pub(crate) fn handle_quick_action(&mut self, action: &str, cx: &mut Context<Self>) {
+        let Some(qs) = self.quick_settings.clone() else {
+            return;
+        };
+        let target = qs.target;
+        match action {
+            "quick.font_toggle" => {
+                let key = match target {
+                    crate::QuickTarget::Title => "title_font",
+                    crate::QuickTarget::Subtitle => "subtitle_font",
+                    crate::QuickTarget::XTicks | crate::QuickTarget::YTicks => "tick_font",
+                    crate::QuickTarget::XLabel | crate::QuickTarget::YLabel => "label_font",
+                    _ => return,
+                };
+                let value = {
+                    let fig = self.active_figure_mut();
+                    let font = match target {
+                        crate::QuickTarget::Title => &mut fig.title_font,
+                        crate::QuickTarget::Subtitle => &mut fig.subtitle_font,
+                        crate::QuickTarget::XTicks | crate::QuickTarget::YTicks => {
+                            &mut fig.tick_font
+                        }
+                        crate::QuickTarget::XLabel | crate::QuickTarget::YLabel => {
+                            &mut fig.label_font
+                        }
+                        _ => return,
+                    };
+                    *font = if font.to_ascii_lowercase().contains("mono") {
+                        "Inter".into()
+                    } else {
+                        "JetBrains Mono".into()
+                    };
+                    font.clone()
+                };
+                self.bridge_best_effort("graph.apply", json!({"fields": {key: value}}));
+                self.mark_dirty();
+            }
+            "quick.size_down" | "quick.size_up" => {
+                let style = gm_figure::figure_style(self.active_figure());
+                let delta = if action == "quick.size_up" { 1.0 } else { -1.0 };
+                let (key, value) = match target {
+                    crate::QuickTarget::Title => {
+                        let value = (style.title_pt + delta).clamp(4.0, 72.0);
+                        self.active_figure_mut().title_size = value;
+                        ("title_size", value)
+                    }
+                    crate::QuickTarget::Subtitle => {
+                        let value = (style.subtitle_pt + delta).clamp(4.0, 48.0);
+                        self.active_figure_mut().subtitle_size = value;
+                        ("subtitle_size", value)
+                    }
+                    crate::QuickTarget::XTicks | crate::QuickTarget::YTicks => {
+                        let value = (style.tick_pt + delta).clamp(4.0, 32.0);
+                        self.active_figure_mut().tick_size = value;
+                        ("tick_size", value)
+                    }
+                    crate::QuickTarget::XLabel | crate::QuickTarget::YLabel => {
+                        let value = (style.label_pt + delta).clamp(4.0, 48.0);
+                        self.active_figure_mut().label_size = value;
+                        ("label_size", value)
+                    }
+                    _ => return,
+                };
+                self.bridge_best_effort("graph.apply", json!({"fields": {key: value}}));
+                self.mark_dirty();
+            }
+            "quick.ticks_down" | "quick.ticks_up" => {
+                let is_x = matches!(target, crate::QuickTarget::XTicks);
+                let delta: i32 = if action == "quick.ticks_up" { 1 } else { -1 };
+                let base = {
+                    let fig = self.active_figure();
+                    if is_x {
+                        if fig.x_tick_count == 0 { 5 } else { fig.x_tick_count }
+                    } else if fig.y_tick_count == 0 {
+                        4
+                    } else {
+                        fig.y_tick_count
+                    }
+                };
+                let value = (base as i32 + delta).clamp(2, 12) as u32;
+                let key = if is_x { "x_tick_count" } else { "y_tick_count" };
+                {
+                    let fig = self.active_figure_mut();
+                    if is_x {
+                        fig.x_tick_count = value;
+                    } else {
+                        fig.y_tick_count = value;
+                    }
+                }
+                self.bridge_best_effort("graph.apply", json!({"fields": {key: value}}));
+                self.mark_dirty();
+            }
+            "quick.toggle_minor" => self.apply_act(Act::ToggleMinorTicks, cx),
+            "quick.toggle_grid" => self.apply_act(Act::TogglePlotGrid, cx),
+            "quick.toggle_yaxis" => self.apply_act(Act::ToggleYAxis, cx),
+            "quick.toggle_xscale" => self.apply_act(Act::ToggleXScale, cx),
+            "quick.toggle_yscale" => self.apply_act(Act::ToggleYScale, cx),
+            "quick.series_color" => {
+                if let crate::QuickTarget::PlotSeries(idx) = target {
+                    self.cycle_plot_color(idx);
+                }
+            }
+            "quick.series_symbol" => {
+                if let crate::QuickTarget::PlotSeries(idx) = target {
+                    self.cycle_plot_symbol(idx);
+                }
+            }
+            "quick.series_toggle" => {
+                if let crate::QuickTarget::PlotSeries(idx) = target {
+                    if let Some(plot) = self.active_figure_mut().plots.get_mut(idx) {
+                        plot.hidden = !plot.hidden;
+                    }
+                    self.mark_dirty();
+                }
+            }
+            "quick.series_select" => {
+                if let crate::QuickTarget::PlotSeries(idx) = target {
+                    self.selected_plot = Some(idx);
+                    self.selected_annotation = false;
+                    self.quick_settings = None;
+                }
+            }
+            _ => {}
         }
     }
 }

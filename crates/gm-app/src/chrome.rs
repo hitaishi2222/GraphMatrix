@@ -413,13 +413,29 @@ impl GraphMatrixApp {
                 "fig-grid",
                 "Grid",
                 Some("grid-3x3"),
-                if self.show_grid {
+                if self.active_figure().show_grid {
                     ButtonKind::Active
                 } else {
                     ButtonKind::Ghost
                 },
                 th,
-                Act::ToggleGrid,
+                Act::TogglePlotGrid,
+            )
+            .into_any_element(),
+        );
+        items.push(
+            tool_btn(
+                cx,
+                "fig-bg-grid",
+                "Bg grid",
+                Some("layout-grid"),
+                if self.show_bg_grid {
+                    ButtonKind::Active
+                } else {
+                    ButtonKind::Ghost
+                },
+                th,
+                Act::ToggleBackgroundGrid,
             )
             .into_any_element(),
         );
@@ -1590,7 +1606,18 @@ impl GraphMatrixApp {
                     })
                     .ok();
                 });
-                gm_analysis::render(&self.snapshot.analysis, th, &dispatch).into_any_element()
+                let focused_param = match self.editing.as_ref().map(|e| &e.target) {
+                    Some(crate::EditTarget::AnalysisParam(i)) => Some(*i),
+                    _ => None,
+                };
+                gm_analysis::render_with_focus(
+                    &self.snapshot.analysis,
+                    th,
+                    &dispatch,
+                    focused_param,
+                    Some(&self.text_input),
+                )
+                .into_any_element()
             }
             Workspace::Console => {
                 let view = cx.entity().downgrade();
@@ -1600,8 +1627,17 @@ impl GraphMatrixApp {
                     })
                     .ok();
                 });
-                gm_console::render(&self.snapshot.console, th, &dispatch, &self.console_filter)
-                    .into_any_element()
+                let target = self.editing.as_ref().map(|e| &e.target);
+                gm_console::render_with_focus(
+                    &self.snapshot.console,
+                    th,
+                    &dispatch,
+                    &self.console_filter,
+                    target == Some(&crate::EditTarget::ConsoleFilter),
+                    target == Some(&crate::EditTarget::ConsoleInput),
+                    Some(&self.text_input),
+                )
+                .into_any_element()
             }
             Workspace::Timeline => {
                 let view = cx.entity().downgrade();
@@ -1611,11 +1647,15 @@ impl GraphMatrixApp {
                     })
                     .ok();
                 });
-                gm_timeline::render(
+                let filter_focused = self.editing.as_ref().map(|e| &e.target)
+                    == Some(&crate::EditTarget::TimelineFilter);
+                gm_timeline::render_with_focus(
                     &self.snapshot.timeline,
                     th,
                     &dispatch,
                     &self.timeline_filter,
+                    filter_focused,
+                    Some(&self.text_input),
                 )
                 .into_any_element()
             }
@@ -1694,6 +1734,7 @@ impl GraphMatrixApp {
                 .child(one_line("Unsaved changes", 10.5, 400.0, th.amber())),
         );
 
+        let is_error = message.starts_with("Formula error") || message.starts_with("Error:");
         div()
             .h(px(26.0))
             .w_full()
@@ -1706,8 +1747,22 @@ impl GraphMatrixApp {
             .bg(th.bg_chrome())
             .border_t_1()
             .border_color(th.border_subtle())
-            .child(div().size(px(6.0)).rounded_full().bg(th.accent()))
-            .child(one_line("Ready", 10.5, 600.0, th.text_secondary()))
+            .child(
+                div()
+                    .size(px(6.0))
+                    .rounded_full()
+                    .bg(if is_error { th.danger() } else { th.accent() }),
+            )
+            .child(one_line(
+                if is_error { "Error" } else { "Ready" },
+                10.5,
+                600.0,
+                if is_error {
+                    th.danger()
+                } else {
+                    th.text_secondary()
+                },
+            ))
             .child(vline(10.0, th.border_subtle()))
             .child(
                 div()
@@ -1715,7 +1770,11 @@ impl GraphMatrixApp {
                     .min_w(px(0.0))
                     .font_family(FONT_SANS)
                     .text_size(px(10.5))
-                    .text_color(th.text_tertiary())
+                    .text_color(if is_error {
+                        th.danger()
+                    } else {
+                        th.text_tertiary()
+                    })
                     .whitespace_nowrap()
                     .overflow_hidden()
                     .child(message),

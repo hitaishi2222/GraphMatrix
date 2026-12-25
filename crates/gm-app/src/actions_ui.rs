@@ -194,7 +194,18 @@ impl GraphMatrixApp {
             }
             Act::ToggleInspector => self.inspector_open = !self.inspector_open,
             Act::ToggleReadout => self.show_readout = !self.show_readout,
-            Act::ToggleGrid => self.show_grid = !self.show_grid,
+            Act::TogglePlotGrid => {
+                if !self.has_graph() { self.notify_error("Create or open a graph first", cx); return; }
+                self.push_undo();
+                let value = {
+                    let fig = self.active_figure_mut();
+                    fig.show_grid = !fig.show_grid;
+                    fig.show_grid
+                };
+                self.bridge_best_effort("graph.apply", json!({"fields": {"show_grid": value}}));
+                self.mark_dirty();
+            }
+            Act::ToggleBackgroundGrid => self.show_bg_grid = !self.show_bg_grid,
             Act::ToggleTheme => self.light = !self.light,
             Act::SetTheme(light) => self.light = light,
             Act::SelectTab(tab) => self.switch_graph(tab, cx),
@@ -241,6 +252,19 @@ impl GraphMatrixApp {
                 self.bridge_best_effort("graph.apply", json!({"fields": {"show_legend": value}}));
                 self.mark_dirty();
             }
+            Act::ToggleLegendBorder => {
+                if !self.has_graph() { self.notify_error("Create or open a graph first", cx); return; }
+                self.push_undo();
+                let fig = self.active_figure_mut();
+                fig.legend_border = !fig.legend_border;
+                let value = fig.legend_border;
+                self.bridge_best_effort("graph.apply", json!({"fields": {"legend_border": value}}));
+                self.mark_dirty();
+                self.status_message = Some(format!(
+                    "Legend border {}",
+                    if self.active_figure().legend_border { "on" } else { "off" }
+                ));
+            }
             Act::ToggleMinorTicks => {
                 if !self.has_graph() { self.notify_error("Create or open a graph first", cx); return; }
                 self.push_undo();
@@ -280,48 +304,32 @@ impl GraphMatrixApp {
             Act::ToggleXScale => {
                 if !self.has_graph() { self.notify_error("Create or open a graph first", cx); return; }
                 self.push_undo();
+                let key = (self.active_figure().id.clone(), 0u8);
+                let mut saved = self.linear_limits.get(&key).copied();
                 let value = {
                     let fig = self.active_figure_mut();
-                    fig.x_scale = if fig.x_scale == "Linear" {
-                        "Log".into()
-                    } else {
-                        "Linear".into()
-                    };
-                    if fig.x_scale == "Log" {
-                        let max = fig.x_range[1].max(1.0);
-                        if fig.x_range[0] <= 0.0 {
-                            fig.x_range[0] = (max * 0.01).max(1e-3);
-                        }
-                        if fig.x_range[1] <= fig.x_range[0] {
-                            fig.x_range[1] = fig.x_range[0] * 10.0;
-                        }
-                    }
+                    crate::toggle_axis_scale(&mut fig.x_scale, &mut fig.x_range, &mut saved);
                     fig.x_scale.clone()
                 };
+                if let Some(range) = saved {
+                    self.linear_limits.insert(key, range);
+                }
                 self.bridge_best_effort("graph.apply", json!({"fields": {"x_scale": value}}));
                 self.mark_dirty();
             }
             Act::ToggleYScale => {
                 if !self.has_graph() { self.notify_error("Create or open a graph first", cx); return; }
                 self.push_undo();
+                let key = (self.active_figure().id.clone(), 1u8);
+                let mut saved = self.linear_limits.get(&key).copied();
                 let value = {
                     let fig = self.active_figure_mut();
-                    fig.y_scale = if fig.y_scale == "Linear" {
-                        "Log".into()
-                    } else {
-                        "Linear".into()
-                    };
-                    if fig.y_scale == "Log" {
-                        let max = fig.y_range[1].max(1.0);
-                        if fig.y_range[0] <= 0.0 {
-                            fig.y_range[0] = (max * 0.01).max(1e-3);
-                        }
-                        if fig.y_range[1] <= fig.y_range[0] {
-                            fig.y_range[1] = fig.y_range[0] * 10.0;
-                        }
-                    }
+                    crate::toggle_axis_scale(&mut fig.y_scale, &mut fig.y_range, &mut saved);
                     fig.y_scale.clone()
                 };
+                if let Some(range) = saved {
+                    self.linear_limits.insert(key, range);
+                }
                 self.bridge_best_effort("graph.apply", json!({"fields": {"y_scale": value}}));
                 self.mark_dirty();
             }
@@ -896,41 +904,63 @@ impl GraphMatrixApp {
         match action {
             PickerAction::JournalPreset => {
                 self.push_undo();
-                let mut preset_name = "Default".to_string();
                 let lower = choice.to_lowercase();
-                if lower.contains("nature") {
-                    preset_name = if lower.contains('2') || lower.contains("double") || lower.contains("two") {
-                        "Nature (double column)".into()
+                let double = lower.contains('2')
+                    || lower.contains("double")
+                    || lower.contains("two");
+                let (preset_name, width_mm, height_mm, dpi) = if lower.contains("nature") {
+                    if double {
+                        ("Nature (double column)", 183.0, 120.0, 600)
                     } else {
-                        "Nature (single column)".into()
-                    };
+                        ("Nature (single column)", 89.0, 70.0, 600)
+                    }
                 } else if lower.contains("science") {
-                    preset_name = if lower.contains('2') || lower.contains("double") || lower.contains("two") {
-                        "Science (double column)".into()
+                    if double {
+                        ("Science (double column)", 120.0, 90.0, 600)
                     } else {
-                        "Science (single column)".into()
-                    };
+                        ("Science (single column)", 55.0, 45.0, 600)
+                    }
                 } else if lower.contains("ieee") {
-                    preset_name = if lower.contains('2') || lower.contains("double") || lower.contains("two") {
-                        "IEEE (double column)".into()
+                    if double {
+                        ("IEEE (double column)", 181.0, 120.0, 600)
                     } else {
-                        "IEEE (single column)".into()
-                    };
+                        ("IEEE (single column)", 88.0, 66.0, 600)
+                    }
                 } else if lower.contains("aps") {
-                    preset_name = "APS (single column)".into();
-                }
+                    ("APS (single column)", 85.0, 65.0, 600)
+                } else {
+                    ("Default", 100.0, 75.0, 300)
+                };
                 {
                     let fig = self.active_figure_mut();
                     fig.journal = choice.clone();
-                    if lower.contains('2') || lower.contains("double") || lower.contains("two") {
-                        fig.width_mm = 180.0;
-                    } else {
-                        fig.width_mm = 90.0;
-                    }
+                    fig.width_mm = width_mm;
+                    fig.height_mm = height_mm;
+                    fig.dpi = dpi;
+                    let style = fig
+                        .paper_label
+                        .split('·')
+                        .next()
+                        .map(|s| s.trim())
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("Light");
+                    fig.paper_label = format!("{style} · {width_mm:.0} × {height_mm:.0} mm");
                 }
                 self.bridge_best_effort("journal.apply", json!({"name": preset_name}));
+                self.bridge_best_effort(
+                    "graph.apply",
+                    json!({"fields": {
+                        "journal": choice,
+                        "width_mm": width_mm,
+                        "height_mm": height_mm,
+                        "dpi": dpi,
+                        "paper_label": self.active_figure().paper_label,
+                    }}),
+                );
                 self.mark_dirty();
-                self.status_message = Some(format!("Journal preset → {choice}"));
+                self.status_message = Some(format!(
+                    "Journal preset → {choice} · {width_mm:.0} × {height_mm:.0} mm · {dpi} DPI"
+                ));
             }
             PickerAction::PlotTheme => {
                 self.push_undo();
@@ -975,8 +1005,21 @@ impl GraphMatrixApp {
                         fig.height_mm = 120.0;
                     }
                 }
+                self.bridge_best_effort(
+                    "graph.apply",
+                    json!({"fields": {
+                        "paper_label": choice,
+                        "width_mm": self.active_figure().width_mm,
+                        "height_mm": self.active_figure().height_mm,
+                    }}),
+                );
                 self.mark_dirty();
-                self.status_message = Some(format!("Paper → {choice}"));
+                self.status_message = Some(format!(
+                    "Paper → {} · {} × {} mm",
+                    choice,
+                    self.active_figure().width_mm as i32,
+                    self.active_figure().height_mm as i32
+                ));
             }
             PickerAction::GraphType => {
                 self.push_undo();
@@ -1442,6 +1485,37 @@ impl GraphMatrixApp {
         self.bridge_best_effort("graph.remove_refline", json!({"index": idx}));
         self.mark_dirty();
         self.status_message = Some("Deleted reference line".into());
+        cx.notify();
+    }
+
+    pub(crate) fn begin_legend_opacity(&mut self, value: f64, cx: &mut Context<Self>) {
+        if !self.has_graph() {
+            return;
+        }
+        if let Some(edit) = self.editing.take() {
+            self.commit_edit(edit, cx);
+        }
+        self.push_undo();
+        self.opacity_drag = true;
+        self.set_legend_opacity(value, cx);
+    }
+
+    pub(crate) fn set_legend_opacity(&mut self, value: f64, cx: &mut Context<Self>) {
+        if !self.has_graph() {
+            return;
+        }
+        let value = value.clamp(0.0, 1.0);
+        let fig = self.active_figure_mut();
+        if (fig.legend_bg_opacity - value).abs() < 1e-4 {
+            return;
+        }
+        fig.legend_bg_opacity = value;
+        self.bridge_best_effort(
+            "graph.apply",
+            json!({"fields": {"legend_bg_opacity": value}}),
+        );
+        self.mark_dirty();
+        self.status_message = Some(format!("Legend background opacity → {:.0}%", value * 100.0));
         cx.notify();
     }
 

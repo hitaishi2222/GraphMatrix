@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 gpui.workspace = true
+gpui-component.workspace = true
 gm-bridge = { path = "../gm-bridge" }
 serde_json.workspace = true
 gm-ui = { path = "../gm-ui" }

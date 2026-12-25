@@ -91,6 +91,15 @@ class FormulaError(ValueError):
     pass
 
 
+def _column_letter(index: int) -> str:
+    letters = ""
+    index += 1
+    while index:
+        index, rem = divmod(index - 1, 26)
+        letters = chr(65 + rem) + letters
+    return letters
+
+
 def _check(node: ast.AST) -> None:
     if not isinstance(node, _ALLOWED_NODES):
         raise FormulaError(f"disallowed syntax: {type(node).__name__}")
@@ -113,6 +122,8 @@ def evaluate_column_formula(
     expression = expression.strip()
     if expression.startswith("="):
         expression = expression[1:]
+    # Spreadsheet-style caret power (`X^2`) alongside Python `**`.
+    expression = expression.replace("^", "**")
     try:
         tree = ast.parse(expression, mode="eval")
     except SyntaxError as exc:
@@ -122,8 +133,10 @@ def evaluate_column_formula(
     env: dict[str, object] = dict(_FUNCTIONS)
     if sheet is not None:
         for index, column in enumerate(sheet.columns):
-            env[column.name] = column.float_data()
-            env[f"C{index + 1}"] = column.float_data()  # positional alias
+            data = column.float_data()
+            env[column.name] = data
+            env[f"C{index + 1}"] = data  # positional alias
+            env[_column_letter(index)] = data  # spreadsheet column letter
     env.update(variables or {})
     env["n"] = n
 

@@ -103,6 +103,7 @@
       1.0
     ],
     "show_legend": true,
+    "show_grid": true,
     "show_minor_ticks": true,
     "show_y_axis": true,
     "annotation": {

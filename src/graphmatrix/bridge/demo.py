@@ -195,6 +195,7 @@ def build() -> dict:
         "x_range": [0.0, 10.0],
         "y_range": [-1.0, 1.0],
         "show_legend": True,
+        "show_grid": True,
         "show_minor_ticks": True,
         "show_y_axis": True,
         "annotation": {

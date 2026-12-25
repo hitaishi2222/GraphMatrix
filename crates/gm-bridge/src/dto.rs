@@ -105,6 +105,22 @@ pub struct ScriptRef {
     pub meta: String,
 }
 
+fn default_true() -> bool {
+    true
+}
+
+fn default_legend_x() -> f64 {
+    486.0
+}
+
+fn default_legend_y() -> f64 {
+    88.0
+}
+
+fn default_legend_opacity() -> f64 {
+    1.0
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Figure {
     #[serde(default)]
@@ -115,6 +131,10 @@ pub struct Figure {
     pub title: String,
     #[serde(default)]
     pub subtitle: String,
+    #[serde(default = "default_true")]
+    pub show_title: bool,
+    #[serde(default = "default_true")]
+    pub show_subtitle: bool,
     #[serde(default)]
     pub graph_type: String,
     #[serde(default)]
@@ -141,6 +161,36 @@ pub struct Figure {
     pub y_range: [f64; 2],
     #[serde(default)]
     pub show_legend: bool,
+    #[serde(default = "default_true")]
+    pub legend_border: bool,
+    #[serde(default = "default_legend_x")]
+    pub legend_x: f64,
+    #[serde(default = "default_legend_y")]
+    pub legend_y: f64,
+    #[serde(default = "default_legend_opacity")]
+    pub legend_bg_opacity: f64,
+    #[serde(default = "default_true")]
+    pub show_grid: bool,
+    #[serde(default)]
+    pub tick_font: String,
+    #[serde(default)]
+    pub tick_size: f32,
+    #[serde(default)]
+    pub label_font: String,
+    #[serde(default)]
+    pub label_size: f32,
+    #[serde(default)]
+    pub title_font: String,
+    #[serde(default)]
+    pub title_size: f32,
+    #[serde(default)]
+    pub subtitle_font: String,
+    #[serde(default)]
+    pub subtitle_size: f32,
+    #[serde(default)]
+    pub x_tick_count: u32,
+    #[serde(default)]
+    pub y_tick_count: u32,
     #[serde(default)]
     pub show_minor_ticks: bool,
     #[serde(default)]

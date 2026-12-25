@@ -3,14 +3,14 @@
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, Div, FontWeight, IntoElement, ParentElement, Rgba, SharedString, Styled, div, px,
-    rgb,
+    AnyElement, Div, Entity, FontWeight, IntoElement, ParentElement, Rgba, SharedString, Styled,
+    div, px, rgb,
 };
 
 use gm_bridge::{Console, ConsoleBlock};
 use gm_ui::{
-    ActionDispatch, BadgeTone, FONT_MONO, FONT_SANS, Theme, badge, click_action, icon, micro_small,
-    one_line,
+    ActionDispatch, BadgeTone, FONT_MONO, FONT_SANS, TextInputState, Theme, badge, click_action,
+    icon, micro_small, one_line,
 };
 
 fn panel_header(
@@ -40,7 +40,14 @@ fn panel_header(
     row
 }
 
-fn scripts_panel(c: &Console, th: Theme, dispatch: &ActionDispatch, filter: &str) -> Div {
+fn scripts_panel(
+    c: &Console,
+    th: Theme,
+    dispatch: &ActionDispatch,
+    filter: &str,
+    filter_focused: bool,
+    input_state: Option<&Entity<TextInputState>>,
+) -> Div {
     let mut list = div().flex().flex_col().pt(px(4.0));
     let mut current_group = "";
     let q = filter.trim().to_lowercase();
@@ -298,26 +305,42 @@ fn scripts_panel(c: &Console, th: Theme, dispatch: &ActionDispatch, filter: &str
                         .gap(px(7.0))
                         .px(px(8.0))
                         .child(icon("search", 13.0, th.text_tertiary()))
-                        .child(
-                            div()
+                        .child({
+                            let mut field = div()
                                 .id("con-filter")
                                 .cursor_pointer()
                                 .on_click(click_action(dispatch, "con.field:filter"))
-                                .child(one_line(
-                                    if filter.is_empty() {
-                                        "Filter scripts…".to_string()
-                                    } else {
-                                        format!("{filter}|")
-                                    },
-                                    11.0,
-                                    400.0,
-                                    if filter.is_empty() {
-                                        th.text_tertiary()
-                                    } else {
-                                        th.text_primary()
-                                    },
-                                )),
-                        ),
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(1.0));
+                            if filter_focused {
+                                if let Some(state) = input_state {
+                                    field = field.child(gm_ui::active_input(state, th, false, 11.0));
+                                } else {
+                                    field = field
+                                        .font_family(FONT_SANS)
+                                        .text_size(px(11.0))
+                                        .text_color(th.text_primary())
+                                        .child(filter.to_string());
+                                }
+                            } else if filter.is_empty() {
+                                field = field
+                                    .font_family(FONT_SANS)
+                                    .text_size(px(11.0))
+                                    .font_weight(FontWeight(400.0))
+                                    .text_color(th.text_tertiary())
+                                    .child("Filter scripts…");
+                            } else {
+                                field = field
+                                    .font_family(FONT_SANS)
+                                    .text_size(px(11.0))
+                                    .font_weight(FontWeight(400.0))
+                                    .text_color(th.text_primary())
+                                    .child(filter.to_string());
+                            }
+                            field
+                        }),
                 ),
         )
         .child(div().flex_1().min_h(px(0.0)).overflow_hidden().child(list))
@@ -460,7 +483,13 @@ fn mono_table_row(cells: &[String], header: bool, th: Theme) -> Div {
     row
 }
 
-fn console_pane(c: &Console, th: Theme, dispatch: &ActionDispatch) -> Div {
+fn console_pane(
+    c: &Console,
+    th: Theme,
+    dispatch: &ActionDispatch,
+    input_focused: bool,
+    input_state: Option<&Entity<TextInputState>>,
+) -> Div {
     let header = div()
         .h(px(42.0))
         .w_full()
@@ -687,7 +716,21 @@ fn console_pane(c: &Console, th: Theme, dispatch: &ActionDispatch) -> Div {
                 .text_color(th.accent_text())
                 .child(">>>"),
         )
-        .child(
+        .child(if input_focused {
+            if let Some(state) = input_state {
+                gm_ui::active_input(state, th, true, 12.0).into_any_element()
+            } else {
+                div()
+                    .flex_1()
+                    .font_family(FONT_MONO)
+                    .text_size(px(12.0))
+                    .text_color(th.text_primary())
+                    .whitespace_nowrap()
+                    .overflow_hidden()
+                    .child(c.input.clone())
+                    .into_any_element()
+            }
+        } else {
             div()
                 .flex_1()
                 .font_family(FONT_MONO)
@@ -695,9 +738,9 @@ fn console_pane(c: &Console, th: Theme, dispatch: &ActionDispatch) -> Div {
                 .text_color(th.text_primary())
                 .whitespace_nowrap()
                 .overflow_hidden()
-                .child(c.input.clone()),
-        )
-        .child(div().w(px(2.0)).h(px(18.0)).bg(th.accent()))
+                .child(c.input.clone())
+                .into_any_element()
+        })
         .child(
             div()
                 .id("con-run")
@@ -1067,13 +1110,25 @@ fn session_panel(c: &Console, th: Theme, dispatch: &ActionDispatch) -> Div {
 }
 
 pub fn render(c: &Console, th: Theme, dispatch: &ActionDispatch, filter: &str) -> Div {
+    render_with_focus(c, th, dispatch, filter, false, false, None)
+}
+
+pub fn render_with_focus(
+    c: &Console,
+    th: Theme,
+    dispatch: &ActionDispatch,
+    filter: &str,
+    filter_focused: bool,
+    input_focused: bool,
+    input_state: Option<&Entity<TextInputState>>,
+) -> Div {
     div()
         .size_full()
         .flex()
         .flex_row()
         .overflow_hidden()
         .bg(th.bg_base())
-        .child(scripts_panel(c, th, dispatch, filter))
-        .child(console_pane(c, th, dispatch))
+        .child(scripts_panel(c, th, dispatch, filter, filter_focused, input_state))
+        .child(console_pane(c, th, dispatch, input_focused, input_state))
         .child(session_panel(c, th, dispatch))
 }

@@ -46,7 +46,8 @@ pub fn palette_items() -> Vec<PaletteItem> {
         PaletteItem { label: "Redo", hint: "⌘⇧Z", act: Act::Redo },
         PaletteItem { label: "Toggle properties panel", hint: "View", act: Act::ToggleInspector },
         PaletteItem { label: "Toggle data readout", hint: "View", act: Act::ToggleReadout },
-        PaletteItem { label: "Toggle canvas grid", hint: "View", act: Act::ToggleGrid },
+        PaletteItem { label: "Toggle plot grid", hint: "View", act: Act::TogglePlotGrid },
+        PaletteItem { label: "Toggle background grid", hint: "View", act: Act::ToggleBackgroundGrid },
         PaletteItem { label: "Toggle light/dark chrome", hint: "View", act: Act::ToggleTheme },
         PaletteItem { label: "Fit figure to window", hint: "⌘0", act: Act::ZoomFit },
         PaletteItem { label: "Run analysis", hint: "Analysis", act: Act::AnalysisRun },
@@ -1099,9 +1100,10 @@ impl GraphMatrixApp {
     pub(crate) fn worksheet_apply_formula(&mut self, expression: &str, cx: &mut Context<Self>) {
         let expr = expression.trim().to_string();
         if expr.is_empty() {
+            self.status_message = Some("Formula error: formula is empty".into());
+            cx.notify();
             return;
         }
-        self.push_undo();
         let col_idx = self.selected_column_index();
         let sheet_name = self.snapshot.worksheet.sheet.clone();
         let col_name = self
@@ -1118,20 +1120,41 @@ impl GraphMatrixApp {
             .get(col_idx)
             .map(|c| c.letter.clone())
             .unwrap_or_else(|| "B".into());
-        // Ask the bridge first (it evaluates with numpy); fall back to a
-        // lightweight single-variable evaluator in Rust.
-        let mut values: Vec<f64> = Vec::new();
-        if let Ok(result) = self.rpc(
+        // Ask the bridge first (it evaluates with numpy); fall back to the
+        // built-in evaluator for demo mode and bridge failures.
+        let mut values: Option<Vec<f64>> = None;
+        let mut bridge_error: Option<String> = None;
+        match self.rpc(
             "worksheet.formula",
             json!({ "formula": expr, "column": col_letter, "sheet": format!("{}/{}", self.snapshot.worksheet.book, sheet_name) }),
         ) {
-            if let Some(arr) = result.get("values").and_then(Value::as_array) {
-                values = arr.iter().filter_map(|v| v.as_f64()).collect();
+            Ok(result) => {
+                if let Some(arr) = result.get("values").and_then(Value::as_array) {
+                    let parsed: Vec<f64> = arr.iter().filter_map(|v| v.as_f64()).collect();
+                    if !parsed.is_empty() {
+                        values = Some(parsed);
+                    }
+                }
             }
+            Err(err) => bridge_error = Some(err),
         }
-        if values.is_empty() {
-            values = self.eval_formula_local(&expr);
-        }
+        let values = match values {
+            Some(values) => values,
+            None => match self.eval_formula_local(&expr) {
+                Ok(values) => values,
+                Err(local_err) => {
+                    let msg = if bridge_error.is_some() && !local_err.contains("unknown name") {
+                        bridge_error.unwrap_or(local_err)
+                    } else {
+                        local_err
+                    };
+                    self.status_message = Some(format!("Formula error: {msg}"));
+                    cx.notify();
+                    return;
+                }
+            },
+        };
+        self.push_undo();
         let decimals = self
             .snapshot
             .worksheet
@@ -1169,14 +1192,19 @@ impl GraphMatrixApp {
         cx.notify();
     }
 
-    pub(crate) fn eval_formula_local(&self, expr: &str) -> Vec<f64> {
-        // Minimal evaluator for expressions like `=0.9*exp(-0.25*A12)`:
-        // per-row substitution of column references then arithmetic via a
-        // tiny recursive-descent parser. Falls back to column scaling.
+    pub(crate) fn eval_formula_local(&self, expr: &str) -> Result<Vec<f64>, String> {
+        // Per-row evaluator for column formulas: resolve column names/letters
+        // to the current row's value, then parse the arithmetic expression.
         let body = expr.trim_start_matches('=').trim();
+        if body.is_empty() {
+            return Err("formula is empty".into());
+        }
         let rows = &self.snapshot.worksheet.rows;
-        let mut out = Vec::new();
-        for (row_i, row) in rows.iter().enumerate() {
+        if rows.is_empty() {
+            return Err("worksheet has no rows".into());
+        }
+        let mut out = Vec::with_capacity(rows.len());
+        for row in rows {
             let mut col_values: std::collections::HashMap<String, f64> =
                 std::collections::HashMap::new();
             for (c_idx, col) in self.snapshot.worksheet.columns.iter().enumerate() {
@@ -1185,15 +1213,19 @@ impl GraphMatrixApp {
                     .get(c_idx)
                     .cloned()
                     .unwrap_or_default()
+                    .trim()
                     .parse::<f64>()
                     .unwrap_or(0.0);
-                col_values.insert(col.letter.clone(), val);
+                col_values.insert(col.name.to_uppercase(), val);
+                col_values.insert(col.letter.to_uppercase(), val);
+                col_values.insert(format!("C{}", c_idx + 1), val);
             }
-            let replaced = substitute_formula_refs(body, &col_values);
-            let value = eval_expr(&replaced).unwrap_or(row_i as f64);
+            let replaced = substitute_formula_refs(body, &col_values)?;
+            let value = eval_expr(&replaced)
+                .ok_or_else(|| "invalid formula syntax".to_string())?;
             out.push(value);
         }
-        out
+        Ok(out)
     }
 
     pub(crate) fn worksheet_apply_column_field(
@@ -2502,7 +2534,13 @@ impl GraphMatrixApp {
         fig.y_scale = "Linear".into();
         fig.x_range = [0.0, 10.0];
         fig.y_range = [-1.0, 1.0];
+        fig.show_title = true;
+        fig.show_subtitle = true;
         fig.show_legend = true;
+        fig.legend_border = true;
+        fig.legend_x = 486.0;
+        fig.legend_y = 88.0;
+        fig.legend_bg_opacity = 1.0;
         fig.show_minor_ticks = true;
         fig.show_y_axis = true;
         fig.layer_name = "Layer 1".into();
@@ -2588,15 +2626,33 @@ impl GraphMatrixApp {
         }
         self.figures.push(fig);
         self.sync_figures();
+        let created = self.active_figure().clone();
         self.bridge_best_effort(
             "graph.create",
             json!({
                 "name": graph_name,
                 "title": graph_name,
                 "graph_type": "simple",
-                "x_label": self.active_figure().x_label,
-                "y_label": self.active_figure().y_label,
+                "x_label": created.x_label,
+                "y_label": created.y_label,
             }),
+        );
+        self.bridge_best_effort(
+            "graph.apply",
+            json!({"fields": {
+                "title": created.title,
+                "subtitle": created.subtitle,
+                "journal": created.journal,
+                "paper_label": created.paper_label,
+                "width_mm": created.width_mm,
+                "height_mm": created.height_mm,
+                "dpi": created.dpi,
+                "show_title": created.show_title,
+                "show_subtitle": created.show_subtitle,
+                "legend_border": created.legend_border,
+                "legend_x": created.legend_x,
+                "legend_y": created.legend_y,
+            }}),
         );
         if plot_added {
             let x_name = self.snapshot.worksheet.columns.get(x_idx).map(|c| c.name.clone()).unwrap_or_else(|| "X".into());
@@ -2663,6 +2719,7 @@ impl GraphMatrixApp {
     pub(crate) fn begin_edit_target(&mut self, target: EditTarget) {
         match &target {
             EditTarget::FigureTitle => self.start_edit(target, self.active_figure().title.clone(), false, false),
+            EditTarget::FigureSubtitle => self.start_edit(target, self.active_figure().subtitle.clone(), false, false),
             EditTarget::FigureXLabel => self.start_edit(target, self.active_figure().x_label.clone(), false, false),
             EditTarget::FigureYLabel => self.start_edit(target, self.active_figure().y_label.clone(), false, false),
             EditTarget::FigureXMin => self.start_edit(target, format!("{}", self.active_figure().x_range[0]), true, true),
@@ -2831,7 +2888,14 @@ impl GraphMatrixApp {
         let text = edit.text.clone();
         match edit.target {
             EditTarget::FigureTitle => {
-                self.active_figure_mut().title = text;
+                let fig = self.active_figure_mut();
+                fig.show_title = !text.trim().is_empty();
+                fig.title = text;
+            }
+            EditTarget::FigureSubtitle => {
+                let fig = self.active_figure_mut();
+                fig.show_subtitle = !text.trim().is_empty();
+                fig.subtitle = text;
             }
             EditTarget::FigureXLabel => {
                 self.active_figure_mut().x_label = text;
@@ -2960,7 +3024,28 @@ impl GraphMatrixApp {
     pub(crate) fn commit_edit(&mut self, edit: InlineEdit, cx: &mut Context<Self>) {
         match &edit.target {
             EditTarget::FigureTitle => {
-                self.bridge_best_effort("graph.apply", json!({"fields": {"title": edit.text}}));
+                self.bridge_best_effort(
+                    "graph.apply",
+                    json!({"fields": {"title": edit.text, "show_title": !edit.text.trim().is_empty()}}),
+                );
+            }
+            EditTarget::FigureSubtitle => {
+                self.bridge_best_effort(
+                    "graph.apply",
+                    json!({"fields": {"subtitle": edit.text, "show_subtitle": !edit.text.trim().is_empty()}}),
+                );
+            }
+            EditTarget::PlotLegend(i) => {
+                self.bridge_best_effort(
+                    "graph.update_plot",
+                    json!({"index": i, "legend": edit.text}),
+                );
+            }
+            EditTarget::PlotColor(i) => {
+                self.bridge_best_effort(
+                    "graph.update_plot",
+                    json!({"index": i, "color": edit.text}),
+                );
             }
             EditTarget::FigureXLabel => {
                 self.bridge_best_effort("graph.apply", json!({"fields": {"x_label": edit.text}}));
@@ -3084,35 +3169,59 @@ impl GraphMatrixApp {
 fn substitute_formula_refs(
     expr: &str,
     columns: &std::collections::HashMap<String, f64>,
-) -> String {
+) -> Result<String, String> {
     let chars: Vec<char> = expr.chars().collect();
     let mut out = String::new();
     let mut i = 0;
     while i < chars.len() {
         let ch = chars[i];
-        if ch.is_ascii_alphabetic() {
+        if ch.is_ascii_alphabetic() || ch == '_' {
             let start = i;
+            i += 1;
             while i < chars.len() && (chars[i].is_ascii_alphanumeric() || chars[i] == '_') {
                 i += 1;
             }
-            // Include a trailing row number in the same token (A12).
             let word: String = chars[start..i].iter().collect();
-            let letters: String = word.chars().take_while(|c| c.is_ascii_alphabetic()).collect();
             let next_non_space = chars[i..].iter().find(|c| !c.is_whitespace()).copied();
             let is_function = next_non_space == Some('(');
-            if !is_function {
-                if let Some(value) = columns.get(&letters.to_uppercase()) {
+            if is_function {
+                let lower = word.to_ascii_lowercase();
+                if !matches!(
+                    lower.as_str(),
+                    "exp" | "sin" | "cos" | "tan" | "sqrt" | "log" | "ln" | "log10" | "abs"
+                ) {
+                    return Err(format!("unknown function: {word}"));
+                }
+                out.push_str(&word);
+                continue;
+            }
+            let upper = word.to_ascii_uppercase();
+            if let Some(value) = columns.get(&upper) {
+                out.push_str(&format!("({value})"));
+                continue;
+            }
+            // Include a trailing row number in the same token (A12).
+            let letters: String = word.chars().take_while(|c| c.is_ascii_alphabetic()).collect();
+            if letters.len() < word.len() {
+                if let Some(value) = columns.get(&letters.to_ascii_uppercase()) {
                     out.push_str(&format!("({value})"));
                     continue;
                 }
             }
-            out.push_str(&word);
-        } else {
-            out.push(ch);
-            i += 1;
+            if upper == "PI" {
+                out.push_str(&std::f64::consts::PI.to_string());
+                continue;
+            }
+            if upper == "E" {
+                out.push_str(&std::f64::consts::E.to_string());
+                continue;
+            }
+            return Err(format!("unknown name: {word}"));
         }
+        out.push(ch);
+        i += 1;
     }
-    out
+    Ok(out)
 }
 
 fn eval_expr(expr: &str) -> Option<f64> {
@@ -3250,7 +3359,7 @@ mod tests {
     fn formula_evaluator_handles_columns_and_functions() {
         let mut cols = std::collections::HashMap::new();
         cols.insert("A".to_string(), 2.0);
-        let expr = substitute_formula_refs("0.5*exp(-0.25*A12)+sin(2*A)", &cols);
+        let expr = substitute_formula_refs("0.5*exp(-0.25*A12)+sin(2*A)", &cols).unwrap();
         let value = eval_expr(&expr).expect("formula evaluates");
         let expected = 0.5 * (-0.5_f64).exp() + (4.0_f64).sin();
         assert!((value - expected).abs() < 1e-6);
@@ -3260,8 +3369,21 @@ mod tests {
     fn formula_evaluator_does_not_replace_function_names() {
         let mut cols = std::collections::HashMap::new();
         cols.insert("SIN".to_string(), 3.0);
-        let expr = substitute_formula_refs("sin(A)", &cols);
+        cols.insert("A".to_string(), 2.0);
+        let expr = substitute_formula_refs("sin(A)", &cols).unwrap();
         assert!(expr.contains("sin("));
+    }
+
+    #[test]
+    fn formula_resolves_column_names_and_rejects_unknown() {
+        let mut cols = std::collections::HashMap::new();
+        cols.insert("Y1".to_string(), 3.0);
+        cols.insert("A".to_string(), 3.0);
+        let by_name = substitute_formula_refs("Y1^2", &cols).unwrap();
+        assert_eq!(eval_expr(&by_name), Some(9.0));
+        let by_letter = substitute_formula_refs("A^2", &cols).unwrap();
+        assert_eq!(eval_expr(&by_letter), Some(9.0));
+        assert!(substitute_formula_refs("Z^2", &cols).is_err());
     }
 
     #[test]
