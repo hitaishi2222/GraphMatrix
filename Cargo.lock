@@ -2126,7 +2126,7 @@ dependencies = [
 
 [[package]]
 name = "gm-analysis"
-version = "0.1.0"
+version = "0.0.3"
 dependencies = [
  "gm-bridge",
  "gm-figure",
@@ -2136,7 +2136,7 @@ dependencies = [
 
 [[package]]
 name = "gm-app"
-version = "0.1.0"
+version = "0.0.3"
 dependencies = [
  "gm-analysis",
  "gm-bridge",
@@ -2152,7 +2152,7 @@ dependencies = [
 
 [[package]]
 name = "gm-bridge"
-version = "0.1.0"
+version = "0.0.3"
 dependencies = [
  "serde",
  "serde_json",
@@ -2161,7 +2161,7 @@ dependencies = [
 
 [[package]]
 name = "gm-console"
-version = "0.1.0"
+version = "0.0.3"
 dependencies = [
  "gm-bridge",
  "gm-ui",
@@ -2170,7 +2170,7 @@ dependencies = [
 
 [[package]]
 name = "gm-figure"
-version = "0.1.0"
+version = "0.0.3"
 dependencies = [
  "gm-bridge",
  "gm-ui",
@@ -2179,7 +2179,7 @@ dependencies = [
 
 [[package]]
 name = "gm-timeline"
-version = "0.1.0"
+version = "0.0.3"
 dependencies = [
  "gm-bridge",
  "gm-ui",
@@ -2188,7 +2188,7 @@ dependencies = [
 
 [[package]]
 name = "gm-ui"
-version = "0.1.0"
+version = "0.0.3"
 dependencies = [
  "gpui",
  "gpui-component",
@@ -2197,7 +2197,7 @@ dependencies = [
 
 [[package]]
 name = "gm-worksheet"
-version = "0.1.0"
+version = "0.0.3"
 dependencies = [
  "gm-bridge",
  "gm-ui",
@@ -2546,7 +2546,7 @@ dependencies = [
 
 [[package]]
 name = "graphmatrix-gpui"
-version = "0.1.0"
+version = "0.0.3"
 dependencies = [
  "anyhow",
  "gm-app",

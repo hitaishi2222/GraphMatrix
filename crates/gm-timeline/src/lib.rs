@@ -1,7 +1,8 @@
 //! Timeline workspace: branching undo history tree and selected step details.
 
 use gpui::prelude::*;
-use gpui::{AnyElement, Div, Entity, FontWeight, IntoElement, ParentElement, Styled, div, px};
+use gpui::{AnyElement, Div, Entity, FontWeight, IntoElement, ParentElement, Styled, div};
+use gm_ui::px;
 
 use gm_bridge::{Timeline, TimelineStep, UsedBy};
 use gm_ui::{

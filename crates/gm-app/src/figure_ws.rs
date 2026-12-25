@@ -3,8 +3,9 @@
 use gpui::prelude::*;
 use gpui::{
     AnyElement, Div, FontWeight, Hsla, IntoElement, MouseButton, ParentElement, SharedString,
-    Stateful, Styled, div, px, relative, rgb,
+    Stateful, Styled, div, relative, rgb,
 };
+use gm_ui::px;
 use std::rc::Rc;
 use gm_ui::ActionDispatch;
 
@@ -95,6 +96,7 @@ pub(crate) fn calibration_figure(base: &Figure) -> Figure {
                 })
                 .collect(),
             hidden: false,
+            fill: false,
         };
     fig.plots = vec![
         make(
@@ -350,20 +352,20 @@ impl GraphMatrixApp {
                 .into_any_element();
         }
         let fig = self.display_figure();
+        let page_z = self.page_scale();
         let opts = FigureRenderOptions {
             selected: self.selected_annotation,
             show_readout: self.show_readout,
             editing: self.annotation_editing.is_some(),
             edit_text: self.annotation_editing.clone(),
             handle_labels: false,
-            page_scale: self.page_zoom,
+            page_scale: page_z,
         };
-        let page_z = self.page_zoom;
         let (paper_px_w, paper_px_h) = gm_figure::paper_size(&fig);
         let page_w = paper_px_w * page_z;
         let page_h = paper_px_h * page_z;
         let page_left = (self.canvas_width - page_w) * 0.5 + self.page_pan.0;
-        let page_top = 362.0 - page_h * 0.5 + self.page_pan.1;
+        let page_top = (self.canvas_height - page_h) * 0.5 + self.page_pan.1;
 
         // Graph tabs.
         let mut tabs = div()
@@ -1502,6 +1504,37 @@ impl GraphMatrixApp {
                     )
                     .child(
                         div()
+                            .id(SharedString::from(format!("legend-fill-{i}")))
+                            .size(px(22.0))
+                            .rounded(px(4.0))
+                            .border_1()
+                            .border_color(if fig.plots.get(plot_idx).map(|p| p.fill).unwrap_or(false) {
+                                th.accent_border()
+                            } else {
+                                th.border_subtle()
+                            })
+                            .bg(if fig.plots.get(plot_idx).map(|p| p.fill).unwrap_or(false) {
+                                th.accent_soft()
+                            } else {
+                                th.bg_input()
+                            })
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .on_click(on_ui(cx, format!("fig.plot_fill:{plot_idx}")))
+                            .child(icon(
+                                "paint-bucket",
+                                12.0,
+                                if fig.plots.get(plot_idx).map(|p| p.fill).unwrap_or(false) {
+                                    th.accent_text()
+                                } else {
+                                    th.text_tertiary()
+                                },
+                            )),
+                    )
+                    .child(
+                        div()
                             .id(SharedString::from(format!("legend-label-{i}")))
                             .cursor_pointer()
                             .on_click(on_ui(cx, format!("fig.plot:{plot_idx}")))
@@ -1785,14 +1818,27 @@ impl GraphMatrixApp {
             Some(EditTarget::FillStep) => Some("fill_step"),
             _ => None,
         };
-        let main = gm_worksheet::render_main_with_focus(
+        let main = gm_worksheet::render_main_scrolled(
             &self.snapshot.worksheet,
             th,
             &dispatch,
             formula_focused,
             editing_cell,
             Some(&self.text_input),
+            self.ws_scroll_y,
+            self.ws_scroll_x,
         );
+        let main = div()
+            .id("worksheet-main")
+            .flex_1()
+            .min_w(px(0.0))
+            .h_full()
+            .flex()
+            .flex_col()
+            .on_scroll_wheel(cx.listener(|this, event, window, cx| {
+                this.handle_worksheet_scroll(event, window, cx);
+            }))
+            .child(main);
         if self.inspector_open {
             div()
                 .flex_1()

@@ -2,8 +2,9 @@
 
 use gpui::{
     Background, Bounds, ContentMask, FontWeight, Hsla, IntoElement, ParentElement, PathBuilder,
-    Pixels, Point, Styled, Window, canvas, div, point, px, rgb, rgba, size, svg,
+    Pixels, Point, Styled, Window, canvas, div, point, rgb, rgba, size, svg,
 };
+use gm_ui::px;
 
 use gm_bridge::{Figure, Plot};
 use gm_ui::{FONT_MONO, FONT_SANS, Theme};
@@ -122,6 +123,7 @@ pub fn paint_marker_at(
     fill: gpui::Rgba,
     stroke_w: Pixels,
 ) {
+    // `center`, `radius` and `stroke_w` are already window pixels.
     let cx = center.x.to_f64() as f32;
     let cy = center.y.to_f64() as f32;
     let r = radius.to_f64().max(1.0) as f32;
@@ -135,8 +137,8 @@ pub fn paint_marker_at(
             };
             for (a, b) in pairs {
                 let mut builder = PathBuilder::stroke(stroke_w);
-                builder.move_to(point(px(a.0), px(a.1)));
-                builder.line_to(point(px(b.0), px(b.1)));
+                builder.move_to(point(gpui::px(a.0), gpui::px(a.1)));
+                builder.line_to(point(gpui::px(b.0), gpui::px(b.1)));
                 if let Ok(path) = builder.build() {
                     window.paint_path(path, color);
                 }
@@ -147,9 +149,9 @@ pub fn paint_marker_at(
             let mut fill_builder = PathBuilder::fill();
             for (i, (x, y)) in pts.iter().enumerate() {
                 if i == 0 {
-                    fill_builder.move_to(point(px(*x), px(*y)));
+                    fill_builder.move_to(point(gpui::px(*x), gpui::px(*y)));
                 } else {
-                    fill_builder.line_to(point(px(*x), px(*y)));
+                    fill_builder.line_to(point(gpui::px(*x), gpui::px(*y)));
                 }
             }
             fill_builder.close();
@@ -159,9 +161,9 @@ pub fn paint_marker_at(
             let mut stroke_builder = PathBuilder::stroke(stroke_w);
             for (i, (x, y)) in pts.iter().enumerate() {
                 if i == 0 {
-                    stroke_builder.move_to(point(px(*x), px(*y)));
+                    stroke_builder.move_to(point(gpui::px(*x), gpui::px(*y)));
                 } else {
-                    stroke_builder.line_to(point(px(*x), px(*y)));
+                    stroke_builder.line_to(point(gpui::px(*x), gpui::px(*y)));
                 }
             }
             stroke_builder.close();
@@ -181,8 +183,9 @@ pub fn paint_marker_in_bounds(
     width: f32,
     window: &mut Window,
 ) {
-    let w = bounds.size.width.to_f64() as f32;
-    let h = bounds.size.height.to_f64() as f32;
+    let scale = gm_ui::ui_scale();
+    let w = bounds.size.width.to_f64() as f32 / scale;
+    let h = bounds.size.height.to_f64() as f32 / scale;
     let center = point(
         bounds.origin.x + px(w * 0.5),
         bounds.origin.y + px(h * 0.5),
@@ -307,8 +310,8 @@ fn paint_plot(
                 }
             }
 
-            // Signal area: soft wash between the curve and the zero baseline.
-            if let Some(signal) = fig.plots.first() {
+            // Optional soft area fill between the series and the zero baseline.
+            if let Some(signal) = fig.plots.first().filter(|p| p.fill && !p.hidden) {
                 let fill_hex = hex(&signal.color, 0x0C8C93);
                 let baseline = layout.map(0.0, 0.0).1;
                 if signal.points.len() > 1 {
@@ -817,8 +820,9 @@ pub fn render_paper(fig: &Figure, _theme: Theme, opts: &FigureRenderOptions) -> 
             let glyph = canvas(
                 |_bounds, _window, _cx| (),
                 move |bounds, _state, window, _cx| {
-                    let w = bounds.size.width.to_f64() as f32;
-                    let h = bounds.size.height.to_f64() as f32;
+                    let scale = gm_ui::ui_scale();
+                    let w = bounds.size.width.to_f64() as f32 / scale;
+                    let h = bounds.size.height.to_f64() as f32 / scale;
                     let cy = bounds.origin.y + px(h * 0.5);
                     let mut builder = PathBuilder::stroke(px((2.0 * z).max(0.7)));
                     builder.move_to(point(bounds.origin.x, cy));
@@ -857,83 +861,86 @@ pub fn render_paper(fig: &Figure, _theme: Theme, opts: &FigureRenderOptions) -> 
         paper = paper.child(legend_el);
     }
 
-    // Annotation box + text + handles.
-    let ann = layout.annotation;
-    let ann_color = hex(&fig.annotation.color, 0x18222F);
-    let editing_text = if opts.editing {
-        opts.edit_text
-            .clone()
-            .unwrap_or_else(|| fig.annotation.text.clone())
-    } else {
-        render_math(&fig.annotation.text)
-    };
-    let mut ann_el = div()
-        .absolute()
-        .left(px(ann.x))
-        .top(px(ann.y))
-        .w(px(ann.w))
-        .h(px(ann.h))
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(px(2.0 * z))
-        .font_family(FONT_SANS)
-        .text_size(px(fig.annotation.size as f32 * z))
-        .font_weight(FontWeight(if fig.annotation.bold { 700.0 } else { 600.0 }))
-        .line_height(px(14.0 * z))
-        .text_color(rgb(ann_color))
-        .whitespace_nowrap()
-        .child(editing_text);
-    if opts.selected || opts.editing {
-        ann_el = ann_el
-            .bg(rgba(0x25AC9A14))
-            .border(px((if opts.editing { 1.5 } else { 1.25 }) * z))
-            .border_color(rgb(if opts.editing { 0x46DCC7 } else { 0x0E9C8C }));
-    }
-    if opts.editing {
-        ann_el = ann_el.child("");
-    }
-    paper = paper.child(ann_el);
+    // Annotation box + text + handles (only when an annotation exists).
+    if !fig.annotation.text.trim().is_empty() || opts.editing {
+        let ann = layout.annotation;
+        let ann_color = hex(&fig.annotation.color, 0x18222F);
+        let editing_text = if opts.editing {
+            opts.edit_text
+                .clone()
+                .unwrap_or_else(|| fig.annotation.text.clone())
+        } else {
+            render_math(&fig.annotation.text)
+        };
+        let mut ann_el = div()
+            .absolute()
+            .left(px(ann.x))
+            .top(px(ann.y))
+            .w(px(ann.w))
+            .h(px(ann.h))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(2.0 * z))
+            .font_family(FONT_SANS)
+            .text_size(px(fig.annotation.size as f32 * z))
+            .font_weight(FontWeight(if fig.annotation.bold { 700.0 } else { 600.0 }))
+            .line_height(px(14.0 * z))
+            .text_color(rgb(ann_color))
+            .whitespace_nowrap()
+            .child(editing_text);
+        if opts.selected || opts.editing {
+            ann_el = ann_el
+                .bg(rgba(0x25AC9A14))
+                .border(px((if opts.editing { 1.5 } else { 1.25 }) * z))
+                .border_color(rgb(if opts.editing { 0x46DCC7 } else { 0x0E9C8C }));
+        }
+        if opts.editing {
+            ann_el = ann_el.child("");
+        }
+        paper = paper.child(ann_el);
 
-    if opts.selected && !opts.editing {
-        // Eight resize handles.
-        let hs = 3.5 * z;
-        let handle_positions = [
-            (ann.x - hs, ann.y - hs),
-            (ann.x + ann.w * 0.5 - hs, ann.y - hs),
-            (ann.right() - hs, ann.y - hs),
-            (ann.x - hs, ann.y + ann.h * 0.5 - hs),
-            (ann.right() - hs, ann.y + ann.h * 0.5 - hs),
-            (ann.x - hs, ann.bottom() - hs),
-            (ann.x + ann.w * 0.5 - hs, ann.bottom() - hs),
-            (ann.right() - hs, ann.bottom() - hs),
-        ];
-        for (hx, hy) in handle_positions {
+        if opts.selected && !opts.editing {
+            // Eight resize handles.
+            let hs = 3.5 * z;
+            let handle_positions = [
+                (ann.x - hs, ann.y - hs),
+                (ann.x + ann.w * 0.5 - hs, ann.y - hs),
+                (ann.right() - hs, ann.y - hs),
+                (ann.x - hs, ann.y + ann.h * 0.5 - hs),
+                (ann.right() - hs, ann.y + ann.h * 0.5 - hs),
+                (ann.x - hs, ann.bottom() - hs),
+                (ann.x + ann.w * 0.5 - hs, ann.bottom() - hs),
+                (ann.right() - hs, ann.bottom() - hs),
+            ];
+            for (hx, hy) in handle_positions {
+                paper = paper.child(
+                    div()
+                        .absolute()
+                        .left(px(hx))
+                        .top(px(hy))
+                        .size(px(7.0 * z))
+                        .rounded(px(2.0 * z))
+                        .bg(rgb(style.paper_bg))
+                        .border(px(1.5 * z))
+                        .border_color(rgb(0x0E9C8C)),
+                );
+            }
+        }
+
+        if fig.annotation.leader {
+            let (px_x, px_y) = layout.map(fig.annotation.leader_x, fig.annotation.leader_y);
             paper = paper.child(
                 div()
                     .absolute()
-                    .left(px(hx))
-                    .top(px(hy))
-                    .size(px(7.0 * z))
-                    .rounded(px(2.0 * z))
-                    .bg(rgb(style.paper_bg))
-                    .border(px(1.5 * z))
-                    .border_color(rgb(0x0E9C8C)),
+                    .left(px(px_x - 3.0 * z))
+                    .top(px(px_y - 3.0 * z))
+                    .size(px(6.0 * z))
+                    .rounded_full()
+                    .bg(rgb(style.ink)),
             );
         }
-    }
 
-    if fig.annotation.leader {
-        let (px_x, px_y) = layout.map(fig.annotation.leader_x, fig.annotation.leader_y);
-        paper = paper.child(
-            div()
-                .absolute()
-                .left(px(px_x - 3.0 * z))
-                .top(px(px_y - 3.0 * z))
-                .size(px(6.0 * z))
-                .rounded_full()
-                .bg(rgb(style.ink)),
-        );
     }
 
     // Hover crosshair ring, value badges and data readout popover.
@@ -1088,8 +1095,9 @@ pub fn workspace_grid_canvas(theme: Theme) -> impl IntoElement {
     canvas(
         move |_bounds, _window, _cx| (),
         move |bounds, _state, window, _cx| {
-            let w = bounds.size.width.to_f64() as f32;
-            let h = bounds.size.height.to_f64() as f32;
+            let scale = gm_ui::ui_scale();
+            let w = bounds.size.width.to_f64() as f32 / scale;
+            let h = bounds.size.height.to_f64() as f32 / scale;
             let origin = bounds.origin;
             let mut minor_b = PathBuilder::stroke(px(1.0));
             let mut major_b = PathBuilder::stroke(px(1.0));

@@ -14,7 +14,7 @@ use std::collections::HashMap;
 use gpui::{
     App, Context, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent, KeyUpEvent,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Render, ScrollDelta,
-    ScrollWheelEvent, Styled, Window, WindowBounds, WindowOptions, div, prelude::*, px, size,
+    ScrollWheelEvent, Styled, Window, WindowBounds, WindowOptions, div, prelude::*, size,
 };
 
 use gm_bridge::{AppSnapshot, BridgeClient, Figure, Worksheet, demo_snapshot};
@@ -554,6 +554,7 @@ pub enum FormAction {
     ColumnDecimals,
     ColumnFormula,
     ColumnFill,
+    ColumnFillFormula,
     InsertColumnNamed,
     InsertRowsCount,
     AddHRefLine,
@@ -573,6 +574,8 @@ pub enum ConfirmAction {
 pub struct Preferences {
     pub wheel_zoom: bool,
     pub autosave: bool,
+    pub autosave_interval_min: u32,
+    pub ui_zoom: u32,
     pub discard_warnings: bool,
     pub export_dir: String,
     pub canvas_theme: String,
@@ -603,18 +606,18 @@ pub struct DragState {
 }
 
 /// Page pan needed to keep the point under `cursor` fixed while the whole
-/// page scales from `old_zoom` to `new_zoom`.
+/// page scales by `q` (new effective page scale / old effective page scale).
 fn anchored_page_zoom(
     paper_origin: (f32, f32),
-    old_zoom: f32,
+    paper_size: (f32, f32),
     old_pan: (f32, f32),
     cursor: (f32, f32),
-    new_zoom: f32,
+    q: f32,
 ) -> (f32, f32) {
-    let w = gm_figure::PAPER_W * old_zoom;
-    let h = gm_figure::PAPER_H * old_zoom;
-    let old_center = (paper_origin.0 + w * 0.5, paper_origin.1 + h * 0.5);
-    let q = new_zoom / old_zoom;
+    let old_center = (
+        paper_origin.0 + paper_size.0 * 0.5,
+        paper_origin.1 + paper_size.1 * 0.5,
+    );
     let new_center = (
         cursor.0 - (cursor.0 - old_center.0) * q,
         cursor.1 - (cursor.1 - old_center.1) * q,
@@ -661,6 +664,9 @@ pub struct GraphMatrixApp {
     pub pan_drag: Option<((f32, f32), (f64, f64))>,
     pub page_pan_drag: Option<((f32, f32), (f32, f32))>,
     pub canvas_width: f32,
+    pub canvas_height: f32,
+    pub ws_scroll_x: f32,
+    pub ws_scroll_y: f32,
     pub focus_handle: FocusHandle,
     pub editing: Option<InlineEdit>,
     pub modal: Option<Modal>,
@@ -722,7 +728,7 @@ pub fn open_app(snapshot: Option<AppSnapshot>, options: AppOptions, bridge: Opti
             let options_for_window = options.clone();
             let snapshot_for_window = snapshot.clone();
             let bridge = std::cell::RefCell::new(bridge);
-            let bounds = gpui::Bounds::centered(None, size(px(1440.0), px(900.0)), cx);
+            let bounds = gpui::Bounds::centered(None, size(gpui::px(1440.0), gpui::px(900.0)), cx);
             cx.open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -845,7 +851,7 @@ impl GraphMatrixApp {
                 _ => Workspace::Figure,
             });
         let export_format = options.format.unwrap_or(0).min(5);
-        Self {
+        let app = Self {
             snapshot,
             figures,
             empty_figure,
@@ -877,6 +883,9 @@ impl GraphMatrixApp {
             pan_drag: None,
             page_pan_drag: None,
             canvas_width: 916.0,
+            canvas_height: 752.0,
+            ws_scroll_x: 0.0,
+            ws_scroll_y: 0.0,
             focus_handle,
             editing: None,
             modal: None,
@@ -898,6 +907,8 @@ impl GraphMatrixApp {
             prefs: Preferences {
                 wheel_zoom: true,
                 autosave: true,
+                autosave_interval_min: 5,
+                ui_zoom: 100,
                 discard_warnings: true,
                 export_dir: String::new(),
                 canvas_theme: "classic-dark".into(),
@@ -914,7 +925,24 @@ impl GraphMatrixApp {
             _input_subscription: input_subscription,
             input_key: None,
             input_active: false,
+        };
+        if app.bridge.is_some() {
+            cx.spawn_in(window, async move |this, cx| {
+                loop {
+                    gpui::Timer::after(std::time::Duration::from_millis(40)).await;
+                    if this
+                        .update_in(cx, |app, window, cx| {
+                            app.poll_bridge_events(window, cx);
+                        })
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            })
+            .detach();
         }
+        app
     }
 
     pub fn theme(&self) -> Theme {
@@ -959,10 +987,61 @@ impl GraphMatrixApp {
         ((self.zoom as f32 / 100.0) * self.page_zoom * 100.0).round() as u32
     }
 
+    fn ensure_worksheet_selection_visible(&mut self, row: u32, col: u32) {
+        let row_pos = self
+            .snapshot
+            .worksheet
+            .rows
+            .iter()
+            .position(|r| r.index == row)
+            .unwrap_or_else(|| row.saturating_sub(1) as usize) as f32;
+        let row_top = row_pos * 24.0;
+        let view_h = (self.canvas_height + gm_ui::tokens::CANVAS_TAB_BAR
+            - 44.0
+            - 44.0
+            - 28.0
+            - 32.0
+            - 45.0)
+            .max(80.0);
+        if row_top < self.ws_scroll_y {
+            self.ws_scroll_y = row_top;
+        } else if row_top + 24.0 > self.ws_scroll_y + view_h {
+            self.ws_scroll_y = row_top + 24.0 - view_h;
+        }
+        let col_left = gm_worksheet::column_left(&self.snapshot.worksheet, col as usize);
+        let col_right = gm_worksheet::column_left(&self.snapshot.worksheet, col as usize + 1);
+        let view_w = self.canvas_width.max(100.0);
+        if col_left < self.ws_scroll_x {
+            self.ws_scroll_x = col_left;
+        } else if col_right > self.ws_scroll_x + view_w {
+            self.ws_scroll_x = col_right - view_w;
+        }
+        let max_y = (self.snapshot.worksheet.rows.len() as f32 * 24.0 - view_h).max(0.0);
+        self.ws_scroll_y = self.ws_scroll_y.clamp(0.0, max_y);
+        let content_w = gm_worksheet::column_left(
+            &self.snapshot.worksheet,
+            self.snapshot.worksheet.columns.len(),
+        );
+        let max_x = (content_w - view_w).max(0.0);
+        self.ws_scroll_x = self.ws_scroll_x.clamp(0.0, max_x);
+    }
+
+    /// Scale that fits the paper to roughly 70% of the available canvas width.
+    fn page_fit_scale(&self) -> f32 {
+        let (paper_w, _) = gm_figure::paper_size(self.active_figure());
+        (self.canvas_width * 0.70 / paper_w.max(1.0)).max(0.05)
+    }
+
+    /// Effective on-screen page scale: auto-fit × user page zoom.
+    fn page_scale(&self) -> f32 {
+        self.page_zoom * self.page_fit_scale()
+    }
+
     fn pointer_over_paper(&self, x: f32, y: f32) -> bool {
         let (paper_w, paper_h) = gm_figure::paper_size(self.active_figure());
-        let w = paper_w * self.page_zoom;
-        let h = paper_h * self.page_zoom;
+        let z = self.page_scale();
+        let w = paper_w * z;
+        let h = paper_h * z;
         x >= self.paper_origin.0
             && x <= self.paper_origin.0 + w
             && y >= self.paper_origin.1
@@ -1236,10 +1315,34 @@ impl GraphMatrixApp {
             }
         }
         if key == "delete" || key == "backspace" {
-            if self.workspace != Workspace::Figure || !self.selected_annotation || self.selected_plot.is_some() {
-                self.apply_act(Act::DeleteSelection, cx);
-                return;
+            self.apply_act(Act::DeleteSelection, cx);
+            return;
+        }
+        if self.workspace == Workspace::Worksheet
+            && !self.show_welcome
+            && self.editing.is_none()
+            && self.modal.is_none()
+            && !mods.control
+            && !mods.alt
+            && matches!(key, "left" | "right" | "up" | "down")
+        {
+            let ws = &self.snapshot.worksheet;
+            let row = ws.selection.active_row;
+            let col = ws.selection.active_col;
+            let max_col = ws.columns.len().saturating_sub(1) as u32;
+            let max_row = ws.rows.len().max(1) as u32;
+            let (new_row, new_col) = match key {
+                "left" => (row, col.saturating_sub(1)),
+                "right" => (row, (col + 1).min(max_col)),
+                "up" => (row.saturating_sub(1).max(1), col),
+                "down" => ((row + 1).min(max_row), col),
+                _ => (row, col),
+            };
+            if new_row != row || new_col != col {
+                self.select_cell(new_row, new_col, cx);
+                self.ensure_worksheet_selection_visible(new_row, new_col);
             }
+            return;
         }
         if self.workspace == Workspace::Worksheet && !self.show_welcome && !mods.control && !mods.alt {
             if key == "enter" {
@@ -1317,7 +1420,7 @@ impl GraphMatrixApp {
                 match key {
                     "left" | "right" | "up" | "down" => {
                         let zoom = self.zoom as f64 / 100.0;
-                        let page_zoom = self.page_zoom as f64;
+                        let page_zoom = self.page_scale() as f64;
                         let plot = gm_figure::FigureLayout::compute(self.active_figure()).plot;
                         let fig = self.active_figure_mut();
                         let dx = if key == "left" {
@@ -1368,6 +1471,45 @@ impl GraphMatrixApp {
         }
     }
 
+    pub fn handle_worksheet_scroll(
+        &mut self,
+        event: &ScrollWheelEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.workspace != Workspace::Worksheet || self.show_welcome {
+            return;
+        }
+        let (dx, dy) = match event.delta {
+            ScrollDelta::Pixels(point) => (
+                point.x.to_f64() as f32,
+                point.y.to_f64() as f32,
+            ),
+            ScrollDelta::Lines(point) => (point.x * 36.0, point.y * 36.0),
+        };
+        if dx.abs() < 1e-6 && dy.abs() < 1e-6 {
+            return;
+        }
+        let rows = self.snapshot.worksheet.rows.len() as f32;
+        let view_h = (self.canvas_height + gm_ui::tokens::CANVAS_TAB_BAR
+            - 44.0
+            - 44.0
+            - 28.0
+            - 32.0
+            - 45.0)
+            .max(80.0);
+        let max_y = (rows * 24.0 - view_h).max(0.0);
+        self.ws_scroll_y = (self.ws_scroll_y - dy).clamp(0.0, max_y);
+        let content_w = gm_worksheet::column_left(
+            &self.snapshot.worksheet,
+            self.snapshot.worksheet.columns.len(),
+        );
+        let view_w = self.canvas_width.max(100.0);
+        let max_x = (content_w - view_w).max(0.0);
+        self.ws_scroll_x = (self.ws_scroll_x - dx).clamp(0.0, max_x);
+        cx.notify();
+    }
+
     pub fn handle_scroll(
         &mut self,
         event: &ScrollWheelEvent,
@@ -1391,9 +1533,10 @@ impl GraphMatrixApp {
         }
         .round() as u32;
         let step = step.max(1);
+        let scale = gm_ui::ui_scale();
         let pos = (
-            event.position.x.to_f64() as f32,
-            event.position.y.to_f64() as f32,
+            event.position.x.to_f64() as f32 / scale,
+            event.position.y.to_f64() as f32 / scale,
         );
         if self.pointer_over_paper(pos.0, pos.1) {
             // Pointer over the white figure: zoom the data view inside the plot.
@@ -1412,7 +1555,16 @@ impl GraphMatrixApp {
                 (old / factor).max(0.25)
             };
             if (new - old).abs() > 1e-4 {
-                self.page_pan = anchored_page_zoom(self.paper_origin, old, self.page_pan, pos, new);
+                let fit = self.page_fit_scale();
+                let (base_w, base_h) = gm_figure::paper_size(self.active_figure());
+                let old_size = (base_w * fit * old, base_h * fit * old);
+                self.page_pan = anchored_page_zoom(
+                    self.paper_origin,
+                    old_size,
+                    self.page_pan,
+                    pos,
+                    new / old,
+                );
                 self.page_zoom = new;
             }
         }
@@ -1435,9 +1587,10 @@ impl GraphMatrixApp {
         self.open_menu = None;
         self.context_menu = None;
         self.quick_settings = None;
+        let scale = gm_ui::ui_scale();
         let start_win = (
-            event.position.x.to_f64() as f32,
-            event.position.y.to_f64() as f32,
+            event.position.x.to_f64() as f32 / scale,
+            event.position.y.to_f64() as f32 / scale,
         );
         let over_paper = self.pointer_over_paper(start_win.0, start_win.1);
         if self.space_held || self.active_tool == Tool::Pan {
@@ -1459,7 +1612,7 @@ impl GraphMatrixApp {
             cx.notify();
             return;
         }
-        let z = self.page_zoom;
+        let z = self.page_scale();
         let local_x = (start_win.0 - self.paper_origin.0) / z;
         let local_y = (start_win.1 - self.paper_origin.1) / z;
         let display = self.display_figure();
@@ -1490,7 +1643,9 @@ impl GraphMatrixApp {
             cx.notify();
             return;
         }
-        if layout.annotation.contains(local_x, local_y) {
+        if !self.active_figure().annotation.text.trim().is_empty()
+            && layout.annotation.contains(local_x, local_y)
+        {
             self.selected_annotation = true;
             if event.click_count >= 2 {
                 self.push_undo();
@@ -1539,11 +1694,13 @@ impl GraphMatrixApp {
         if self.export_open {
             return;
         }
-        let win_x = event.position.x.to_f64() as f32;
-        let win_y = event.position.y.to_f64() as f32;
+        let scale = gm_ui::ui_scale();
+        let win_x = event.position.x.to_f64() as f32 / scale;
+        let win_y = event.position.y.to_f64() as f32 / scale;
         if let Some((start, start_pos)) = self.legend_drag {
-            let dx = (win_x - start.0) / self.page_zoom;
-            let dy = (win_y - start.1) / self.page_zoom;
+            let page_scale = self.page_scale();
+            let dx = (win_x - start.0) / page_scale;
+            let dy = (win_y - start.1) / page_scale;
             let (pw, ph) = gm_figure::paper_size(self.active_figure());
             let sx = (pw / gm_figure::PAPER_W).max(0.01);
             let sy = (ph / gm_figure::PAPER_H).max(0.01);
@@ -1564,8 +1721,9 @@ impl GraphMatrixApp {
             return;
         }
         if let Some((start, start_pan)) = self.pan_drag {
-            let dx = (win_x - start.0) / self.page_zoom;
-            let dy = (win_y - start.1) / self.page_zoom;
+            let page_scale = self.page_scale();
+            let dx = (win_x - start.0) / page_scale;
+            let dy = (win_y - start.1) / page_scale;
             self.pan = (start_pan.0 as f32 + dx, start_pan.1 as f32 + dy);
             cx.notify();
             return;
@@ -1574,7 +1732,7 @@ impl GraphMatrixApp {
             let dx = win_x - drag.start_win.0;
             let dy = win_y - drag.start_win.1;
             let zoom = self.zoom as f64 / 100.0;
-            let page_zoom = self.page_zoom as f64;
+            let page_zoom = self.page_scale() as f64;
             let plot = gm_figure::FigureLayout::compute(self.active_figure()).plot;
             let fig = self.active_figure_mut();
             let (x0, x1) = (fig.x_range[0], fig.x_range[1]);
@@ -1593,7 +1751,7 @@ impl GraphMatrixApp {
                 cx.notify();
                 return;
             }
-            let z = self.page_zoom;
+            let z = self.page_scale();
             let local_x = (win_x - self.paper_origin.0) / z;
             let local_y = (win_y - self.paper_origin.1) / z;
             let display = self.display_figure();
@@ -1663,24 +1821,36 @@ impl GraphMatrixApp {
 
 impl Render for GraphMatrixApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        gm_ui::set_ui_zoom_percent(self.prefs.ui_zoom);
+        let scale = gm_ui::ui_scale();
         let th = self.theme();
         gm_ui::sync_component_theme(th, cx);
         self.sync_text_input(window, cx);
         let vp = window.viewport_size();
         let inspector_w = if self.show_welcome {
             0.0
-        } else if self.workspace == Workspace::Figure && !self.inspector_open {
+        } else if matches!(self.workspace, Workspace::Figure | Workspace::Worksheet)
+            && !self.inspector_open
+        {
             gm_ui::tokens::INSPECTOR_RAIL
         } else {
             gm_ui::tokens::INSPECTOR
         };
-        let workspace_w = vp.width.to_f64() as f32 - NAV - inspector_w;
+        let workspace_w = vp.width.to_f64() as f32 / scale - NAV - inspector_w;
         self.canvas_width = workspace_w;
+        let vh = vp.height.to_f64() as f32 / scale;
+        self.canvas_height = (vh
+            - gm_ui::tokens::MENU_BAR
+            - gm_ui::tokens::TOOLBAR
+            - gm_ui::tokens::CANVAS_TAB_BAR
+            - gm_ui::tokens::STATUS_BAR)
+            .max(80.0);
         let (paper_w_base, paper_h_base) = gm_figure::paper_size(self.active_figure());
-        let page_w = paper_w_base * self.page_zoom;
-        let page_h = paper_h_base * self.page_zoom;
+        let page_scale = self.page_scale();
+        let page_w = paper_w_base * page_scale;
+        let page_h = paper_h_base * page_scale;
         let page_left = (workspace_w - page_w) * 0.5 + self.page_pan.0;
-        let page_top = 362.0 - page_h * 0.5 + self.page_pan.1;
+        let page_top = (self.canvas_height - page_h) * 0.5 + self.page_pan.1;
         self.paper_origin = (
             NAV + page_left,
             gm_ui::tokens::MENU_BAR
@@ -1739,17 +1909,15 @@ mod tests {
     fn page_zoom_keeps_cursor_anchor_fixed() {
         let origin = (344.0, 264.0);
         let old_zoom = 1.0;
+        let new_zoom = 1.1;
+        let old_size = (gm_figure::PAPER_W * old_zoom, gm_figure::PAPER_H * old_zoom);
         let old_pan = (0.0, 0.0);
         let cursor = (1200.0, 700.0);
-        let new_zoom = 1.1;
-        let new_pan = anchored_page_zoom(origin, old_zoom, old_pan, cursor, new_zoom);
-        // Page center before and after must scale about the cursor.
+        let new_pan = anchored_page_zoom(origin, old_size, old_pan, cursor, new_zoom / old_zoom);
         let old_center = (
             origin.0 + gm_figure::PAPER_W * 0.5,
             origin.1 + gm_figure::PAPER_H * 0.5,
         );
-        let new_left = (344.0 - gm_figure::PAPER_W * old_zoom * 0.5) + new_pan.0 + 660.0 - 344.0;
-        let _ = new_left;
         // A base-page point under the cursor before zoom stays under it after.
         let base = (
             (cursor.0 - origin.0) / old_zoom,

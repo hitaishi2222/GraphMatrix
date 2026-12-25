@@ -6,7 +6,9 @@ writer per side; logs go to stderr so stdout remains a clean protocol channel.
 
 from __future__ import annotations
 
+import contextlib
 import json
+import os
 import struct
 import sys
 from typing import Any, BinaryIO
@@ -86,59 +88,93 @@ def serve(
     stdin: BinaryIO | None = None,
     stdout: BinaryIO | None = None,
 ) -> int:
+    import threading
+
+    from .ipc_server import start_ipc_server
+
     runtime = runtime or BridgeRuntime()
     registry = HandlerRegistry(runtime)
     in_stream = stdin or sys.stdin.buffer
     out_stream = stdout or sys.stdout.buffer
+    out_lock = threading.Lock()
+    runtime_lock = threading.RLock()
+
+    def write_locked(payload: dict[str, Any]) -> None:
+        with out_lock:
+            write_frame(out_stream, payload)
+
+    ipc = None
+    if os.environ.get("GRAPHMATRIX_SIDECAR_IPC", "1") != "0":
+        with contextlib.suppress(Exception):
+            ipc = start_ipc_server(
+                runtime,
+                registry,
+                lambda event: write_locked(event),
+            )
     print(
         f"graphmatrix.bridge ready · protocol {PROTOCOL_VERSION} · python {sys.version.split()[0]}",
         file=sys.stderr,
         flush=True,
     )
-    while True:
-        try:
-            frame = read_frame(in_stream)
-        except EOFError:
-            break
-        except Exception as exc:  # noqa: BLE001
-            print(
-                f"graphmatrix.bridge: framing error: {exc}", file=sys.stderr, flush=True
-            )
-            break
-        if frame is None:
-            break
-        try:
-            message = json.loads(frame.decode("utf-8"))
-        except Exception as exc:  # noqa: BLE001
-            write_frame(
-                out_stream,
-                {
-                    "id": None,
-                    "ok": False,
-                    "error": f"invalid JSON: {exc}",
-                    "code": -32700,
-                },
-            )
-            continue
-        if not isinstance(message, dict):
-            write_frame(
-                out_stream,
-                {
-                    "id": None,
-                    "ok": False,
-                    "error": "request must be an object",
-                    "code": -32600,
-                },
-            )
-            continue
-        response = handle_message(registry, message)
-        try:
-            write_frame(out_stream, response)
-        except Exception as exc:  # noqa: BLE001
-            print(
-                f"graphmatrix.bridge: write error: {exc}", file=sys.stderr, flush=True
-            )
-            break
+    try:
+        while True:
+            try:
+                frame = read_frame(in_stream)
+            except EOFError:
+                break
+            except Exception as exc:  # noqa: BLE001
+                print(
+                    f"graphmatrix.bridge: framing error: {exc}",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                break
+            if frame is None:
+                break
+            try:
+                message = json.loads(frame.decode("utf-8"))
+            except Exception as exc:  # noqa: BLE001
+                write_locked(
+                    {
+                        "id": None,
+                        "ok": False,
+                        "error": f"invalid JSON: {exc}",
+                        "code": -32700,
+                    }
+                )
+                continue
+            if not isinstance(message, dict):
+                write_locked(
+                    {
+                        "id": None,
+                        "ok": False,
+                        "error": "request must be an object",
+                        "code": -32600,
+                    }
+                )
+                continue
+            if message.get("method") == "ipc.action_result":
+                params = message.get("params") or {}
+                if ipc is not None:
+                    ipc.resolve_action_result(params)
+                write_locked(
+                    {"id": message.get("id"), "ok": True, "result": {"ok": True}}
+                )
+                continue
+            with runtime_lock:
+                response = handle_message(registry, message)
+            try:
+                write_locked(response)
+            except Exception as exc:  # noqa: BLE001
+                print(
+                    f"graphmatrix.bridge: write error: {exc}",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                break
+    finally:
+        if ipc is not None:
+            ipc.close()
     return 0
 
 

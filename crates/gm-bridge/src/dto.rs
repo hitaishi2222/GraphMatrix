@@ -11,6 +11,9 @@ pub struct AppSnapshot {
     pub project: Project,
     #[serde(default)]
     pub figure: Figure,
+    /// All graph figures when the live sidecar supplies more than the active one.
+    #[serde(default)]
+    pub figures: Vec<Figure>,
     #[serde(default)]
     pub worksheet: Worksheet,
     #[serde(default)]
@@ -249,6 +252,8 @@ pub struct Plot {
     pub points: Vec<[f64; 2]>,
     #[serde(default)]
     pub hidden: bool,
+    #[serde(default)]
+    pub fill: bool,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]

@@ -4,8 +4,9 @@
 use gpui::prelude::*;
 use gpui::{
     AnyElement, ClickEvent, Div, FontWeight, IntoElement, ParentElement, SharedString, Stateful,
-    Styled, Window, div, px,
+    Styled, Window, div,
 };
+use gm_ui::px;
 
 use gm_ui::{
     BadgeTone, ButtonKind, FONT_MONO, FONT_SANS, Theme, badge, button, icon, kbd, micro,
@@ -1441,8 +1442,19 @@ impl GraphMatrixApp {
             .h(px(32.0))
             .px(px(16.0))
             .flex()
+            .flex_row()
             .items_center()
-            .child(micro_small("SHEETS", th.text_muted()));
+            .justify_between()
+            .child(micro_small("SHEETS", th.text_muted()))
+            .child(
+                div()
+                    .id("sidebar-add-sheet")
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(th.bg_hover()))
+                    .rounded(px(4.0))
+                    .on_click(on(cx, Act::AddSheet))
+                    .child(icon("plus", 13.0, th.text_tertiary())),
+            );
         let mut sheets = div().px(px(8.0)).flex().flex_col().gap(px(1.0));
         for (i, s) in project.sheets.iter().enumerate() {
             let active = i == project.active_sheet;
@@ -1785,8 +1797,26 @@ impl GraphMatrixApp {
                     .flex_row()
                     .items_center()
                     .gap(px(5.0))
-                    .child(div().size(px(5.0)).rounded_full().bg(th.success()))
-                    .child(one_line("Autosaved 12:42", 10.5, 400.0, th.text_tertiary())),
+                    .child(
+                        div()
+                            .size(px(5.0))
+                            .rounded_full()
+                            .bg(if self.prefs.autosave {
+                                th.success()
+                            } else {
+                                th.text_muted()
+                            }),
+                    )
+                    .child(one_line(
+                        if self.prefs.autosave {
+                            "Autosave on"
+                        } else {
+                            "Autosave off"
+                        },
+                        10.5,
+                        400.0,
+                        th.text_tertiary(),
+                    )),
             )
             .child(vline(10.0, th.border_subtle()))
             .child(right)

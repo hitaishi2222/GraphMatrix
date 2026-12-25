@@ -4,8 +4,10 @@ use std::time::Duration;
 
 use gpui::{
     Animation, AnimationExt, Div, Entity, FontWeight, Hsla, InteractiveElement, IntoElement,
-    ParentElement, SharedString, Stateful, StatefulInteractiveElement, Styled, Svg, div, px, svg,
+    ParentElement, SharedString, Stateful, StatefulInteractiveElement, Styled, Svg, div, svg,
 };
+
+use crate::px;
 
 use crate::tokens::{FONT_MONO, FONT_SANS, Theme, tracked};
 

@@ -681,6 +681,37 @@ def live_screenshot(path: str) -> dict[str, Any]:
     return request("screenshot", path=path)
 
 
+def live_ui(
+    action: str = "state", params: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    """Inspect or drive the running Rust GPUI window (buttons, keys, forms).
+
+    Actions:
+    - ``state``: returns workspace, modal, menus, selection, status, project
+      summary and the list of known ``act`` names.
+    - ``act``: invoke an app action such as ``"new_graph"``, ``"add_sheet"``,
+      ``"add_sample_data"``, ``"toggle_legend"``, ``"workspace:worksheet"``,
+      ``"menu:graph"``. Params: ``{"name": ...}``.
+    - ``click``: click a UI action id (e.g. ``"ws.add_sheet"``,
+      ``"fig.field:title"``, ``"prefs.toggle:2"``, ``"modal.submit"``).
+      Params: ``{"id": ...}``.
+    - ``key`` / ``key_up``: synthesize a key press. Params: ``{"key":
+      "left"|"enter"|"escape"|"tab"|"space"|"delete"|"a"...}``, optional
+      ``mods`` like ``"ctrl+shift"``, optional ``char`` or ``text: true``.
+    - ``workspace``: switch workspace; params ``{"name": "worksheet"}``.
+    - ``select_sheet`` / ``select_graph``: ``{"index": 0}``.
+    - ``select_cell``: ``{"row": 1, "col": 0}``.
+    - ``set_form_field``: set a form/preferences field by index (params
+      ``index``, ``value``); ``submit_modal``, ``close_modal``.
+    - ``set_toggle``: toggle a preferences switch by index (params ``index``,
+      ``on``).
+    - ``submit_text``: put ``value`` into the active modal/editor and submit.
+    """
+    payload = dict(params or {})
+    res = _gui("ui", action=action, **payload)
+    return res.get("result", {})
+
+
 def live_list_shortcuts(query: str = "") -> dict[str, Any]:
     """List the live window's keybindings, optionally filtered by ``query``.
 
@@ -753,6 +784,7 @@ if mcp is not None:
     mcp.tool(live_open)
     mcp.tool(live_digitize)
     mcp.tool(live_screenshot)
+    mcp.tool(live_ui)
     mcp.tool(live_list_shortcuts)
     mcp.tool(live_set_shortcut)
     mcp.tool(live_reset_shortcut)

@@ -4,8 +4,9 @@
 use gpui::prelude::*;
 use gpui::{
     AnyElement, Div, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, Styled,
-    canvas, div, px, rgb,
+    canvas, div, rgb,
 };
+use gm_ui::px;
 
 use gm_bridge::{Analysis, Metric, ToolGroup};
 use gm_ui::{

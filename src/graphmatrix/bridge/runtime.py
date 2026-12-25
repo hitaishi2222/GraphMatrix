@@ -116,6 +116,8 @@ class BridgeRuntime:
             "canvas_theme": "classic-dark",
             "wheel_zoom": True,
             "autosave": True,
+            "autosave_interval_min": 5,
+            "ui_zoom": 100,
             "discard_warnings": True,
             "export_dir": "",
         }
@@ -252,7 +254,12 @@ class BridgeRuntime:
             "detail": "live feed" if self.live_state.get("running") else "paused",
             "live": bool(self.live_state.get("running")),
         }
-        snap["figure"] = self._figure_from_state(snap["figure"])
+        base_figure = copy.deepcopy(snap["figure"])
+        snap["figure"] = self._figure_from_state(copy.deepcopy(base_figure))
+        snap["figures"] = [
+            self._figure_from_state(copy.deepcopy(base_figure), graph_override=graph)
+            for graph in project.graphs
+        ]
         snap["worksheet"] = self._worksheet_from_state(snap["worksheet"])
         snap["explorer"] = self._explorer_from_state(project, snap["worksheet"])
         # Analysis / console / timeline start clean for a state-backed project.
@@ -502,11 +509,15 @@ class BridgeRuntime:
             "selected_footer": f"Object selected · {title}",
         }
 
-    def _figure_from_state(self, base: dict[str, Any]) -> dict[str, Any]:
+    def _figure_from_state(
+        self, base: dict[str, Any], graph_override: Any = None
+    ) -> dict[str, Any]:
         from graphmatrix.core.model import AxisScale
         from graphmatrix.core.plotting import resolve_plot
 
-        graph = self.state.active_graph
+        graph = (
+            graph_override if graph_override is not None else self.state.active_graph
+        )
         if graph is None:
             out = dict(base)
             out.update(

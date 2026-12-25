@@ -1021,8 +1021,18 @@ impl GraphMatrixApp {
             let ws = self.snapshot.worksheet.clone();
             self.sheet_cache.insert(sheet.name.clone(), ws);
         }
+        self.snapshot.worksheet.sheet_names = self
+            .snapshot
+            .project
+            .sheets
+            .iter()
+            .map(|s| s.name.clone())
+            .collect();
         self.snapshot.project.active_sheet = index;
         self.show_welcome = false;
+        self.workspace = Workspace::Worksheet;
+        self.ws_scroll_x = 0.0;
+        self.ws_scroll_y = 0.0;
         self.explorer_selected_kind = "sheet".into();
         self.explorer_selected_name = sheet.name.clone();
         self.bridge_best_effort(
@@ -1958,6 +1968,182 @@ impl GraphMatrixApp {
         cx.notify();
     }
 
+    pub(crate) fn worksheet_fill_formula(
+        &mut self,
+        first_text: &str,
+        last_text: &str,
+        step_text: &str,
+        formula: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let start: f64 = match first_text.trim().parse() {
+            Ok(v) => v,
+            Err(_) => {
+                self.notify_error("Formula fill error: first number is invalid", cx);
+                return;
+            }
+        };
+        let stop: f64 = match last_text.trim().parse() {
+            Ok(v) => v,
+            Err(_) => {
+                self.notify_error("Formula fill error: last number is invalid", cx);
+                return;
+            }
+        };
+        let step: f64 = match step_text.trim().parse() {
+            Ok(v) => v,
+            Err(_) => {
+                self.notify_error("Formula fill error: step is invalid", cx);
+                return;
+            }
+        };
+        if !start.is_finite() || !stop.is_finite() || !step.is_finite() {
+            self.notify_error("Formula fill error: numbers must be finite", cx);
+            return;
+        }
+        if step == 0.0 {
+            self.notify_error("Formula fill error: step must not be zero", cx);
+            return;
+        }
+        let span = (stop - start) / step;
+        let count = (span + span.abs() * 1e-12 + 1e-9).floor() as i64 + 1;
+        if count <= 0 {
+            self.notify_error(
+                "Formula fill error: range is empty (step moves away from last number)",
+                cx,
+            );
+            return;
+        }
+        if count > 1_000_000 {
+            self.notify_error("Formula fill error: too many rows requested", cx);
+            return;
+        }
+        let expr = if formula.trim().is_empty() {
+            "x"
+        } else {
+            formula.trim()
+        };
+        let col_idx = self.selected_column_index();
+        let mut values: Vec<f64> = Vec::with_capacity(count as usize);
+        for i in 0..count {
+            let x = start + step * i as f64;
+            let mut cols: std::collections::HashMap<String, f64> =
+                std::collections::HashMap::new();
+            if let Some(row) = self.snapshot.worksheet.rows.get(i as usize) {
+                for (c_idx, col) in self.snapshot.worksheet.columns.iter().enumerate() {
+                    let val = row
+                        .cells
+                        .get(c_idx)
+                        .cloned()
+                        .unwrap_or_default()
+                        .trim()
+                        .parse::<f64>()
+                        .unwrap_or(0.0);
+                    cols.insert(col.name.to_uppercase(), val);
+                    cols.insert(col.letter.to_uppercase(), val);
+                    cols.insert(format!("C{}", c_idx + 1), val);
+                }
+            }
+            cols.insert("X".into(), x);
+            let replaced = match substitute_formula_refs(expr, &cols) {
+                Ok(v) => v,
+                Err(err) => {
+                    self.notify_error(format!("Formula fill error: {err}"), cx);
+                    return;
+                }
+            };
+            match eval_expr(&replaced) {
+                Some(v) if v.is_finite() => values.push(v),
+                Some(_) => {
+                    self.notify_error("Formula fill error: formula returned a non-finite value", cx);
+                    return;
+                }
+                None => {
+                    self.notify_error("Formula fill error: invalid formula syntax", cx);
+                    return;
+                }
+            }
+        }
+        let decimals: usize = self
+            .snapshot
+            .worksheet
+            .column_props
+            .decimals
+            .parse()
+            .unwrap_or(4);
+        self.push_undo();
+        let rows_needed = values.len().max(1);
+        while self.snapshot.worksheet.rows.len() < rows_needed {
+            let idx = self.snapshot.worksheet.rows.len() as u32 + 1;
+            self.snapshot.worksheet.rows.push(Row {
+                index: idx,
+                cells: vec![String::new(); self.snapshot.worksheet.columns.len()],
+                note: String::new(),
+            });
+        }
+        if rows_needed as u32 > self.snapshot.worksheet.total_rows {
+            self.snapshot.worksheet.total_rows = rows_needed as u32;
+        }
+        let formatted: Vec<String> = values
+            .iter()
+            .map(|v| format!("{v:.decimals$}"))
+            .collect();
+        for (i, text) in formatted.iter().enumerate() {
+            if let Some(row) = self.snapshot.worksheet.rows.get_mut(i) {
+                while row.cells.len() <= col_idx {
+                    row.cells.push(String::new());
+                }
+                row.cells[col_idx] = text.clone();
+            }
+        }
+        if let Some(col) = self.snapshot.worksheet.columns.get_mut(col_idx) {
+            col.has_formula = false;
+        }
+        let col_letter = self
+            .snapshot
+            .worksheet
+            .columns
+            .get(col_idx)
+            .map(|c| c.letter.clone())
+            .unwrap_or_else(|| "A".into());
+        let sheet_label = format!(
+            "{}/{}",
+            self.snapshot.worksheet.book, self.snapshot.worksheet.sheet
+        );
+        let cells_values: Vec<Vec<String>> =
+            formatted.iter().map(|v| vec![v.clone()]).collect();
+        self.bridge_best_effort(
+            "worksheet.set_cells",
+            json!({
+                "start": format!("{col_letter}1"),
+                "values": cells_values,
+                "sheet": sheet_label,
+            }),
+        );
+        let props = &mut self.snapshot.worksheet.column_props;
+        props.fill_start = format!("{start}");
+        props.fill_stop = format!("{stop}");
+        props.fill_step = format!("{step}");
+        props.fill_preview = format!(
+            "Formula {} · {} values · x {} → {} step {}",
+            expr,
+            values.len(),
+            start,
+            stop,
+            step
+        );
+        self.project_sheet_size_sync();
+        self.worksheet_recompute_counts();
+        self.mark_dirty();
+        self.refresh_sheet_cache();
+        self.status_message = Some(format!(
+            "Filled column with {} values from formula `{}`",
+            values.len(),
+            expr
+        ));
+        cx.notify();
+    }
+
     pub(crate) fn worksheet_context_cell(&mut self, row: u32, col: u32, x: f32, y: f32, cx: &mut Context<Self>) {
         self.select_cell(row, col, cx);
         if col >= self.snapshot.worksheet.selection.col_start && col <= self.snapshot.worksheet.selection.col_end {
@@ -2045,6 +2231,7 @@ impl GraphMatrixApp {
             ContextMenuItem { label: "Set Decimal Places…".into(), action: Some("ws.col_decimals".into()), shortcut: None, danger: false },
             ContextMenuItem { label: "Set Formula…".into(), action: Some("ws.col_formula".into()), shortcut: None, danger: false },
             ContextMenuItem { label: "Fill Column with Values…".into(), action: Some("ws.col_fill".into()), shortcut: None, danger: false },
+            ContextMenuItem { label: "Fill Column with Formula…".into(), action: Some("ws.col_fill_formula".into()), shortcut: None, danger: false },
             ContextMenuItem { label: "Insert Column Left".into(), action: Some("ws.col_insert_left".into()), shortcut: None, danger: false },
             ContextMenuItem { label: "Insert Column Right".into(), action: Some("ws.col_insert_right".into()), shortcut: None, danger: false },
             ContextMenuItem { label: "Add Column at End".into(), action: Some("ws.col_append".into()), shortcut: None, danger: false },
@@ -2151,6 +2338,7 @@ impl GraphMatrixApp {
                     symbol: "circle".into(),
                     points,
                     hidden: false,
+                    fill: false,
                 });
                 fig.legend.push(gm_bridge::LegendEntry {
                     name: legend.clone(),
@@ -2499,6 +2687,7 @@ impl GraphMatrixApp {
             self.dragging = None;
             self.pan_drag = None;
             self.selected_plot = None;
+            self.selected_annotation = false;
             self.annotation_editing = None;
             self.reset_page_view();
             self.show_welcome = false;
@@ -2598,6 +2787,7 @@ impl GraphMatrixApp {
                     symbol: "circle".into(),
                     points: points.clone(),
                     hidden: false,
+                    fill: false,
                 });
                 fig.legend.push(gm_bridge::LegendEntry {
                     name: y_name.clone(),
@@ -3286,7 +3476,18 @@ impl<'a> ExprParser<'a> {
     }
     fn parse_pow(&mut self) -> Option<f64> {
         let base = self.parse_unary()?;
-        if self.consume(b'^') {
+        let is_pow = if self.consume(b'^') {
+            true
+        } else {
+            let save = self.pos;
+            if self.consume(b'*') && self.consume(b'*') {
+                true
+            } else {
+                self.pos = save;
+                false
+            }
+        };
+        if is_pow {
             let exponent = self.parse_pow()?;
             Some(base.powf(exponent))
         } else {

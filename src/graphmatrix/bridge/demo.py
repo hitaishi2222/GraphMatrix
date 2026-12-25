@@ -219,6 +219,7 @@ def build() -> dict:
                 "color": "0C8C93",
                 "symbol": "circle",
                 "points": signal_pts,
+                "fill": True,
             },
             {
                 "name": "Reference",

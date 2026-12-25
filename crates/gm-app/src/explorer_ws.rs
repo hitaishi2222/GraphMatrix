@@ -4,8 +4,8 @@
 use gpui::prelude::*;
 use gpui::{
     AnyElement, Div, FontWeight, IntoElement, ParentElement, SharedString, Stateful, Styled, div,
-    px,
 };
+use gm_ui::px;
 
 use gm_bridge::Metric;
 use gm_ui::{
@@ -25,8 +25,9 @@ fn tree_context_listener(
     label: String,
 ) -> impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static {
     move |event: &MouseDownEvent, window, cx| {
-        let x = event.position.x.to_f64();
-        let y = event.position.y.to_f64();
+        let scale = gm_ui::ui_scale() as f64;
+        let x = event.position.x.to_f64() / scale;
+        let y = event.position.y.to_f64() / scale;
         dispatch(
             &format!("exp.context:{kind}:{label}:{x:.0}:{y:.0}"),
             window,

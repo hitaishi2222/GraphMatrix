@@ -4,8 +4,9 @@
 use gpui::prelude::*;
 use gpui::{
     AnyElement, Div, Entity, FontWeight, IntoElement, ParentElement, Rgba, SharedString, Styled,
-    div, px, rgb,
+    div, rgb,
 };
+use gm_ui::px;
 
 use gm_bridge::{Console, ConsoleBlock};
 use gm_ui::{

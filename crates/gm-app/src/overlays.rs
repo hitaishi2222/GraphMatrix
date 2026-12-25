@@ -3,8 +3,9 @@
 use gpui::prelude::*;
 use gpui::{
     AnyElement, Bounds, Div, Entity, FontWeight, IntoElement, ParentElement, PathBuilder, Pixels,
-    Point, SharedString, Stateful, Styled, Window, canvas, div, point, px, rgb, rgba,
+    Point, SharedString, Stateful, Styled, Window, canvas, div, point, rgb, rgba,
 };
+use gm_ui::px;
 
 use gm_ui::{
     ButtonKind, FONT_MONO, FONT_SANS, TextInputState, Theme, button, icon, micro, micro_small,
@@ -1324,8 +1325,9 @@ fn render_mini_preview(th: Theme) -> Div {
         |_bounds, _window, _cx| (),
         |bounds, _state, window, _cx| {
             let origin = bounds.origin;
-            let w = bounds.size.width.to_f64() as f32;
-            let h = bounds.size.height.to_f64() as f32;
+            let scale = gm_ui::ui_scale();
+            let w = bounds.size.width.to_f64() as f32 / scale;
+            let h = bounds.size.height.to_f64() as f32 / scale;
             let left = 14.0;
             let right = w - 12.0;
             let top = 16.0;
@@ -1755,6 +1757,7 @@ impl GraphMatrixApp {
                     FormAction::ColumnDecimals => "Set decimals",
                     FormAction::ColumnFormula => "Apply formula",
                     FormAction::ColumnFill => "Fill column",
+                    FormAction::ColumnFillFormula => "Fill column",
                     FormAction::InsertColumnNamed => "Insert column",
                     FormAction::InsertRowsCount => "Insert rows",
                     FormAction::AddHRefLine | FormAction::AddVRefLine => "Add reference line",
@@ -1898,6 +1901,9 @@ impl GraphMatrixApp {
             Modal::Preferences(p) => {
                 let mut fields = div().flex().flex_col().gap(px(8.0));
                 for (i, field) in p.fields.iter().enumerate() {
+                    if field.label == "Autosave interval (minutes)" && !self.prefs.autosave {
+                        continue;
+                    }
                     let active = p.active_toggle.is_none() && i == p.active_field;
                     let label = field.label.clone();
                     if label == "Canvas theme" {
@@ -1994,7 +2000,7 @@ impl GraphMatrixApp {
                             .font_family(FONT_SANS)
                             .text_size(px(9.5))
                             .text_color(th.text_tertiary())
-                            .child("Click a switch to toggle · click the theme to cycle · Enter saves · Esc cancels"),
+                            .child("Click a switch to toggle · click the theme to cycle · UI zoom 50–200% · Enter saves · Esc cancels"),
                     )
                     .into_any_element();
                 let footer = div()
@@ -2127,8 +2133,9 @@ impl GraphMatrixApp {
             return div().into_any_element();
         };
         let vp = window.viewport_size();
-        let vw = vp.width.to_f64() as f32;
-        let vh = vp.height.to_f64() as f32;
+        let scale = gm_ui::ui_scale();
+        let vw = vp.width.to_f64() as f32 / scale;
+        let vh = vp.height.to_f64() as f32 / scale;
         let estimated_h = 44.0
             + menu
                 .items
@@ -2238,8 +2245,9 @@ impl GraphMatrixApp {
         let fig = self.active_figure().clone();
         let style = gm_figure::figure_style(&fig);
         let vp = window.viewport_size();
-        let vw = vp.width.to_f64() as f32;
-        let vh = vp.height.to_f64() as f32;
+        let scale = gm_ui::ui_scale();
+        let vw = vp.width.to_f64() as f32 / scale;
+        let vh = vp.height.to_f64() as f32 / scale;
         let width = 248.0;
         let x = qs.x.min(vw - width - 8.0).max(8.0);
         let y = qs.y.min((vh - 252.0).max(48.0)).max(48.0);
@@ -2483,6 +2491,14 @@ impl GraphMatrixApp {
                                 gm_figure::marker_shape(&plot.symbol).is_some(),
                                 th,
                             ),
+                            th,
+                        ))
+                        .child(qs_toggle_row(
+                            cx,
+                            "quick-series-fill",
+                            "Area fill",
+                            plot.fill,
+                            "quick.series_fill",
                             th,
                         ))
                         .child(qs_toggle_row(

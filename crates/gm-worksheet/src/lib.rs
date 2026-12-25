@@ -4,8 +4,9 @@
 use gpui::prelude::*;
 use gpui::{
     AnyElement, Div, FontWeight, IntoElement, ParentElement, SharedString, Stateful, Styled, div,
-    px, rgb,
+    rgb,
 };
+use gm_ui::px;
 
 use gm_bridge::{Metric, Worksheet};
 use gm_ui::{
@@ -47,6 +48,28 @@ pub fn render_main_with_focus(
     formula_focused: bool,
     editing_cell: Option<(u32, u32)>,
     input_state: Option<&gpui::Entity<TextInputState>>,
+) -> Div {
+    render_main_scrolled(
+        w,
+        th,
+        dispatch,
+        formula_focused,
+        editing_cell,
+        input_state,
+        0.0,
+        0.0,
+    )
+}
+
+pub fn render_main_scrolled(
+    w: &Worksheet,
+    th: Theme,
+    dispatch: &ActionDispatch,
+    formula_focused: bool,
+    editing_cell: Option<(u32, u32)>,
+    input_state: Option<&gpui::Entity<TextInputState>>,
+    scroll_y: f32,
+    scroll_x: f32,
 ) -> Div {
     let sel = &w.selection;
     let linked_badge = badge(
@@ -415,8 +438,9 @@ pub fn render_main_with_focus(
                 .on_mouse_down(
                     gpui::MouseButton::Right,
                     move |event: &gpui::MouseDownEvent, window, cx| {
-                        let x = event.position.x.to_f64();
-                        let y = event.position.y.to_f64();
+                        let scale = gm_ui::ui_scale() as f64;
+                        let x = event.position.x.to_f64() / scale;
+                        let y = event.position.y.to_f64() / scale;
                         dispatch_right(
                             &format!("ws.context_col:{index}:{x:.0}:{y:.0}"),
                             window,
@@ -530,8 +554,9 @@ pub fn render_main_with_focus(
                 .on_mouse_down(
                     gpui::MouseButton::Right,
                     move |event: &gpui::MouseDownEvent, window, cx| {
-                        let x = event.position.x.to_f64();
-                        let y = event.position.y.to_f64();
+                        let scale = gm_ui::ui_scale() as f64;
+                        let x = event.position.x.to_f64() / scale;
+                        let y = event.position.y.to_f64() / scale;
                         dispatch_row_right(
                             &format!("ws.context_row:{r}:{x:.0}:{y:.0}"),
                             window,
@@ -572,8 +597,9 @@ pub fn render_main_with_focus(
                 .on_mouse_down(
                     gpui::MouseButton::Right,
                     move |event: &gpui::MouseDownEvent, window, cx| {
-                        let x = event.position.x.to_f64();
-                        let y = event.position.y.to_f64();
+                        let scale = gm_ui::ui_scale() as f64;
+                        let x = event.position.x.to_f64() / scale;
+                        let y = event.position.y.to_f64() / scale;
                         dispatch_cell_right(
                             &format!("ws.context_cell:{r}:{c_index}:{x:.0}:{y:.0}"),
                             window,
@@ -653,6 +679,41 @@ pub fn render_main_with_focus(
         );
     }
 
+    let header_strip = div()
+        .relative()
+        .w_full()
+        .h(px(HEADER_H))
+        .flex_none()
+        .overflow_hidden()
+        .bg(grid_bg)
+        .child(
+            div()
+                .absolute()
+                .left(px(-scroll_x))
+                .top(px(0.0))
+                .w_full()
+                .h(px(HEADER_H))
+                .flex()
+                .flex_row()
+                .children(header_cells),
+        );
+    let rows_strip = div()
+        .relative()
+        .flex_1()
+        .w_full()
+        .min_h(px(0.0))
+        .overflow_hidden()
+        .bg(grid_bg)
+        .child(
+            div()
+                .absolute()
+                .left(px(-scroll_x))
+                .top(px(-scroll_y))
+                .w_full()
+                .flex()
+                .flex_col()
+                .children(row_els),
+        );
     let grid = div()
         .flex_1()
         .w_full()
@@ -660,17 +721,9 @@ pub fn render_main_with_focus(
         .overflow_hidden()
         .bg(grid_bg)
         .flex()
-        .flex_row()
-        .child(
-            div().w_full().flex().flex_col().bg(grid_bg).child(
-                div()
-                    .w_full()
-                    .flex()
-                    .flex_col()
-                    .children(header_cells)
-                    .child(div().w_full().flex().flex_col().children(row_els)),
-            ),
-        )
+        .flex_col()
+        .child(header_strip)
+        .child(rows_strip)
         .child(
             div()
                 .absolute()
@@ -755,11 +808,39 @@ pub fn render_main_with_focus(
                 .cursor_pointer()
                 .hover(move |s| s.bg(th.bg_hover()))
                 .on_click(click_action(dispatch, "ws.add_sheet"))
-                .size(px(26.0))
+                .h(px(32.0))
+                .px(px(10.0))
                 .flex()
+                .flex_row()
                 .items_center()
-                .justify_center()
-                .child(icon("plus", 13.0, th.text_tertiary())),
+                .gap(px(5.0))
+                .child(icon("plus", 12.0, th.text_secondary()))
+                .child(one_line(
+                    "Add New sheet",
+                    11.0,
+                    500.0,
+                    th.text_secondary(),
+                )),
+        )
+        .child(
+            div()
+                .id("ws-tab-add-book")
+                .cursor_pointer()
+                .hover(move |s| s.bg(th.bg_hover()))
+                .on_click(click_action(dispatch, "ws.add_workbook"))
+                .h(px(32.0))
+                .px(px(10.0))
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(5.0))
+                .child(icon("book-open", 12.0, th.text_secondary()))
+                .child(one_line(
+                    "New book",
+                    11.0,
+                    500.0,
+                    th.text_secondary(),
+                )),
         )
         .child(div().flex_1())
         .child(

@@ -670,6 +670,7 @@ impl GraphMatrixApp {
                                         symbol: "circle".into(),
                                         points: pts.clone(),
                                         hidden: false,
+                                        fill: false,
                                     });
                                     fig.legend.push(gm_bridge::LegendEntry {
                                         name: "Digitized".into(),
@@ -826,6 +827,14 @@ impl GraphMatrixApp {
                         let count = values.get(2).and_then(|v| v.parse::<usize>().ok());
                         self.modal = None;
                         self.worksheet_fill_values(&start, &stop, count, cx);
+                    }
+                    FormAction::ColumnFillFormula => {
+                        let first = values.first().cloned().unwrap_or_else(|| "0".into());
+                        let last = values.get(1).cloned().unwrap_or_else(|| "10".into());
+                        let step = values.get(2).cloned().unwrap_or_else(|| "1".into());
+                        let formula = values.get(3).cloned().unwrap_or_else(|| "x".into());
+                        self.modal = None;
+                        self.worksheet_fill_formula(&first, &last, &step, &formula, cx);
                     }
                     FormAction::InsertColumnNamed => {
                         let name = values.first().cloned().unwrap_or_default();
@@ -1065,7 +1074,9 @@ impl GraphMatrixApp {
                                 p.active_toggle = None;
                                 p.active_field = 0;
                             }
-                        } else if p.active_field + 1 < p.fields.len() {
+                        } else if p.active_field + 1 < p.fields.len()
+                            && !(p.active_field + 1 == 3 && !self.prefs.autosave)
+                        {
                             p.active_field += 1;
                         } else {
                             p.active_field = 0;
@@ -1083,6 +1094,9 @@ impl GraphMatrixApp {
                                     3 => self.prefs.discard_warnings,
                                     _ => *value,
                                 };
+                            }
+                            if !self.prefs.autosave && p.active_field == 3 {
+                                p.active_field = 0;
                             }
                         } else if let Some(field) = p.fields.get_mut(p.active_field) {
                             field.value.push(' ');
@@ -1632,6 +1646,22 @@ impl GraphMatrixApp {
             cx.notify();
             return;
         }
+        if let Some(rest) = id.strip_prefix("fig.plot_fill:") {
+            if let Ok(idx) = rest.parse::<usize>() {
+                let mut fill = false;
+                if let Some(plot) = self.active_figure_mut().plots.get_mut(idx) {
+                    plot.fill = !plot.fill;
+                    fill = plot.fill;
+                }
+                self.mark_dirty();
+                self.status_message = Some(format!(
+                    "Area fill {}",
+                    if fill { "on" } else { "off" }
+                ));
+            }
+            cx.notify();
+            return;
+        }
         if let Some(rest) = id.strip_prefix("fig.plot_toggle:") {
             if let Ok(idx) = rest.parse::<usize>() {
                 if let Some(plot) = self.active_figure_mut().plots.get_mut(idx) {
@@ -2037,6 +2067,30 @@ impl GraphMatrixApp {
                     result: None,
                 }));
             }
+            "ws.col_fill_formula" => {
+                let props = self.snapshot.worksheet.column_props.clone();
+                self.modal = Some(Modal::Form(ModalForm {
+                    title: "Fill column with formula".into(),
+                    intro: "Generate values from the first number to the last number (inclusive) by step, then apply the formula of x. Example: 0, 10, 1, x**2 or sin(x).".into(),
+                    fields: vec![
+                        FormField {
+                            label: "First number".into(),
+                            value: if props.fill_start.trim().is_empty() { "0".into() } else { props.fill_start },
+                            mono: true,
+                        },
+                        FormField {
+                            label: "Last number (inclusive)".into(),
+                            value: if props.fill_stop.trim().is_empty() { "10".into() } else { props.fill_stop },
+                            mono: true,
+                        },
+                        FormField { label: "Step".into(), value: "1".into(), mono: true },
+                        FormField { label: "Formula of x".into(), value: "x".into(), mono: true },
+                    ],
+                    active: 0,
+                    action: FormAction::ColumnFillFormula,
+                    result: None,
+                }));
+            }
             "ws.formula.apply" | "ws.apply_formula" => {
                 let expr = self.snapshot.worksheet.formula_text.clone();
                 self.worksheet_apply_formula(&expr, cx);
@@ -2127,6 +2181,7 @@ impl GraphMatrixApp {
                 cx.notify();
             }
             "ws.add_sheet" => self.add_sheet(cx),
+            "ws.add_workbook" => self.add_workbook(cx),
             "ws.linked" => {
                 self.snapshot.worksheet.linked = !self.snapshot.worksheet.linked;
                 self.status_message = Some(format!(
@@ -2585,6 +2640,14 @@ impl GraphMatrixApp {
                 if let crate::QuickTarget::PlotSeries(idx) = target {
                     if let Some(plot) = self.active_figure_mut().plots.get_mut(idx) {
                         plot.hidden = !plot.hidden;
+                    }
+                    self.mark_dirty();
+                }
+            }
+            "quick.series_fill" => {
+                if let crate::QuickTarget::PlotSeries(idx) = target {
+                    if let Some(plot) = self.active_figure_mut().plots.get_mut(idx) {
+                        plot.fill = !plot.fill;
                     }
                     self.mark_dirty();
                 }

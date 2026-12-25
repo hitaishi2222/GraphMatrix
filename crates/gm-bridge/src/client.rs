@@ -1,5 +1,6 @@
 //! Sidecar supervisor and framed JSON client for `python -m graphmatrix.bridge`.
 
+use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -16,6 +17,7 @@ pub struct BridgeClient {
     stdin: ChildStdin,
     rx: Receiver<Value>,
     next_id: u64,
+    events: VecDeque<Value>,
 }
 
 impl BridgeClient {
@@ -58,6 +60,7 @@ impl BridgeClient {
             stdin,
             rx,
             next_id: 1,
+            events: VecDeque::new(),
         })
     }
 
@@ -86,6 +89,9 @@ impl BridgeClient {
                             .unwrap_or("bridge request failed")
                             .to_string());
                     }
+                    // Asynchronous frames (live snapshot / UI events) arrive
+                    // between request responses; keep them for the UI loop.
+                    self.events.push_back(value);
                 }
                 Err(RecvTimeoutError::Timeout) => {
                     return Err(format!("bridge request `{method}` timed out"));
@@ -95,6 +101,14 @@ impl BridgeClient {
                 }
             }
         }
+    }
+
+    /// Drain any asynchronous event frames sent by the sidecar.
+    pub fn poll_events(&mut self) -> Vec<Value> {
+        while let Ok(value) = self.rx.try_recv() {
+            self.events.push_back(value);
+        }
+        self.events.drain(..).collect()
     }
 
     pub fn handshake(&mut self) -> Result<Value, String> {

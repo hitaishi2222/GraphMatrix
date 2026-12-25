@@ -4,7 +4,31 @@
 //! nine product frames). Keep raw hexes in this module only; widgets and
 //! workspaces consume semantic roles through [`Theme`].
 
+use std::sync::atomic::{AtomicU32, Ordering};
+
 use gpui::{FontWeight, Rgba, rgb};
+
+static UI_ZOOM_PERCENT: AtomicU32 = AtomicU32::new(100);
+
+pub const UI_ZOOM_MIN: u32 = 50;
+pub const UI_ZOOM_MAX: u32 = 200;
+
+pub fn set_ui_zoom_percent(percent: u32) {
+    UI_ZOOM_PERCENT.store(percent.clamp(UI_ZOOM_MIN, UI_ZOOM_MAX), Ordering::Relaxed);
+}
+
+pub fn ui_zoom_percent() -> u32 {
+    UI_ZOOM_PERCENT.load(Ordering::Relaxed)
+}
+
+pub fn ui_scale() -> f32 {
+    ui_zoom_percent() as f32 / 100.0
+}
+
+/// Design-space pixels scaled by the user's UI zoom preference.
+pub fn px(value: f32) -> gpui::Pixels {
+    gpui::px(value * ui_scale())
+}
 
 pub const FONT_SANS: &str = "Inter";
 pub const FONT_MONO: &str = "JetBrains Mono";
