@@ -11,12 +11,14 @@ from __future__ import annotations
 import importlib
 import itertools
 import math
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
 
 from .chart_ux import DataView, ShapeKind
+from .design import DARK, LIGHT, PAPER
 from .geometry import Rect, clamp, format_tick, map_scale
 from .layout import (
     AxisLayout,
@@ -172,6 +174,19 @@ def _draw_text_element(
         hit_id=element.id,
     )
     nodes.append(node)
+    if element.meta.get("bold") and text:
+        nodes.append(
+            _text_at(
+                sdk,
+                f"text-{element.id}-bold",
+                text,
+                rect.moved(0.6, 0.0),
+                size=element.font_size,
+                color=element.color,
+                align=element.align,
+                hit_id=element.id,
+            )
+        )
     if is_editing:
         caret_x = rect.x0 + _text_width(text, element.font_size)
         nodes.append(
@@ -201,6 +216,68 @@ def _editable_rect(element: Element, text: str) -> Rect:
 
 def _text_width(text: str, size: float) -> float:
     return max(len(text), 1) * size * 0.58
+
+
+def _workspace_is_light(workspace: str) -> bool:
+    text = str(workspace or "").strip().lstrip("#")
+    if len(text) == 3:
+        text = "".join(ch * 2 for ch in text)
+    if len(text) < 6:
+        return False
+    try:
+        red, green, blue = (
+            int(text[0:2], 16),
+            int(text[2:4], 16),
+            int(text[4:6], 16),
+        )
+    except ValueError:
+        return False
+    return (0.2126 * red + 0.7152 * green + 0.0722 * blue) / 255.0 >= 0.5
+
+
+def _draw_workspace_grid(
+    sdk: Any,
+    nodes: list[Any],
+    width: float,
+    height: float,
+    theme: ThemeTokens,
+) -> None:
+    """Subtle blueprint grid painted across the workspace behind the page."""
+    line_color = (
+        LIGHT["canvas.grid-line"]
+        if _workspace_is_light(theme.workspace)
+        else PAPER["blueprint.line"]
+    )
+    stroke = sdk.Stroke(hex_alpha(line_color, 0.55), 1.0)
+    spacing = 24.0
+    index = 0
+    x = spacing
+    while x < width - 1e-6:
+        nodes.append(
+            sdk.SceneLine(
+                f"workspace-grid-v-{index}",
+                (float(x), 0.0),
+                (float(x), float(height)),
+                stroke,
+                hit_id=None,
+            )
+        )
+        x += spacing
+        index += 1
+    index = 0
+    y = spacing
+    while y < height - 1e-6:
+        nodes.append(
+            sdk.SceneLine(
+                f"workspace-grid-h-{index}",
+                (0.0, float(y)),
+                (float(width), float(y)),
+                stroke,
+                hit_id=None,
+            )
+        )
+        y += spacing
+        index += 1
 
 
 def _draw_panel_grid(
@@ -588,6 +665,373 @@ def _line_style_pattern(style: str) -> tuple[float, ...] | None:
     return _DASH_PATTERNS.get(str(style or "solid"), _DASH_PATTERNS["dash"])
 
 
+def _cmap_color(cmap: str, fraction: float) -> str:
+    """Approximate matplotlib colormaps for GPU preview primitives."""
+    name = str(cmap or "viridis").strip().lower()
+    if name in ("", "viridis"):
+        return _viridis_color(fraction)
+    palettes = {
+        "plasma": (
+            (0.0, (13, 8, 135)),
+            (0.25, (84, 2, 163)),
+            (0.5, (177, 42, 144)),
+            (0.75, (229, 107, 93)),
+            (1.0, (253, 231, 37)),
+        ),
+        "inferno": (
+            (0.0, (0, 0, 4)),
+            (0.25, (87, 16, 110)),
+            (0.5, (188, 55, 84)),
+            (0.75, (249, 142, 9)),
+            (1.0, (252, 255, 164)),
+        ),
+        "magma": (
+            (0.0, (0, 0, 4)),
+            (0.25, (80, 18, 123)),
+            (0.5, (182, 54, 121)),
+            (0.75, (251, 136, 97)),
+            (1.0, (252, 253, 191)),
+        ),
+        "cividis": (
+            (0.0, (0, 32, 77)),
+            (0.25, (65, 77, 108)),
+            (0.5, (124, 124, 121)),
+            (0.75, (188, 177, 111)),
+            (1.0, (254, 232, 56)),
+        ),
+        "coolwarm": (
+            (0.0, (59, 76, 192)),
+            (0.5, (221, 221, 221)),
+            (1.0, (180, 4, 38)),
+        ),
+        "jet": (
+            (0.0, (0, 0, 131)),
+            (0.25, (0, 128, 255)),
+            (0.5, (0, 255, 128)),
+            (0.75, (255, 128, 0)),
+            (1.0, (128, 0, 0)),
+        ),
+        "turbo": (
+            (0.0, (48, 18, 59)),
+            (0.25, (28, 180, 236)),
+            (0.5, (164, 252, 60)),
+            (0.75, (251, 126, 33)),
+            (1.0, (122, 4, 3)),
+        ),
+        "gray": (
+            (0.0, (0, 0, 0)),
+            (1.0, (255, 255, 255)),
+        ),
+    }
+    stops = palettes.get(name, ((0.0, (68, 1, 84)), (1.0, (253, 231, 37))))
+    value = max(0.0, min(1.0, float(fraction)))
+    for (left_pos, left_rgb), (right_pos, right_rgb) in itertools.pairwise(stops):
+        if value <= right_pos:
+            span = right_pos - left_pos
+            t = 0.0 if span == 0 else (value - left_pos) / span
+            r, g, b = (
+                round(a + (b_ - a) * t)
+                for a, b_ in zip(left_rgb, right_rgb, strict=False)
+            )
+            return f"#{r:02x}{g:02x}{b:02x}"
+    last = stops[-1][1]
+    return f"#{last[0]:02x}{last[1]:02x}{last[2]:02x}"
+
+
+def _projected_3d(
+    xs: np.ndarray,
+    ys: np.ndarray,
+    zs: np.ndarray,
+    plot: Rect,
+    *,
+    azimuth: float = math.radians(38.0),
+    elevation: float = math.radians(24.0),
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Orthographic 3D projection into the panel plot rectangle."""
+    xs = np.asarray(xs, dtype=float)
+    ys = np.asarray(ys, dtype=float)
+    zs = np.asarray(zs, dtype=float)
+    x_span = float(np.nanmax(xs) - np.nanmin(xs)) if np.isfinite(xs).any() else 1.0
+    y_span = float(np.nanmax(ys) - np.nanmin(ys)) if np.isfinite(ys).any() else 1.0
+    z_span = float(np.nanmax(zs) - np.nanmin(zs)) if np.isfinite(zs).any() else 1.0
+    x_span = x_span or 1.0
+    y_span = y_span or 1.0
+    z_span = z_span or 1.0
+    nx = (xs - float(np.nanmin(xs))) / x_span * 2.0 - 1.0
+    ny = (ys - float(np.nanmin(ys))) / y_span * 2.0 - 1.0
+    nz = (zs - float(np.nanmin(zs))) / z_span * 2.0 - 1.0
+    xr = nx * math.cos(azimuth) - ny * math.sin(azimuth)
+    yr = nx * math.sin(azimuth) + ny * math.cos(azimuth)
+    scale = min(plot.width, plot.height) * 0.34
+    cx, cy = plot.cx, plot.cy + plot.height * 0.02
+    sx = cx + xr * scale
+    sy = cy - (nz * math.cos(elevation) - yr * math.sin(elevation)) * scale
+    depth = yr * math.cos(elevation) + nz * math.sin(elevation)
+    return sx, sy, depth, nz
+
+
+def _draw_3d_series(
+    sdk: Any,
+    nodes: list[Any],
+    series: SeriesLayout,
+    panel: PanelLayout,
+    theme: ThemeTokens,
+    color: str,
+    *,
+    selected: bool,
+) -> None:
+    plot = panel.plot_rect
+    style = series.style
+    cmap = str(getattr(series.spec, "cmap", "viridis") or "viridis")
+    hit_id = series.id
+    x_raw = np.asarray(series.x, dtype=float)
+    y_raw = (
+        np.asarray(series.y_raw, dtype=float)
+        if series.y_raw is not None
+        else np.asarray(series.y_drawn, dtype=float)
+    )
+    z_raw = (
+        np.asarray(series.z, dtype=float)
+        if series.z is not None
+        else np.zeros_like(x_raw)
+    )
+    n = min(x_raw.size, y_raw.size, z_raw.size)
+    if n == 0:
+        return
+    x_raw, y_raw, z_raw = x_raw[:n], y_raw[:n], z_raw[:n]
+    mask = np.isfinite(x_raw) & np.isfinite(y_raw) & np.isfinite(z_raw)
+    x_f, y_f, z_f = x_raw[mask], y_raw[mask], z_raw[mask]
+    if x_f.size == 0:
+        return
+    # Back-to-front order gives a readable painter's algorithm on the 2D scene.
+    if style == "3d surface" and series.z is not None:
+        try:
+            from graphmatrix.core.plotting import grid_xyz
+
+            gx, gy, grid = grid_xyz(x_f, y_f, z_f, nx=22, ny=18)
+        except Exception:  # noqa: BLE001
+            gx = gy = grid = None
+        if gx is not None and gy is not None and grid is not None:
+            finite = grid[np.isfinite(grid)]
+            if finite.size:
+                low, high = float(finite.min()), float(finite.max())
+                span = high - low or 1.0
+                gxx, gyy = np.meshgrid(
+                    np.asarray(gx, dtype=float), np.asarray(gy, dtype=float)
+                )
+                z_flat = np.asarray(grid, dtype=float).ravel()
+                valid = np.isfinite(z_flat)
+                if valid.any():
+                    sx_flat, sy_flat, _depth_flat, _nz_flat = _projected_3d(
+                        gxx.ravel(),
+                        gyy.ravel(),
+                        np.nan_to_num(z_flat, nan=low),
+                        plot,
+                    )
+                    ny, nx = grid.shape
+                    sxg = sx_flat.reshape(ny, nx)
+                    syg = sy_flat.reshape(ny, nx)
+                    valid_g = valid.reshape(ny, nx)
+                    line_width = max(0.8, min(2.2, float(series.line_width) * 0.55))
+                    for row in range(ny):
+                        points: list[tuple[float, float]] = []
+                        z_fractions: list[float] = []
+                        for col in range(nx):
+                            if not valid_g[row, col]:
+                                if len(points) >= 2:
+                                    fraction = sum(z_fractions) / len(z_fractions)
+                                    nodes.append(
+                                        sdk.ScenePath(
+                                            f"surface3d-{series.id}-r{row}-{len(nodes)}",
+                                            [
+                                                sdk.PathCommand(
+                                                    "move_to", (points[0],)
+                                                ),
+                                                *[
+                                                    sdk.PathCommand("line_to", (p,))
+                                                    for p in points[1:]
+                                                ],
+                                            ],
+                                            stroke=sdk.Stroke(
+                                                _cmap_color(cmap, fraction),
+                                                line_width,
+                                            ),
+                                            hit_id=hit_id,
+                                        )
+                                    )
+                                points = []
+                                z_fractions = []
+                                continue
+                            points.append((float(sxg[row, col]), float(syg[row, col])))
+                            z_fractions.append((float(grid[row, col]) - low) / span)
+                        if len(points) >= 2:
+                            fraction = sum(z_fractions) / len(z_fractions)
+                            nodes.append(
+                                sdk.ScenePath(
+                                    f"surface3d-{series.id}-r{row}",
+                                    [
+                                        sdk.PathCommand("move_to", (points[0],)),
+                                        *[
+                                            sdk.PathCommand("line_to", (p,))
+                                            for p in points[1:]
+                                        ],
+                                    ],
+                                    stroke=sdk.Stroke(
+                                        _cmap_color(cmap, fraction),
+                                        line_width,
+                                    ),
+                                    hit_id=hit_id,
+                                )
+                            )
+                    for col in range(nx):
+                        points = []
+                        z_fractions = []
+                        for row in range(ny):
+                            if not valid_g[row, col]:
+                                if len(points) >= 2:
+                                    fraction = sum(z_fractions) / len(z_fractions)
+                                    nodes.append(
+                                        sdk.ScenePath(
+                                            f"surface3d-{series.id}-c{col}-{len(nodes)}",
+                                            [
+                                                sdk.PathCommand(
+                                                    "move_to", (points[0],)
+                                                ),
+                                                *[
+                                                    sdk.PathCommand("line_to", (p,))
+                                                    for p in points[1:]
+                                                ],
+                                            ],
+                                            stroke=sdk.Stroke(
+                                                _cmap_color(cmap, fraction),
+                                                line_width * 0.8,
+                                            ),
+                                            hit_id=hit_id,
+                                        )
+                                    )
+                                points = []
+                                z_fractions = []
+                                continue
+                            points.append((float(sxg[row, col]), float(syg[row, col])))
+                            z_fractions.append((float(grid[row, col]) - low) / span)
+                        if len(points) >= 2:
+                            fraction = sum(z_fractions) / len(z_fractions)
+                            nodes.append(
+                                sdk.ScenePath(
+                                    f"surface3d-{series.id}-c{col}",
+                                    [
+                                        sdk.PathCommand("move_to", (points[0],)),
+                                        *[
+                                            sdk.PathCommand("line_to", (p,))
+                                            for p in points[1:]
+                                        ],
+                                    ],
+                                    stroke=sdk.Stroke(
+                                        _cmap_color(cmap, fraction),
+                                        line_width * 0.8,
+                                    ),
+                                    hit_id=hit_id,
+                                )
+                            )
+                    _draw_3d_axes(sdk, nodes, series, panel, theme)
+                    return
+        # Fall through to point rendering when gridding is not possible.
+
+    sx, sy, depth, nz = _projected_3d(x_f, y_f, z_f, plot)
+    order = np.argsort(depth)
+    if sx.size > 240:
+        step = max(1, math.ceil(sx.size / 240))
+        order = order[::step]
+    z_low = float(nz.min()) if nz.size else 0.0
+    z_span = float(nz.max() - nz.min()) or 1.0
+    radius = max(2.2, min(10.0, float(series.symbol_size) * 0.55))
+    if style == "3d surface":
+        radius = max(1.8, radius * 0.8)
+    for index, item in enumerate(order):
+        i = int(item)
+        fraction = (float(nz[i]) - z_low) / z_span
+        fill = _cmap_color(cmap, fraction) if series.z is not None else color
+        nodes.append(
+            sdk.SceneCircle(
+                f"scatter3d-{series.id}-{index}",
+                float(sx[i]),
+                float(sy[i]),
+                float(radius),
+                fill=fill,
+                stroke=sdk.Stroke(hex_alpha("#000000", 0.35), 0.7),
+                hit_id=hit_id,
+            )
+        )
+    _draw_3d_axes(sdk, nodes, series, panel, theme)
+
+
+def _draw_3d_axes(
+    sdk: Any,
+    nodes: list[Any],
+    series: SeriesLayout,
+    panel: PanelLayout,
+    theme: ThemeTokens,
+) -> None:
+    plot = panel.plot_rect
+    corners = np.array(
+        [
+            [-1, -1, -1],
+            [1, -1, -1],
+            [1, 1, -1],
+            [-1, 1, -1],
+            [-1, -1, 1],
+            [1, -1, 1],
+            [1, 1, 1],
+            [-1, 1, 1],
+        ],
+        dtype=float,
+    )
+    sx, sy, _depth, _nz = _projected_3d(
+        corners[:, 0], corners[:, 1], corners[:, 2], plot
+    )
+    edges = (
+        (0, 1),
+        (1, 2),
+        (2, 3),
+        (3, 0),
+        (4, 5),
+        (5, 6),
+        (6, 7),
+        (7, 4),
+        (0, 4),
+        (1, 5),
+        (2, 6),
+        (3, 7),
+    )
+    for index, (a, b) in enumerate(edges):
+        nodes.append(
+            sdk.SceneLine(
+                f"axes3d-{series.id}-{index}",
+                (float(sx[a]), float(sy[a])),
+                (float(sx[b]), float(sy[b])),
+                sdk.Stroke(hex_alpha(theme.foreground, 0.22), 0.8),
+            )
+        )
+    labels = ("X", "Y", "Z")
+    positions = ((0, 0, -1.15), (1.15, 0, -1), (0, 0, 1.15))
+    for index, (text, pos) in enumerate(zip(labels, positions, strict=False)):
+        px, py, _d, _nz = _projected_3d(
+            np.array([pos[0]]), np.array([pos[1]]), np.array([pos[2]]), plot
+        )
+        nodes.append(
+            sdk.SceneText(
+                f"axes3d-label-{series.id}-{index}",
+                float(px[0]),
+                float(py[0]),
+                text,
+                10.5,
+                theme.muted,
+                align="center",
+                hit_id=series.id,
+            )
+        )
+
+
 def _draw_series(
     sdk: Any,
     nodes: list[Any],
@@ -597,25 +1041,14 @@ def _draw_series(
     *,
     selection: str | None,
 ) -> None:
-    if not series.points:
+    if not series.points and series.style not in ("3d scatter", "3d surface"):
         return
     plot = panel.plot_rect
     selected = selection == series.id
     color = series.color or theme.palette[0]
     style = series.style
     if style in ("3d scatter", "3d surface"):
-        nodes.append(
-            sdk.SceneText(
-                f"placeholder-{series.id}",
-                float(plot.cx),
-                float(plot.cy),
-                f"{style} preview (GPUI 3D in M2)",
-                13.0,
-                theme.muted,
-                align="center",
-                hit_id=series.id,
-            )
-        )
+        _draw_3d_series(sdk, nodes, series, panel, theme, color, selected=selected)
         return
 
     if selected:
@@ -971,7 +1404,9 @@ def _draw_color_scatter(
             and math.isfinite(float(z[point_index]))
         ):
             fraction = (float(z[point_index]) - low) / span
-        fill = _viridis_color(fraction)
+        fill = _cmap_color(
+            str(getattr(series.spec, "cmap", "viridis") or "viridis"), fraction
+        )
         nodes.append(
             sdk.SceneCircle(
                 f"cscatter-{series.id}-{marker_index}",
@@ -1027,7 +1462,10 @@ def _draw_heatmap(
                 float(y - size / 2.0),
                 float(size),
                 float(size),
-                fill=_viridis_color(fraction),
+                fill=_cmap_color(
+                    str(getattr(series.spec, "cmap", "viridis") or "viridis"),
+                    fraction,
+                ),
                 hit_id=hit_id,
             )
         )
@@ -1468,7 +1906,7 @@ def _draw_crosshair(
         return
     plot = panel.plot_rect
     theme = layout.theme
-    guide_color = hex_alpha(theme.foreground, 0.38)
+    guide_color = hex_alpha(theme.foreground, 0.28)
     pattern = (3.0, 4.0)
     for suffix, points in (
         ("v", [(crosshair.x, plot.y0), (crosshair.x, plot.y1)]),
@@ -1484,8 +1922,9 @@ def _draw_crosshair(
             )
             if node is not None:
                 nodes.append(node)
-    badge_fill = hex_alpha("#111827", 0.94)
-    badge_text = "#f8fafc"
+    badge_fill = hex_alpha(DARK["bg.base"], 0.94)
+    badge_text = DARK["text.primary"]
+    badge_stroke = sdk.Stroke(hex_alpha(DARK["accent.photon"], 0.85), 1.0)
     x_width = max(46.0, len(crosshair.x_label) * 6.4 + 14.0)
     x_height = 17.0
     x_rect = Rect(
@@ -1502,7 +1941,7 @@ def _draw_crosshair(
             float(x_rect.width),
             float(x_rect.height),
             fill=badge_fill,
-            stroke=sdk.Stroke(hex_alpha(theme.accent, 0.85), 1.0),
+            stroke=badge_stroke,
             radius=4.0,
             hit_id=None,
         )
@@ -1535,7 +1974,7 @@ def _draw_crosshair(
             float(y_rect.width),
             float(y_rect.height),
             fill=badge_fill,
-            stroke=sdk.Stroke(hex_alpha(theme.accent, 0.85), 1.0),
+            stroke=badge_stroke,
             radius=4.0,
             hit_id=None,
         )
@@ -1573,12 +2012,13 @@ def _draw_hover(
         max(hover.screen_y - height - 14.0, layout.page_rect.y0),
         layout.page_rect.y1 - height,
     )
+    popover_accent = DARK["accent.photon"]
     nodes.append(
         sdk.SceneLine(
             "hover-leader",
             (hover.screen_x, hover.screen_y),
             (x + width / 2.0, y + height),
-            sdk.Stroke(hex_alpha(layout.theme.accent, 0.6), 1.0),
+            sdk.Stroke(hex_alpha(popover_accent, 0.65), 1.0),
             hit_id=None,
         )
     )
@@ -1589,7 +2029,7 @@ def _draw_hover(
             float(hover.screen_y),
             4.5,
             fill=None,
-            stroke=sdk.Stroke(layout.theme.accent, 2.0),
+            stroke=sdk.Stroke(popover_accent, 2.0),
             hit_id=None,
         )
     )
@@ -1600,8 +2040,8 @@ def _draw_hover(
             float(y),
             float(width),
             float(height),
-            fill=hex_alpha("#111827", 0.92),
-            stroke=sdk.Stroke(hex_alpha(layout.theme.accent, 0.8), 1.0),
+            fill=hex_alpha(DARK["bg.popover"], 0.96),
+            stroke=sdk.Stroke(hex_alpha(popover_accent, 0.8), 1.0),
             radius=6.0,
             hit_id=None,
         )
@@ -1614,10 +2054,47 @@ def _draw_hover(
                 float(y + 7.0 + index * 16.0),
                 line,
                 10.5,
-                "#f8fafc" if index == 0 else "#cbd5e1",
+                DARK["text.primary"] if index == 0 else DARK["text.secondary"],
                 hit_id=None,
             )
         )
+
+
+def _draw_brush(
+    sdk: Any,
+    nodes: list[Any],
+    layout: FigureLayout,
+    brush: tuple[str, Sequence[int]] | None,
+) -> None:
+    if brush is None:
+        return
+    source, rows = brush
+    row_set = {int(row) for row in rows}
+    if not row_set:
+        return
+    for panel in layout.panels:
+        for series in panel.series:
+            if str(getattr(series.spec, "source", "")) != str(source):
+                continue
+            if not series.points:
+                continue
+            point_rows = series.point_rows
+            radius = max(4.5, float(series.symbol_size) * 0.95 + 2.0)
+            for index, (px, py) in enumerate(series.points):
+                row = int(point_rows[index]) if index < len(point_rows) else index
+                if row not in row_set:
+                    continue
+                nodes.append(
+                    sdk.SceneCircle(
+                        f"brush-{series.id}-{index}",
+                        float(px),
+                        float(py),
+                        float(radius),
+                        fill=None,
+                        stroke=sdk.Stroke(PAPER["data.peak"], 2.2),
+                        hit_id=series.id,
+                    )
+                )
 
 
 def build_scene(
@@ -1628,6 +2105,7 @@ def build_scene(
     crosshair: Crosshair | None = None,
     editing: dict[str, Any] | None = None,
     selection: str | None = None,
+    brush: tuple[str, Sequence[int]] | None = None,
 ) -> Any:
     """Build a validated ``Scene2D`` for ``layout``.
 
@@ -1641,7 +2119,7 @@ def build_scene(
     theme = layout.theme
     nodes: list[Any] = []
 
-    # Workspace + page/artboard.
+    # Workspace blueprint grid + page/artboard.
     nodes.append(
         sdk.SceneRect(
             "canvas-workspace",
@@ -1653,6 +2131,7 @@ def build_scene(
             hit_id="workspace",
         )
     )
+    _draw_workspace_grid(sdk, nodes, scene_width, scene_height, theme)
     page = layout.page_rect
     nodes.append(
         sdk.SceneRect(
@@ -1735,6 +2214,27 @@ def build_scene(
                 sdk, nodes, element, editing=editing, selection=selection
             )
             drawn_text.add(element_id)
+            if element.meta.get("leader") and layout.panels:
+                anchor_points = [
+                    point
+                    for series in layout.panels[0].series
+                    for point in series.points
+                ]
+                if anchor_points:
+                    cx, cy = element.rect.cx, element.rect.cy
+                    target = min(
+                        anchor_points,
+                        key=lambda point: (point[0] - cx) ** 2 + (point[1] - cy) ** 2,
+                    )
+                    nodes.append(
+                        sdk.SceneLine(
+                            f"annotation-leader-{element.id}",
+                            (element.rect.x0, element.rect.cy),
+                            (float(target[0]), float(target[1])),
+                            sdk.Stroke(hex_alpha(layout.theme.accent, 0.9), 1.4),
+                            hit_id=None,
+                        )
+                    )
 
     # Any label elements from layout.elements that weren't drawn as part of a panel.
     for element_id, element in layout.elements.items():
@@ -1751,6 +2251,7 @@ def build_scene(
 
     # Data-anchored drawing tools sit above series/labels, below selection.
     _draw_drawings(sdk, nodes, layout)
+    _draw_brush(sdk, nodes, layout, brush)
     # Crosshair guides sit above the data, below selection chrome and hover.
     if crosshair is not None and layout.hover_enabled:
         _draw_crosshair(sdk, nodes, crosshair, layout)

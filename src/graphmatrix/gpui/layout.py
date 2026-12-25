@@ -29,14 +29,11 @@ from graphmatrix.core.model import (
     ReferenceLine,
     is_3d_style,
 )
-from graphmatrix.core.plot_themes import (
-    DEFAULT_PALETTE,
-    resolve_theme,
-    series_color,
-)
+from graphmatrix.core.plot_themes import resolve_theme
 from graphmatrix.core.plotting import auto_axis_labels, resolve_plot
 
 from .chart_ux import DataView, DrawingShape, ShapeKind, m4_indices
+from .design import LIGHT, PAPER, SERIES_PALETTE, colors_for, is_light_theme
 from .geometry import (
     Rect,
     finite_range,
@@ -71,32 +68,56 @@ class ThemeTokens:
     handle_fill: str
     shadow: str
     workspace: str
-    palette: tuple[str, ...] = DEFAULT_PALETTE
+    palette: tuple[str, ...] = SERIES_PALETTE
 
     @classmethod
     def resolve(
         cls,
         graph: Graph,
         app_theme: str = "classic-dark",
-        accent: str = "#4c8dff",
-        selection: str = "#f59e0b",
+        accent: str | None = None,
+        selection: str | None = None,
     ) -> ThemeTokens:
-        background, foreground, grid_alpha = resolve_theme(
-            getattr(graph, "plot_theme", "") or "", app_theme
-        )
+        plot_theme = str(getattr(graph, "plot_theme", "") or "")
+        light = is_light_theme(app_theme)
+        # Photon accent follows the chrome appearance; the workspace is a
+        # blueprint grid (dark navy or pale blue-grey for light app themes).
+        tokens = colors_for(app_theme)
+        photon = tokens["accent.photon"]
+        workspace = LIGHT["canvas.grid"] if light else PAPER["blueprint.grid"]
+        resolved_accent = accent if accent else photon
+        resolved_selection = selection if selection else photon
+
+        if not plot_theme:
+            # Default: a publication paper page floating on a blueprint
+            # workspace.  The figure itself always stays paper/ink, while
+            # selection chrome and series colours use the design system.
+            background = PAPER["paper"]
+            foreground = PAPER["ink"]
+            grid_alpha = 0.12
+            muted = PAPER["ink.secondary"]
+            border = PAPER["paper.grid"]
+            handle_fill = PAPER["paper"]
+        else:
+            # An explicit plot theme still controls the page colours, but
+            # workspace, selection chrome and palette remain design tokens.
+            background, foreground, grid_alpha = resolve_theme(plot_theme, app_theme)
+            muted = _mute(foreground, background, 0.55)
+            border = _mute(foreground, background, 0.25)
+            handle_fill = background
         return cls(
             background=background,
             foreground=foreground,
             grid_alpha=grid_alpha,
-            accent=accent,
+            accent=resolved_accent,
             panel_background=background,
-            muted=_mute(foreground, background, 0.55),
-            border=_mute(foreground, background, 0.25),
-            selection=selection,
-            handle_fill=background,
+            muted=muted,
+            border=border,
+            selection=resolved_selection,
+            handle_fill=handle_fill,
             shadow="#00000040",
-            workspace=_shade(background, 0.55),
-            palette=DEFAULT_PALETTE,
+            workspace=workspace,
+            palette=SERIES_PALETTE,
         )
 
 
@@ -1225,9 +1246,12 @@ def compute_layout(
                 style = PlotStyle(spec.style).value
             except ValueError:
                 style = PlotStyle.LINE_SYMBOL.value
-            color = str(getattr(spec, "color", "") or "") or series_color(
-                (panel.index if stack_line else 0) + entry_index
-            )
+            color = str(getattr(spec, "color", "") or "")
+            if not color:
+                palette = theme.palette or SERIES_PALETTE
+                color = palette[
+                    ((panel.index if stack_line else 0) + entry_index) % len(palette)
+                ]
             if style != "color-mapped scatter" and spec.color:
                 color = spec.color
             series_id = f"plot:{li}:{each_layer.plots.index(spec) if spec in each_layer.plots else entry_index}"
@@ -1320,6 +1344,7 @@ def compute_layout(
             color.strip().lower() in ("#000000", "black") and _is_dark(theme)
         ):
             color = theme.foreground
+        annotation_override = override_for(graph, f"annotation:{index}")
         elements[f"annotation:{index}"] = Element(
             id=f"annotation:{index}",
             kind="annotation",
@@ -1330,7 +1355,12 @@ def compute_layout(
             align="left",
             annotation_index=index,
             editable=True,
-            meta={"x": annotation.x, "y": annotation.y},
+            meta={
+                "x": annotation.x,
+                "y": annotation.y,
+                "bold": bool(annotation_override.get("bold", False)),
+                "leader": bool(annotation_override.get("leader", False)),
+            },
         )
 
     for layer_index, layer in enumerate(graph.layers):

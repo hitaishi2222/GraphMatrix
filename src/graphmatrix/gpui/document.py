@@ -781,8 +781,13 @@ class EditorState:
 
 
 def _sample_project() -> Project:
-    """A small, useful starter figure for the GPUI frontend."""
-    project = Project("Sample")
+    """A small, useful starter project for the GPUI frontend.
+
+    Mirrors the Precision Instrument demo: a damped time response with a peak
+    annotation and threshold line, a 48-row peak-calibration sheet backing a
+    second figure, and a 1024-point frequency spectrum for worksheet browsing.
+    """
+    project = Project("Damped response")
     workbook = project.add_workbook(Workbook("Book1"))
     sheet = workbook.add_sheet(Worksheet("Sheet1"))
     x = np.linspace(0.0, 10.0, 240)
@@ -791,6 +796,46 @@ def _sample_project() -> Project:
     sheet.add_column("X", ColumnType.X, x)
     sheet.add_column("Signal", ColumnType.Y, y1, units="a.u.")
     sheet.add_column("Reference", ColumnType.Y, y2, units="a.u.")
+
+    # Peak calibration standards: a linear height/area response with small
+    # deterministic variation and a gently widening FWHM.
+    peaks = workbook.add_sheet(Worksheet("Peaks"))
+    peak_x = np.linspace(0.0, 10.0, 48)
+    height = 1.1 + 0.85 * peak_x + 0.06 * np.sin(1.3 * peak_x)
+    fwhm = 0.22 + 0.018 * peak_x + 0.006 * np.cos(1.9 * peak_x)
+    area = (
+        np.sqrt(np.pi / (4.0 * np.log(2.0)))
+        * height
+        * fwhm
+        * (1.0 + 0.01 * np.sin(2.4 * peak_x))
+    )
+    peaks.add_column("X", ColumnType.X, peak_x)
+    peaks.add_column("Height", ColumnType.Y, height, units="mV")
+    peaks.add_column("FWHM", ColumnType.Y, fwhm, units="s")
+    peaks.add_column("Area", ColumnType.Y, area, units="mV*s")
+
+    # High-resolution spectrum with four narrow Gaussian resonances.
+    spectrum_book = project.add_workbook(Workbook("Book2"))
+    spectrum = spectrum_book.add_sheet(Worksheet("Spectrum"))
+    frequency = np.linspace(0.0, 50.0, 1024)
+    amplitude = (
+        0.025
+        + 0.004 * np.sin(0.37 * frequency)
+        + 0.003 * np.cos(0.91 * frequency)
+        + 0.002 * np.sin(4.7 * frequency)
+    )
+    for center, width, height_scale in (
+        (7.8, 0.35, 0.85),
+        (16.4, 0.55, 1.35),
+        (27.9, 0.28, 0.65),
+        (39.2, 0.85, 1.05),
+    ):
+        amplitude = amplitude + height_scale * np.exp(
+            -0.5 * ((frequency - center) / width) ** 2
+        )
+    spectrum.add_column("Frequency", ColumnType.X, frequency, units="Hz")
+    spectrum.add_column("Amplitude", ColumnType.Y, amplitude, units="a.u.")
+
     graph = project.add_graph(Graph("Graph1", title="Damped response"))
     graph.first_layer.x_label = "Time (s)"
     graph.first_layer.y_label = "Amplitude (a.u.)"
@@ -800,8 +845,31 @@ def _sample_project() -> Project:
     graph.first_layer.add_plot(
         PlotSpec("Book1/Sheet1", "X", "Reference", style="line", legend="Reference")
     )
-    graph.first_layer.add_ref_line(ReferenceLine("h", 0.5, label="threshold"))
-    graph.annotations.append(Annotation("peak", x=0.12, y=0.82, size=12.0))
+    graph.first_layer.add_ref_line(ReferenceLine("h", 0.5, label="threshold 0.5"))
+    graph.annotations.append(Annotation("Peak A", x=0.12, y=0.82, size=12.0))
+
+    calibration = project.add_graph(
+        Graph("Calibration curve", title="Calibration curve")
+    )
+    calibration.graph_type = "simple"
+    calibration_layer = calibration.first_layer
+    calibration_layer.x_label = "Concentration (a.u.)"
+    calibration_layer.y_label = "Response"
+    for column, legend, symbol in (
+        ("Height", "Height", "o"),
+        ("FWHM", "FWHM", "s"),
+        ("Area", "Area", "^"),
+    ):
+        calibration_layer.add_plot(
+            PlotSpec(
+                "Book1/Peaks",
+                "X",
+                column,
+                style="line+symbol",
+                symbol=symbol,
+                legend=legend,
+            )
+        )
     return project
 
 

@@ -7,6 +7,7 @@ the *same* resolved series (``core.plotting``) with the same style mapping.
 
 from __future__ import annotations
 
+import contextlib
 import math
 from dataclasses import replace
 from pathlib import Path
@@ -508,6 +509,42 @@ def _render_figure(
             if base and ref.orientation == "h":
                 # The guide belongs to its band, so it moves with it.
                 position = position + base
+            if hasattr(ax_left, "get_proj"):
+                try:
+                    x_lo, x_hi = ax_left.get_xlim()
+                    y_lo, y_hi = ax_left.get_ylim()
+                except Exception:  # noqa: BLE001
+                    x_lo, x_hi, y_lo, y_hi = 0.0, 1.0, 0.0, 1.0
+                if ref.orientation == "v":
+                    ax_left.plot(
+                        [position, position],
+                        [y_lo, y_hi],
+                        [0.0, 0.0],
+                        color=ref.color,
+                        linewidth=ref.width * factor,
+                        linestyle=style,
+                    )
+                else:
+                    ax_left.plot(
+                        [x_lo, x_hi],
+                        [position, position],
+                        [0.0, 0.0],
+                        color=ref.color,
+                        linewidth=ref.width * factor,
+                        linestyle=style,
+                    )
+                if ref.label:
+                    ax_left.text2D(
+                        0.98,
+                        0.96,
+                        ref.label,
+                        transform=ax_left.transAxes,
+                        color=ref.color,
+                        fontsize=8 * factor,
+                        ha="right",
+                        va="top",
+                    )
+                continue
             if ref.orientation == "v":
                 line = ax_left.axvline(
                     position,
@@ -585,17 +622,20 @@ def _render_figure(
         single_panel=single_panel,
     )
 
+    _draw_layout_drawings(axes[0], graph, factor)
+
     for annotation in getattr(graph, "annotations", []):
-        axes[0].text(
-            annotation.x,
-            annotation.y,
-            annotation.text,
-            transform=axes[0].transAxes,
-            color=annotation.color,
-            fontsize=annotation.size * factor,
-            ha="left",
-            va="top",
-        )
+        common = {
+            "transform": axes[0].transAxes,
+            "color": annotation.color,
+            "fontsize": annotation.size * factor,
+            "ha": "left",
+            "va": "top",
+        }
+        if hasattr(axes[0], "get_proj"):
+            axes[0].text2D(annotation.x, annotation.y, annotation.text, **common)
+        else:
+            axes[0].text(annotation.x, annotation.y, annotation.text, **common)
 
     if graph.title:
         title_kwargs = {}
@@ -630,6 +670,159 @@ def _render_figure(
     # gaps, so the preview and the file agree.
     if len(axes) > 1:
         _share_y_for_twins(fig, axes, graph)
+
+
+def _draw_layout_drawings(ax, graph: Graph, factor: float = 1.0) -> None:
+    """Draw GPUI data-anchored drawing tools onto the exported axes.
+
+    Shapes live in ``graph.layout["drawings"]`` as JSON-compatible dicts so the
+    project stays portable. Invalid entries are ignored rather than failing an
+    export.
+    """
+    layout = getattr(graph, "layout", None)
+    if not isinstance(layout, dict):
+        return
+    entries = layout.get("drawings")
+    if not isinstance(entries, list) or not entries:
+        return
+    import matplotlib.patches as patches
+
+    try:
+        x_lo, x_hi = ax.get_xlim()
+        y_lo, y_hi = ax.get_ylim()
+    except Exception:  # noqa: BLE001 - axes may not be bound yet
+        x_lo, x_hi, y_lo, y_hi = 0.0, 1.0, 0.0, 1.0
+    x_span = (x_hi - x_lo) or 1.0
+    y_span = (y_hi - y_lo) or 1.0
+    for raw in entries:
+        if not isinstance(raw, dict):
+            continue
+        if raw.get("visible", True) is False:
+            continue
+        kind = str(raw.get("kind", "")).lower()
+        try:
+            x1 = float(raw.get("x1", 0.0))
+            y1 = float(raw.get("y1", 0.0))
+            x2 = float(raw.get("x2", x1))
+            y2 = float(raw.get("y2", y1))
+        except (TypeError, ValueError):
+            continue
+        if not all(math.isfinite(value) for value in (x1, y1, x2, y2)):
+            continue
+        color = str(raw.get("color", "#4c8dff") or "#4c8dff")
+        try:
+            width = max(0.1, float(raw.get("line_width", 1.5))) * factor
+        except (TypeError, ValueError):
+            width = 1.5
+        fill = raw.get("fill")
+        fill_color = str(fill) if fill else "none"
+        is_3d = hasattr(ax, "get_proj")
+        if is_3d:
+            if kind in ("hline", "vline"):
+                if kind == "hline":
+                    xs, ys = [x_lo, x_hi], [y1, y1]
+                else:
+                    xs, ys = [x1, x1], [y_lo, y_hi]
+                ax.plot(xs, ys, [0.0, 0.0], color=color, linewidth=width)
+            elif kind == "text":
+                text = str(raw.get("text", ""))
+                if text:
+                    try:
+                        font_size = max(4.0, float(raw.get("font_size", 12.0))) * factor
+                    except (TypeError, ValueError):
+                        font_size = 12.0 * factor
+                    ax.text(x1, y1, 0.0, text, color=color, fontsize=font_size)
+            elif kind in ("rectangle", "ellipse"):
+                left, right = sorted((x1, x2))
+                bottom, top = sorted((y1, y2))
+                if kind == "rectangle":
+                    xs = [left, right, right, left, left]
+                    ys = [bottom, bottom, top, top, bottom]
+                else:
+                    cx, cy = (left + right) / 2.0, (bottom + top) / 2.0
+                    rx, ry = (
+                        max(abs(right - left) / 2.0, x_span * 0.001),
+                        max(abs(top - bottom) / 2.0, y_span * 0.001),
+                    )
+                    angles = np.linspace(0.0, 2.0 * math.pi, 25)
+                    xs = (cx + rx * np.cos(angles)).tolist()
+                    ys = (cy + ry * np.sin(angles)).tolist()
+                ax.plot(xs, ys, [0.0] * len(xs), color=color, linewidth=width)
+            elif kind in ("trendline", "ray", "arrow"):
+                ex, ey = x2, y2
+                if kind == "ray":
+                    dx, dy = x2 - x1, y2 - y1
+                    scale = 1.0
+                    if dx:
+                        scale = max(scale, abs((x_hi - x1) / dx), abs((x_lo - x1) / dx))
+                    if dy:
+                        scale = max(scale, abs((y_hi - y1) / dy), abs((y_lo - y1) / dy))
+                    ex, ey = x1 + dx * scale, y1 + dy * scale
+                ax.plot([x1, ex], [y1, ey], [0.0, 0.0], color=color, linewidth=width)
+            continue
+        if kind == "hline":
+            ax.axhline(y1, color=color, linewidth=width)
+        elif kind == "vline":
+            ax.axvline(x1, color=color, linewidth=width)
+        elif kind == "text":
+            text = str(raw.get("text", ""))
+            if text:
+                try:
+                    font_size = max(4.0, float(raw.get("font_size", 12.0))) * factor
+                except (TypeError, ValueError):
+                    font_size = 12.0 * factor
+                ax.text(
+                    x1,
+                    y1,
+                    text,
+                    color=color,
+                    fontsize=font_size,
+                    ha="left",
+                    va="top",
+                )
+        elif kind in ("rectangle", "ellipse"):
+            left, right = sorted((x1, x2))
+            bottom, top = sorted((y1, y2))
+            width_data = max(abs(right - left), x_span * 0.001)
+            height_data = max(abs(top - bottom), y_span * 0.001)
+            if kind == "rectangle":
+                patch = patches.Rectangle(
+                    (left, bottom),
+                    width_data,
+                    height_data,
+                    facecolor=fill_color,
+                    edgecolor=color,
+                    linewidth=width,
+                )
+            else:
+                patch = patches.Ellipse(
+                    ((left + right) / 2.0, (bottom + top) / 2.0),
+                    width_data,
+                    height_data,
+                    facecolor=fill_color,
+                    edgecolor=color,
+                    linewidth=width,
+                )
+            ax.add_patch(patch)
+        elif kind in ("trendline", "ray", "arrow"):
+            ex, ey = x2, y2
+            if kind == "ray":
+                dx, dy = x2 - x1, y2 - y1
+                scale = 1.0
+                if dx:
+                    scale = max(scale, abs((x_hi - x1) / dx), abs((x_lo - x1) / dx))
+                if dy:
+                    scale = max(scale, abs((y_hi - y1) / dy), abs((y_lo - y1) / dy))
+                ex, ey = x1 + dx * scale, y1 + dy * scale
+            if kind == "arrow":
+                ax.annotate(
+                    "",
+                    xy=(ex, ey),
+                    xytext=(x1, y1),
+                    arrowprops={"arrowstyle": "->", "color": color, "lw": width},
+                )
+            else:
+                ax.plot([x1, ex], [y1, ey], color=color, linewidth=width)
 
 
 def _pick_override(
@@ -988,6 +1181,19 @@ def _draw(
 
 def _label_reference_line(ax, ref, line) -> None:
     """Attach a small text label to a reference line at the top edge of the axes."""
+    if hasattr(ax, "get_proj"):
+        with contextlib.suppress(Exception):
+            ax.text2D(
+                0.98 if ref.orientation == "h" else 0.02,
+                0.96,
+                ref.label,
+                transform=ax.transAxes,
+                color=ref.color,
+                fontsize=8,
+                ha="right" if ref.orientation == "h" else "left",
+                va="top",
+            )
+        return
     try:
         _xmin, xmax = ax.get_xlim()
         ymin, ymax = ax.get_ylim()

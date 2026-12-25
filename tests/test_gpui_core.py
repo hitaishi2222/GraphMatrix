@@ -615,11 +615,16 @@ def test_gpui_app_ir_actions_and_patch_publication():
     ir = app.to_spec()
     assert [section["id"] for section in ir["sections"]] == [
         "figure",
-        "analysis",
         "worksheet",
+        "explorer",
+        "analysis",
+        "console",
+        "timeline",
     ]
     json_text = __import__("json").dumps(ir)
+    assert "menu_bar" in json_text or "menubar" in json_text
     assert "graph-scene" in json_text and "figure-status" in json_text
+    assert "app-menubar" in json_text and "inspector-content" in json_text
     context = FakeContext()
     event = Event("e1", 1, "toolbar-annotate", "click", "ui.add_annotation", {})
     app.on_action(event, context)

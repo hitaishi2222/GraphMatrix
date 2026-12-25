@@ -19,6 +19,9 @@ from typing import Any
 import numpy as np
 
 from graphmatrix.core.model import Column, Worksheet
+from graphmatrix.core.plot_themes import resolve_theme
+
+from .design import DARK, LIGHT
 
 DEFAULT_VIEWPORT_WIDTH = 800.0
 DEFAULT_VIEWPORT_HEIGHT = 600.0
@@ -211,11 +214,66 @@ class WorksheetTheme:
     """Colours used by the worksheet ``Scene2D`` renderer."""
 
     bg: str = "#ffffff"
-    header_bg: str = "#f0f2f5"
-    grid: str = "#d0d5dd"
-    text: str = "#1f2937"
-    selected: str = "#dbeafe"
-    accent: str = "#2563eb"
+    header_bg: str = LIGHT["bg.chrome"]
+    grid: str = LIGHT["border.subtle"]
+    text: str = LIGHT["text.primary"]
+    selected: str = LIGHT["accent.soft"]
+    accent: str = LIGHT["accent.photon"]
+
+
+def _parse_rgb(color: str) -> tuple[int, int, int]:
+    text = str(color or "").strip().lstrip("#")
+    if len(text) == 3:
+        text = "".join(ch * 2 for ch in text)
+    if len(text) < 6:
+        return (0, 0, 0)
+    try:
+        return int(text[0:2], 16), int(text[2:4], 16), int(text[4:6], 16)
+    except ValueError:
+        return (0, 0, 0)
+
+
+def _hex_rgb(rgb: tuple[int, int, int]) -> str:
+    red = max(0, min(255, round(rgb[0])))
+    green = max(0, min(255, round(rgb[1])))
+    blue = max(0, min(255, round(rgb[2])))
+    return f"#{red:02x}{green:02x}{blue:02x}"
+
+
+def _blend(top: str, bottom: str, alpha: float) -> str:
+    tr, tg, tb = _parse_rgb(top)
+    br, bg, bb = _parse_rgb(bottom)
+    ratio = max(0.0, min(1.0, float(alpha)))
+    return _hex_rgb(
+        (
+            br + (tr - br) * ratio,
+            bg + (tg - bg) * ratio,
+            bb + (tb - bb) * ratio,
+        )
+    )
+
+
+def _luminance(color: str) -> float:
+    r, g, b = _parse_rgb(color)
+    return (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255.0
+
+
+def worksheet_theme_for(app_theme: str = "classic-dark") -> WorksheetTheme:
+    """Derive a styled worksheet palette from the active canvas theme.
+
+    The sheet background follows the canvas theme contract, while headers,
+    grid lines, text and photon selection chrome use the design tokens.
+    """
+    bg, _fg, _grid_alpha = resolve_theme("", app_theme)
+    tokens = LIGHT if _luminance(bg) >= 0.5 else DARK
+    return WorksheetTheme(
+        bg=bg,
+        header_bg=tokens["bg.chrome"],
+        grid=tokens["border.subtle"],
+        text=tokens["text.primary"],
+        selected=tokens["accent.soft"],
+        accent=tokens["accent.photon"],
+    )
 
 
 @dataclass(init=False)
@@ -245,6 +303,8 @@ class WorksheetScene:
     selected_cell: tuple[int, int] | None = None
     selected_column: int | None = None
     selected_row: int | None = None
+    range_anchor: tuple[int, int] | None = None
+    range_end: tuple[int, int] | None = None
     cursor_row: int = 0
     cursor_col: int = 0
     revision: int = 0
@@ -274,6 +334,8 @@ class WorksheetScene:
         selected_cell: tuple[int, int] | None = None,
         selected_column: int | None = None,
         selected_row: int | None = None,
+        range_anchor: tuple[int, int] | None = None,
+        range_end: tuple[int, int] | None = None,
         cursor_row: int = 0,
         cursor_col: int = 0,
         revision: int = 0,
@@ -298,6 +360,8 @@ class WorksheetScene:
         self.selected_cell = selected_cell
         self.selected_column = selected_column
         self.selected_row = selected_row
+        self.range_anchor = range_anchor
+        self.range_end = range_end
         self.cursor_row = cursor_row
         self.cursor_col = cursor_col
         self.revision = revision
@@ -352,17 +416,36 @@ class WorksheetScene:
             self.selected_cell = cell
             self.selected_column = None
             self.selected_row = None
+            if self.range_anchor is not None and self.range_end is not None:
+                anchor = self._clamp_cell(*self.range_anchor)
+                end = self._clamp_cell(*self.range_end)
+                if anchor is None or end is None:
+                    self.range_anchor = self.range_end = None
+                elif anchor == end:
+                    self.range_anchor = self.range_end = None
+                    self.selected_cell = anchor
+                else:
+                    self.range_anchor = anchor
+                    self.range_end = end
+                    self.selected_cell = end
         elif self.selected_column is not None:
             col = int(self.selected_column)
             self.selected_column = (
                 _clamp_index(col, self.num_columns) if self.num_columns else None
             )
             self.selected_row = None
+            self.range_anchor = None
+            self.range_end = None
         elif self.selected_row is not None:
             row = int(self.selected_row)
             self.selected_row = (
                 _clamp_index(row, self.num_rows) if self.num_rows else None
             )
+            self.range_anchor = None
+            self.range_end = None
+        else:
+            self.range_anchor = None
+            self.range_end = None
         if not had_selection and self.num_rows > 0 and self.num_columns > 0:
             self.selected_cell = (0, 0)
 
@@ -714,10 +797,50 @@ class WorksheetScene:
             return None
         return self.cell_rect(*cell)
 
-    def selection_bounds(self) -> tuple[float, float, float, float] | None:
-        """Bounding box of the active cell, column or row selection."""
+    def selected_range(self) -> tuple[int, int, int, int] | None:
+        """Selected cell block as ``(row0, col0, row1, col1)`` inclusive."""
+        if self.num_rows <= 0 or self.num_columns <= 0:
+            return None
+        if self.range_anchor is not None and self.range_end is not None:
+            a = self._clamp_cell(*self.range_anchor)
+            b = self._clamp_cell(*self.range_end)
+            if a is not None and b is not None:
+                return (
+                    min(a[0], b[0]),
+                    min(a[1], b[1]),
+                    max(a[0], b[0]),
+                    max(a[1], b[1]),
+                )
         cell = self._valid_selected_cell()
         if cell is not None:
+            return (cell[0], cell[1], cell[0], cell[1])
+        if (
+            self.selected_column is not None
+            and 0 <= int(self.selected_column) < self.num_columns
+        ):
+            col = int(self.selected_column)
+            return (0, col, self.num_rows - 1, col)
+        if (
+            self.selected_row is not None
+            and 0 <= int(self.selected_row) < self.num_rows
+        ):
+            row = int(self.selected_row)
+            return (row, 0, row, self.num_columns - 1)
+        return None
+
+    def selection_bounds(self) -> tuple[float, float, float, float] | None:
+        """Bounding box of the active cell, range, column or row selection."""
+        cell = self._valid_selected_cell()
+        if cell is not None:
+            selected = self.selected_range()
+            if selected is not None:
+                r0, c0, r1, c1 = selected
+                if (r0, c0, r1, c1) != (cell[0], cell[1], cell[0], cell[1]):
+                    x0 = self.column_x(c0)
+                    y0 = self.row_y(r0)
+                    x1 = self.column_x(c1) + self.col_width(c1)
+                    y1 = self.row_y(r1) + self.row_height
+                    return (x0, y0, max(0.0, x1 - x0), max(0.0, y1 - y0))
             return self.cell_rect(*cell)
         if (
             self.selected_column is not None
@@ -874,20 +997,69 @@ class WorksheetScene:
             return None
         return row, col
 
-    def select_cell(self, row: int, col: int, *, ensure_visible: bool = True) -> bool:
-        """Select a single cell, clamped to the populated grid."""
+    def select_cell(
+        self,
+        row: int,
+        col: int,
+        *,
+        ensure_visible: bool = True,
+        extend: bool = False,
+    ) -> bool:
+        """Select a cell, optionally extending a rectangular cell range."""
         cell = self._clamp_cell(row, col)
         if cell is None:
             self.clear_selection()
             return False
         r, c = cell
+        anchor: tuple[int, int] | None = None
+        if extend:
+            if self.range_anchor is not None and self.range_end is not None:
+                anchor = self.range_anchor
+            elif self.selected_cell is not None:
+                anchor = self._clamp_cell(*self.selected_cell)
+            elif self.selected_column is not None:
+                anchor = (0, int(self.selected_column))
+            elif self.selected_row is not None:
+                anchor = (int(self.selected_row), 0)
+            else:
+                base = self._base_cursor()
+                anchor = base
         self.selected_cell = (r, c)
         self.selected_column = None
         self.selected_row = None
         self.cursor_row = r
         self.cursor_col = c
+        if extend and anchor is not None:
+            if anchor == (r, c):
+                self.range_anchor = None
+                self.range_end = None
+            else:
+                self.range_anchor = anchor
+                self.range_end = (r, c)
+        else:
+            self.range_anchor = None
+            self.range_end = None
         if ensure_visible:
             self.ensure_visible(r, c)
+        return True
+
+    def select_range(self, anchor: tuple[int, int], end: tuple[int, int]) -> bool:
+        """Select a rectangular block between two clamped cells."""
+        a = self._clamp_cell(*anchor)
+        b = self._clamp_cell(*end)
+        if a is None or b is None:
+            return False
+        self.selected_cell = b
+        self.selected_column = None
+        self.selected_row = None
+        self.cursor_row, self.cursor_col = b
+        if a == b:
+            self.range_anchor = None
+            self.range_end = None
+        else:
+            self.range_anchor = a
+            self.range_end = b
+        self.ensure_visible(b[0], b[1])
         return True
 
     def select_column(self, col: int) -> bool:
@@ -900,6 +1072,8 @@ class WorksheetScene:
         self.selected_cell = None
         self.selected_row = None
         self.selected_column = c
+        self.range_anchor = None
+        self.range_end = None
         self.cursor_col = c
         if self.num_rows:
             self.cursor_row = _clamp_index(self.cursor_row, self.num_rows)
@@ -916,6 +1090,8 @@ class WorksheetScene:
         self.selected_cell = None
         self.selected_column = None
         self.selected_row = r
+        self.range_anchor = None
+        self.range_end = None
         self.cursor_row = r
         if self.num_columns:
             self.cursor_col = _clamp_index(self.cursor_col, self.num_columns)
@@ -923,10 +1099,12 @@ class WorksheetScene:
         return True
 
     def clear_selection(self) -> None:
-        """Drop the active cell, column and row selection."""
+        """Drop the active cell, range, column and row selection."""
         self.selected_cell = None
         self.selected_column = None
         self.selected_row = None
+        self.range_anchor = None
+        self.range_end = None
 
     def selection_hit_id(self) -> str | None:
         """Hit ID string for the active selection, if any."""
@@ -1255,8 +1433,18 @@ def build_scene(
     active_cell = selected_cell
     active_col = selected_col if active_cell is None else None
     active_row = selected_row if active_cell is None and active_col is None else None
+    selected_range = scene.selected_range()
+    cell_range = (
+        selected_range
+        if selected_range is not None
+        and active_cell is not None
+        and selected_range
+        != (active_cell[0], active_cell[1], active_cell[0], active_cell[1])
+        else None
+    )
 
     nodes: list[Any] = []
+    range_fill = _blend(theme.selected, theme.bg, 0.55)
 
     def add_rect(
         node_id: str,
@@ -1346,18 +1534,29 @@ def build_scene(
             x = col_x[col]
             cell_width = scene.col_width(col)
             hit_id = f"cell:{row}:{col}"
+            in_range = (
+                cell_range is not None
+                and cell_range[0] <= row <= cell_range[2]
+                and cell_range[1] <= col <= cell_range[3]
+            )
             is_selected = (
                 (active_cell == (row, col))
                 or (active_col == col)
                 or (active_row == row)
             )
+            if is_selected:
+                cell_fill = theme.selected
+            elif in_range:
+                cell_fill = range_fill
+            else:
+                cell_fill = theme.bg
             add_rect(
                 f"ws-cell-{row}-{col}",
                 x,
                 y,
                 cell_width,
                 scene.row_height,
-                fill=theme.selected if is_selected else theme.bg,
+                fill=cell_fill,
                 hit_id=hit_id,
             )
             text = scene.display_text(row, col)
@@ -1428,6 +1627,26 @@ def build_scene(
                 hit_id=f"cell:{row}:{col}",
             )
         )
+    if cell_range is not None:
+        r0, c0, r1, c1 = cell_range
+        x0 = col_x.get(c0, scene.column_x(c0))
+        y0 = scene.row_y(r0)
+        x1 = col_x.get(c1, scene.column_x(c1)) + scene.col_width(c1)
+        y1 = scene.row_y(r1) + scene.row_height
+        nodes.append(
+            sdk.SceneRect(
+                "ws-sel-range",
+                float(x0),
+                float(y0),
+                max(0.0, float(x1 - x0)),
+                max(0.0, float(y1 - y0)),
+                fill=None,
+                stroke=accent_stroke,
+                hit_id=f"cell:{active_cell[0]}:{active_cell[1]}",
+            )
+        )
+    if active_cell is not None:
+        pass
     elif active_col is not None:
         x = col_x.get(active_col, scene.column_x(active_col))
         nodes.append(
@@ -1549,4 +1768,5 @@ __all__ = [
     "WorksheetTheme",
     "build_scene",
     "format_value",
+    "worksheet_theme_for",
 ]

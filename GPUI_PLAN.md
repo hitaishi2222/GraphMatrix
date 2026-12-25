@@ -4,6 +4,25 @@ Status: **experimental, isolated on the `gpui` branch**. Nothing in this plan is
 merged into `dev`/`main` until the GPUI frontend reaches feature parity and passes
 its own acceptance gates.
 
+> Superseded UI direction: see `RUST_GPUI_PLAN.md` for the plan to replace the
+> Python `gpui-toolkit` host shell with a native Rust GPUI UI while keeping the
+> Python scientific core.
+
+> Design update: the shell now implements the `ui_plan.fig` **Precision
+> Instrument** system — graphite/photon design tokens, paper-and-ink figure
+> canvas, graph/sheet tabs, worksheet formula bar and summary metrics,
+> Explorer filtering and tables, analysis result preview, console session
+> inspector, timeline step details, restyled export dialog and 1440 × 900
+> frames. Tokens live in `src/graphmatrix/gpui/design.py`; see `docs/GPUI.md`.
+>
+> Progress update: the desktop shell (native menu bar, toolbars, Explorer,
+> Figure, Worksheet, Analysis, Console and Timeline workspaces, inspector,
+> native dialogs, preferences, shortcuts, versions, timeline, live data,
+> batch import/analysis, digitizer, templates, 3D Scene2D previews, drawings
+> export, autosave) and the M1–M4 parity tracks are implemented and covered by
+> headless tests. See `docs/GPUI.md` for the current feature map, architecture
+> and remaining M5 packaging/CI limitations.
+
 ## 1. Why a second frontend
 
 The Qt/PySide6 frontend is mature and stays the shipping UI. The GPUI frontend is

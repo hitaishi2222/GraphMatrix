@@ -278,6 +278,7 @@ class ActionRegistry:
     def __init__(self, specs: Iterable[ActionSpec] | None = None) -> None:
         self._specs: dict[str, ActionSpec] = {}
         self._aliases: dict[str, str] = {}
+        self._shortcut_overrides: dict[str, str | None] = {}
         if specs is not None:
             for spec in specs:
                 self.register(spec)
@@ -376,6 +377,9 @@ class ActionRegistry:
         spec = self.get(action_id)
         if spec is None:
             return ()
+        if spec.id in self._shortcut_overrides:
+            override = self._shortcut_overrides[spec.id]
+            return (override,) if override else ()
         shortcuts: list[str] = []
         for shortcut in (spec.shortcut, *spec.extra_shortcuts):
             if shortcut and shortcut not in shortcuts:
@@ -383,8 +387,55 @@ class ActionRegistry:
         return tuple(shortcuts)
 
     def shortcut_for(self, action_id: str) -> str | None:
+        shortcuts = self.shortcuts_for(action_id)
+        return shortcuts[0] if shortcuts else None
+
+    def default_shortcut_for(self, action_id: str) -> str | None:
         spec = self.get(action_id)
-        return spec.shortcut if spec is not None else None
+        if spec is None:
+            return None
+        return spec.shortcut
+
+    def set_shortcut_override(self, action_id: str, shortcut: str | None) -> None:
+        """Persist an in-memory shortcut override for one action.
+
+        ``None`` or an empty string removes the override and restores defaults.
+        """
+        spec = self.get(action_id)
+        if spec is None:
+            raise KeyError(action_id)
+        value = None if shortcut in (None, "") else str(shortcut).strip()
+        if value is None or value == spec.shortcut:
+            self._shortcut_overrides.pop(spec.id, None)
+        else:
+            self._shortcut_overrides[spec.id] = value
+
+    def clear_shortcut_overrides(self) -> None:
+        self._shortcut_overrides.clear()
+
+    def shortcut_overrides(self) -> dict[str, str]:
+        return {key: value for key, value in self._shortcut_overrides.items() if value}
+
+    def shortcut_conflicts(
+        self, shortcut: str, *, ignore: str | None = None
+    ) -> list[str]:
+        """Return action ids whose effective shortcut collides with ``shortcut``."""
+        target = str(shortcut or "").strip()
+        if not target:
+            return []
+        target_mods, target_key = _parse_shortcut(target)
+        if not target_key:
+            return []
+        conflicting: list[str] = []
+        for spec in self._specs.values():
+            if spec.id == ignore:
+                continue
+            for candidate in self.shortcuts_for(spec.id):
+                mods, key = _parse_shortcut(candidate)
+                if mods == target_mods and _keys_equivalent(key, target_key):
+                    conflicting.append(spec.id)
+                    break
+        return conflicting
 
     def action_for_shortcut(
         self,
@@ -394,7 +445,7 @@ class ActionRegistry:
         for spec in self._specs.values():
             if not spec.enabled:
                 continue
-            for shortcut in (spec.shortcut, *spec.extra_shortcuts):
+            for shortcut in self.shortcuts_for(spec.id):
                 if shortcut and _shortcut_matches(key, modifiers, shortcut):
                     return spec
         return None
@@ -600,6 +651,13 @@ DEFAULT_ACTIONS: tuple[ActionSpec, ...] = (
         description="Show or hide nearest-point hover readouts.",
     ),
     ActionSpec(
+        id="ui.toggle_inspector",
+        label="Toggle Properties Panel",
+        category="View",
+        keywords=("properties", "inspector", "sidebar", "panel", "collapse"),
+        description="Show or hide the properties panel.",
+    ),
+    ActionSpec(
         id="view.theme",
         label="Theme...",
         category="View",
@@ -642,6 +700,7 @@ DEFAULT_ACTIONS: tuple[ActionSpec, ...] = (
         id="ui.add_plot",
         label="Add Plot to Active Graph",
         category="Data",
+        shortcut="Ctrl+Shift+P",
         keywords=("add plot", "plot", "graph", "series", "curve"),
         description="Add a plot from worksheet columns to the active graph.",
     ),
@@ -649,6 +708,7 @@ DEFAULT_ACTIONS: tuple[ActionSpec, ...] = (
         id="ui.add_layer",
         label="Add Layer",
         category="Data",
+        shortcut="Ctrl+L",
         keywords=("add layer", "layer", "panel", "axes"),
         description="Add a new layer to the active graph.",
     ),
@@ -859,7 +919,7 @@ DEFAULT_ACTIONS: tuple[ActionSpec, ...] = (
         id="tools.palette",
         label="Command Palette...",
         category="Tools",
-        shortcut="Ctrl+Shift+P",
+        shortcut="Ctrl+K",
         keywords=("command", "palette", "search", "run", "chart palette"),
         description="Search and run any GraphMatrix command.",
         action="command_palette",
