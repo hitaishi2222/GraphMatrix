@@ -1,0 +1,123 @@
+"""Length-prefixed JSON server for ``python -m graphmatrix.bridge``.
+
+Framing: a 4-byte little-endian unsigned length followed by UTF-8 JSON. One
+writer per side; logs go to stderr so stdout remains a clean protocol channel.
+"""
+
+from __future__ import annotations
+
+import json
+import struct
+import sys
+from typing import Any, BinaryIO
+
+import numpy as np
+
+from .dto import PROTOCOL_VERSION
+from .handlers import HandlerRegistry
+from .runtime import BridgeError, BridgeRuntime
+
+MAX_FRAME_BYTES = 64 * 1024 * 1024
+
+
+def _json_default(value: Any) -> Any:
+    if isinstance(value, np.ndarray):
+        return value.tolist()
+    if isinstance(value, np.generic):
+        return value.item()
+    raise TypeError(f"object of type {type(value).__name__} is not JSON serializable")
+
+
+def encode_frame(payload: dict[str, Any]) -> bytes:
+    body = json.dumps(payload, ensure_ascii=False, default=_json_default).encode("utf-8")
+    if len(body) > MAX_FRAME_BYTES:
+        raise ValueError("bridge message exceeds maximum frame size")
+    return struct.pack("<I", len(body)) + body
+
+
+def read_frame(stream: BinaryIO) -> bytes | None:
+    header = stream.read(4)
+    if not header:
+        return None
+    if len(header) < 4:
+        raise EOFError("truncated bridge frame header")
+    (length,) = struct.unpack("<I", header)
+    if length > MAX_FRAME_BYTES:
+        raise ValueError(f"bridge frame too large: {length}")
+    body = b""
+    while len(body) < length:
+        chunk = stream.read(length - len(body))
+        if not chunk:
+            raise EOFError("truncated bridge frame body")
+        body += chunk
+    return body
+
+
+def write_frame(stream: BinaryIO, payload: dict[str, Any]) -> None:
+    stream.write(encode_frame(payload))
+    stream.flush()
+
+
+def handle_message(registry: HandlerRegistry, message: dict[str, Any]) -> dict[str, Any]:
+    request_id = message.get("id")
+    method = message.get("method")
+    if not isinstance(method, str) or not method:
+        return {"id": request_id, "ok": False, "error": "missing method", "code": -32600}
+    try:
+        result = registry.dispatch(method, message.get("params") or {})
+    except BridgeError as exc:
+        return {"id": request_id, "ok": False, "error": exc.message, "code": exc.code}
+    except Exception as exc:  # noqa: BLE001 - keep the sidecar alive
+        return {"id": request_id, "ok": False, "error": str(exc), "code": -32000}
+    return {"id": request_id, "ok": True, "result": result}
+
+
+def serve(
+    runtime: BridgeRuntime | None = None,
+    stdin: BinaryIO | None = None,
+    stdout: BinaryIO | None = None,
+) -> int:
+    runtime = runtime or BridgeRuntime()
+    registry = HandlerRegistry(runtime)
+    in_stream = stdin or sys.stdin.buffer
+    out_stream = stdout or sys.stdout.buffer
+    print(
+        f"graphmatrix.bridge ready · protocol {PROTOCOL_VERSION} · python {sys.version.split()[0]}",
+        file=sys.stderr,
+        flush=True,
+    )
+    while True:
+        try:
+            frame = read_frame(in_stream)
+        except EOFError:
+            break
+        except Exception as exc:  # noqa: BLE001
+            print(f"graphmatrix.bridge: framing error: {exc}", file=sys.stderr, flush=True)
+            break
+        if frame is None:
+            break
+        try:
+            message = json.loads(frame.decode("utf-8"))
+        except Exception as exc:  # noqa: BLE001
+            write_frame(out_stream, {"id": None, "ok": False, "error": f"invalid JSON: {exc}", "code": -32700})
+            continue
+        if not isinstance(message, dict):
+            write_frame(out_stream, {"id": None, "ok": False, "error": "request must be an object", "code": -32600})
+            continue
+        response = handle_message(registry, message)
+        try:
+            write_frame(out_stream, response)
+        except Exception as exc:  # noqa: BLE001
+            print(f"graphmatrix.bridge: write error: {exc}", file=sys.stderr, flush=True)
+            break
+    return 0
+
+
+__all__ = [
+    "MAX_FRAME_BYTES",
+    "encode_frame",
+    "handle_message",
+    "read_frame",
+    "serve",
+    "write_frame",
+]

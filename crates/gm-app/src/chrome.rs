@@ -1,0 +1,1495 @@
+//! Window chrome: menu bar, context toolbar, navigation sidebar, workspace
+//! composition and status bar.
+
+use gpui::prelude::*;
+use gpui::{
+    AnyElement, ClickEvent, Div, FontWeight, IntoElement, ParentElement, SharedString, Stateful,
+    Styled, Window, div, px,
+};
+
+use gm_ui::{
+    BadgeTone, ButtonKind, FONT_MONO, FONT_SANS, Theme, badge, button, icon, micro, micro_small,
+    one_line, vline,
+};
+
+use crate::{Act, GraphMatrixApp, MenuId, Tool, Workspace};
+
+pub(crate) fn on(
+    cx: &mut gpui::Context<GraphMatrixApp>,
+    act: Act,
+) -> impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static {
+    cx.listener(
+        move |this: &mut GraphMatrixApp, _: &ClickEvent, _window, cx| {
+            this.apply(act, cx);
+        },
+    )
+}
+
+pub(crate) fn icon_btn(
+    cx: &mut gpui::Context<GraphMatrixApp>,
+    id: impl Into<SharedString>,
+    icon_name: &'static str,
+    th: Theme,
+    act: Act,
+    enabled: bool,
+) -> Stateful<Div> {
+    let color = if enabled {
+        th.text_secondary()
+    } else {
+        th.text_muted()
+    };
+    div()
+        .id(id.into())
+        .flex()
+        .items_center()
+        .justify_center()
+        .size(px(28.0))
+        .rounded(px(6.0))
+        .flex_none()
+        .cursor_pointer()
+        .hover(move |s| s.bg(th.bg_hover()))
+        .on_click(on(cx, act))
+        .child(icon(icon_name, 15.0, color))
+}
+
+pub(crate) fn tool_btn(
+    cx: &mut gpui::Context<GraphMatrixApp>,
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    icon_name: Option<&'static str>,
+    kind: ButtonKind,
+    th: Theme,
+    act: Act,
+) -> Stateful<Div> {
+    button(id, label, icon_name, kind, th)
+        .flex_none()
+        .on_click(on(cx, act))
+}
+
+impl GraphMatrixApp {
+    pub(crate) fn menu_width(menu: MenuId) -> f32 {
+        match menu {
+            MenuId::File => 40.0,
+            MenuId::Edit => 41.0,
+            MenuId::Data => 46.0,
+            MenuId::Graph => 55.0,
+            MenuId::Analyze => 67.0,
+            MenuId::Export => 58.0,
+            MenuId::View => 48.0,
+            MenuId::Tools => 51.0,
+            MenuId::Help => 46.0,
+        }
+    }
+
+    pub(crate) fn render_menu_bar(&self, cx: &mut gpui::Context<Self>) -> Div {
+        let th = self.theme();
+        let brand = div()
+            .w(px(146.0))
+            .h_full()
+            .flex_none()
+            .flex()
+            .flex_row()
+            .items_center()
+            .pl(px(14.0))
+            .gap(px(8.0))
+            .child(
+                div()
+                    .size(px(22.0))
+                    .rounded(px(6.0))
+                    .bg(th.accent_soft())
+                    .border_1()
+                    .border_color(th.accent_border())
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(icon("chart-spline", 13.0, th.accent_text())),
+            )
+            .child(one_line("GraphMatrix", 13.5, 700.0, th.text_primary()));
+
+        let mut menus = div().h_full().flex().flex_row().items_center();
+        for menu in [
+            MenuId::File,
+            MenuId::Edit,
+            MenuId::Data,
+            MenuId::Graph,
+            MenuId::Analyze,
+            MenuId::Export,
+            MenuId::View,
+            MenuId::Tools,
+            MenuId::Help,
+        ] {
+            let active = self.open_menu == Some(menu);
+            let (fg, bg) = if active {
+                (th.accent_text(), Some(th.accent_soft()))
+            } else {
+                (th.text_primary(), None)
+            };
+            let mut item = div()
+                .id(SharedString::from(format!("menubar-{:?}", menu)))
+                .w(px(Self::menu_width(menu)))
+                .h(px(28.0))
+                .rounded(px(5.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .font_family(FONT_SANS)
+                .text_size(px(12.5))
+                .font_weight(FontWeight(if active { 600.0 } else { 500.0 }))
+                .text_color(fg)
+                .on_click(on(cx, Act::ToggleMenu(menu)))
+                .child(menu.label());
+            if let Some(bg) = bg {
+                item = item.bg(bg);
+            }
+            menus = menus.child(item);
+        }
+
+        let search_pill = div()
+            .id("command-palette-trigger")
+            .w(px(196.0))
+            .h(px(28.0))
+            .rounded(px(6.0))
+            .border_1()
+            .border_color(th.border_subtle())
+            .bg(th.bg_input())
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(6.0))
+            .pl(px(8.0))
+            .pr(px(4.0))
+            .cursor_pointer()
+            .on_click(on(cx, Act::Status("Command palette — ⌘K")))
+            .child(icon("search", 13.0, th.text_tertiary()))
+            .child(
+                div()
+                    .flex_1()
+                    .font_family(FONT_SANS)
+                    .text_size(px(11.0))
+                    .text_color(th.text_tertiary())
+                    .child("Search commands…"),
+            )
+            .child(
+                div()
+                    .h(px(18.0))
+                    .px(px(5.0))
+                    .rounded(px(4.0))
+                    .border_1()
+                    .border_color(th.border_subtle())
+                    .bg(th.bg_input())
+                    .flex()
+                    .items_center()
+                    .font_family(FONT_MONO)
+                    .text_size(px(9.5))
+                    .text_color(th.text_tertiary())
+                    .child("⌘K"),
+            );
+
+        let mut right = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(2.0))
+            .pr(px(12.0))
+            .child(search_pill)
+            .child(div().w(px(6.0)))
+            .child(icon_btn(
+                cx,
+                "help-window",
+                "circle-help",
+                th,
+                Act::Status("GraphMatrix help"),
+                true,
+            ));
+        for (id, name) in [
+            ("win-min", "minus"),
+            ("win-max", "square"),
+            ("win-close", "x"),
+        ] {
+            right = right.child(icon_btn(
+                cx,
+                id,
+                name,
+                th,
+                Act::Status("Window control"),
+                true,
+            ));
+        }
+
+        div()
+            .h(px(40.0))
+            .w_full()
+            .flex_none()
+            .flex()
+            .flex_row()
+            .items_center()
+            .bg(th.bg_chrome())
+            .border_b_1()
+            .border_color(th.border_subtle())
+            .child(brand)
+            .child(menus)
+            .child(div().flex_1())
+            .child(right)
+    }
+
+    fn render_figure_toolbar(&self, cx: &mut gpui::Context<Self>, th: Theme) -> Vec<AnyElement> {
+        let mut items: Vec<AnyElement> = Vec::new();
+        items.push(
+            icon_btn(
+                cx,
+                "fig-save",
+                "save",
+                th,
+                Act::Status("Project saved"),
+                true,
+            )
+            .into_any_element(),
+        );
+        items.push(
+            icon_btn(cx, "fig-undo", "undo-2", th, Act::Status("Undo"), true).into_any_element(),
+        );
+        items.push(
+            icon_btn(cx, "fig-redo", "redo-2", th, Act::Status("Redo"), false).into_any_element(),
+        );
+        items.push(vline(20.0, th.border_subtle()).into_any_element());
+        for (tool, label, icon_name) in [
+            (Tool::Select, "Select", "mouse-pointer-2"),
+            (Tool::Pan, "Pan", "hand"),
+            (Tool::Text, "Text", "type"),
+        ] {
+            let active = self.active_tool == tool;
+            items.push(
+                tool_btn(
+                    cx,
+                    format!("fig-tool-{}", label),
+                    label,
+                    Some(icon_name),
+                    if active {
+                        ButtonKind::Active
+                    } else {
+                        ButtonKind::Ghost
+                    },
+                    th,
+                    Act::Tool(tool),
+                )
+                .into_any_element(),
+            );
+        }
+        items.push(vline(20.0, th.border_subtle()).into_any_element());
+        items.push(
+            tool_btn(
+                cx,
+                "fig-add-plot",
+                "Add plot",
+                Some("plus"),
+                ButtonKind::Filled,
+                th,
+                Act::Status("Add plot"),
+            )
+            .into_any_element(),
+        );
+        items.push(
+            tool_btn(
+                cx,
+                "fig-add-layer",
+                "Add layer",
+                Some("layers"),
+                ButtonKind::Ghost,
+                th,
+                Act::Status("Add layer"),
+            )
+            .into_any_element(),
+        );
+        items.push(
+            tool_btn(
+                cx,
+                "fig-annotate",
+                "Annotate",
+                Some("pen-line"),
+                ButtonKind::Ghost,
+                th,
+                Act::Status("Annotate"),
+            )
+            .into_any_element(),
+        );
+        items.push(
+            tool_btn(
+                cx,
+                "fig-hline",
+                "H-Line",
+                Some("minus"),
+                ButtonKind::Ghost,
+                th,
+                Act::Status("Add horizontal reference line"),
+            )
+            .into_any_element(),
+        );
+        items.push(
+            tool_btn(
+                cx,
+                "fig-vline",
+                "V-Line",
+                Some("move-vertical"),
+                ButtonKind::Ghost,
+                th,
+                Act::Status("Add vertical reference line"),
+            )
+            .into_any_element(),
+        );
+        items.push(vline(20.0, th.border_subtle()).into_any_element());
+        // Zoom control cluster.
+        let zoom_cluster = div()
+            .h(px(28.0))
+            .rounded(px(6.0))
+            .border_1()
+            .border_color(th.border_subtle())
+            .bg(th.bg_input())
+            .flex()
+            .flex_row()
+            .items_center()
+            .flex_none()
+            .child(
+                div()
+                    .id("fig-zoom-out")
+                    .size(px(24.0))
+                    .rounded(px(6.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .on_click(on(cx, Act::ZoomOut))
+                    .child(icon("minus", 13.0, th.text_secondary())),
+            )
+            .child(
+                div()
+                    .w(px(42.0))
+                    .flex()
+                    .justify_center()
+                    .font_family(FONT_MONO)
+                    .text_size(px(10.5))
+                    .text_color(th.text_primary())
+                    .child(format!("{}%", self.zoom)),
+            )
+            .child(
+                div()
+                    .id("fig-zoom-in")
+                    .size(px(24.0))
+                    .rounded(px(6.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .on_click(on(cx, Act::ZoomIn))
+                    .child(icon("plus", 13.0, th.text_secondary())),
+            )
+            .child(div().w(px(1.0)).h(px(14.0)).bg(th.border_subtle()))
+            .child(
+                div()
+                    .id("fig-zoom-fit")
+                    .w(px(27.0))
+                    .h(px(24.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .font_family(FONT_SANS)
+                    .text_size(px(11.0))
+                    .font_weight(FontWeight(500.0))
+                    .text_color(th.text_secondary())
+                    .on_click(on(cx, Act::ZoomFit))
+                    .child("Fit"),
+            );
+        items.push(zoom_cluster.into_any_element());
+        items.push(vline(20.0, th.border_subtle()).into_any_element());
+        items.push(
+            tool_btn(
+                cx,
+                "fig-grid",
+                "Grid",
+                Some("grid-3x3"),
+                if self.show_grid {
+                    ButtonKind::Ghost
+                } else {
+                    ButtonKind::Ghost
+                },
+                th,
+                Act::ToggleGrid,
+            )
+            .into_any_element(),
+        );
+        items.push(
+            tool_btn(
+                cx,
+                "fig-readout",
+                "Readout",
+                Some("crosshair"),
+                if self.show_readout {
+                    ButtonKind::Active
+                } else {
+                    ButtonKind::Ghost
+                },
+                th,
+                Act::ToggleReadout,
+            )
+            .into_any_element(),
+        );
+        items
+    }
+
+    pub(crate) fn render_toolbar(&self, cx: &mut gpui::Context<Self>) -> Div {
+        let th = self.theme();
+        let mut items: Vec<AnyElement> = Vec::new();
+        match self.workspace {
+            Workspace::Figure => {
+                items = self.render_figure_toolbar(cx, th);
+            }
+            Workspace::Worksheet => {
+                items.push(
+                    icon_btn(
+                        cx,
+                        "ws-save",
+                        "save",
+                        th,
+                        Act::Status("Project saved"),
+                        true,
+                    )
+                    .into_any_element(),
+                );
+                items.push(
+                    icon_btn(cx, "ws-undo", "undo-2", th, Act::Status("Undo"), true)
+                        .into_any_element(),
+                );
+                items.push(
+                    icon_btn(cx, "ws-redo", "redo-2", th, Act::Status("Redo"), false)
+                        .into_any_element(),
+                );
+                items.push(vline(20.0, th.border_subtle()).into_any_element());
+                for (id, label, icon_name) in [
+                    ("ws-add-row", "Add row", "plus"),
+                    ("ws-add-col", "Add column", "columns-3"),
+                    ("ws-insert-row", "Insert row", "rows-3"),
+                    ("ws-delete", "Delete", "trash-2"),
+                ] {
+                    items.push(
+                        tool_btn(
+                            cx,
+                            id,
+                            label,
+                            Some(icon_name),
+                            ButtonKind::Ghost,
+                            th,
+                            Act::Status("Worksheet edit"),
+                        )
+                        .into_any_element(),
+                    );
+                }
+                items.push(vline(20.0, th.border_subtle()).into_any_element());
+                items.push(
+                    tool_btn(
+                        cx,
+                        "ws-fill",
+                        "Fill column",
+                        Some("paint-bucket"),
+                        ButtonKind::Ghost,
+                        th,
+                        Act::Status("Fill column"),
+                    )
+                    .into_any_element(),
+                );
+                items.push(
+                    tool_btn(
+                        cx,
+                        "ws-formula",
+                        "Formula",
+                        Some("square-function"),
+                        ButtonKind::Ghost,
+                        th,
+                        Act::Status("Edit column formula"),
+                    )
+                    .into_any_element(),
+                );
+                items.push(vline(20.0, th.border_subtle()).into_any_element());
+                items.push(
+                    tool_btn(
+                        cx,
+                        "ws-plot",
+                        "Plot selected",
+                        Some("chart-spline"),
+                        ButtonKind::Filled,
+                        th,
+                        Act::Workspace(Workspace::Figure),
+                    )
+                    .into_any_element(),
+                );
+                items.push(
+                    tool_btn(
+                        cx,
+                        "ws-csv",
+                        "Export CSV",
+                        Some("download"),
+                        ButtonKind::Ghost,
+                        th,
+                        Act::Status("Export worksheet CSV"),
+                    )
+                    .into_any_element(),
+                );
+            }
+            Workspace::Explorer => {
+                items.push(
+                    icon_btn(
+                        cx,
+                        "exp-save",
+                        "save",
+                        th,
+                        Act::Status("Project saved"),
+                        true,
+                    )
+                    .into_any_element(),
+                );
+                items.push(
+                    icon_btn(cx, "exp-undo", "undo-2", th, Act::Status("Undo"), true)
+                        .into_any_element(),
+                );
+                items.push(
+                    icon_btn(cx, "exp-redo", "redo-2", th, Act::Status("Redo"), false)
+                        .into_any_element(),
+                );
+                items.push(vline(20.0, th.border_subtle()).into_any_element());
+                items.push(
+                    tool_btn(
+                        cx,
+                        "exp-workbook",
+                        "New workbook",
+                        Some("folder-plus"),
+                        ButtonKind::Ghost,
+                        th,
+                        Act::Status("New workbook"),
+                    )
+                    .into_any_element(),
+                );
+                items.push(
+                    tool_btn(
+                        cx,
+                        "exp-sheet",
+                        "New sheet",
+                        Some("table-2"),
+                        ButtonKind::Ghost,
+                        th,
+                        Act::Status("New sheet"),
+                    )
+                    .into_any_element(),
+                );
+                items.push(
+                    tool_btn(
+                        cx,
+                        "exp-graph",
+                        "New graph",
+                        Some("chart-spline"),
+                        ButtonKind::Filled,
+                        th,
+                        Act::Workspace(Workspace::Figure),
+                    )
+                    .into_any_element(),
+                );
+                items.push(vline(20.0, th.border_subtle()).into_any_element());
+                items.push(
+                    tool_btn(
+                        cx,
+                        "exp-sample",
+                        "Sample data",
+                        Some("sparkles"),
+                        ButtonKind::Ghost,
+                        th,
+                        Act::Status("Sample data added"),
+                    )
+                    .into_any_element(),
+                );
+                items.push(
+                    tool_btn(
+                        cx,
+                        "exp-import",
+                        "Import",
+                        Some("upload"),
+                        ButtonKind::Ghost,
+                        th,
+                        Act::Status("Import data"),
+                    )
+                    .into_any_element(),
+                );
+                items.push(
+                    tool_btn(
+                        cx,
+                        "exp-export",
+                        "Export",
+                        Some("download"),
+                        ButtonKind::Ghost,
+                        th,
+                        Act::OpenExport,
+                    )
+                    .into_any_element(),
+                );
+                items.push(div().flex_1().into_any_element());
+                items.push(
+                    tool_btn(
+                        cx,
+                        "exp-versions",
+                        "Versions",
+                        Some("history"),
+                        ButtonKind::Ghost,
+                        th,
+                        Act::Workspace(Workspace::Timeline),
+                    )
+                    .into_any_element(),
+                );
+            }
+            Workspace::Analysis => {
+                items.push(
+                    icon_btn(
+                        cx,
+                        "ana-save",
+                        "save",
+                        th,
+                        Act::Status("Project saved"),
+                        true,
+                    )
+                    .into_any_element(),
+                );
+                items.push(
+                    icon_btn(cx, "ana-undo", "undo-2", th, Act::Status("Undo"), true)
+                        .into_any_element(),
+                );
+                items.push(
+                    icon_btn(cx, "ana-redo", "redo-2", th, Act::Status("Redo"), false)
+                        .into_any_element(),
+                );
+                items.push(vline(20.0, th.border_subtle()).into_any_element());
+                items.push(
+                    tool_btn(
+                        cx,
+                        "ana-methods",
+                        "Methods",
+                        Some("book-open"),
+                        ButtonKind::Ghost,
+                        th,
+                        Act::Status("Analysis methods"),
+                    )
+                    .into_any_element(),
+                );
+                items.push(
+                    tool_btn(
+                        cx,
+                        "ana-digitize",
+                        "Digitize",
+                        Some("scan-line"),
+                        ButtonKind::Ghost,
+                        th,
+                        Act::Status("Digitize from image"),
+                    )
+                    .into_any_element(),
+                );
+                items.push(vline(20.0, th.border_subtle()).into_any_element());
+                items.push(
+                    tool_btn(
+                        cx,
+                        "ana-batch",
+                        "Batch analysis",
+                        Some("list-restart"),
+                        ButtonKind::Ghost,
+                        th,
+                        Act::Status("Batch analysis"),
+                    )
+                    .into_any_element(),
+                );
+                items.push(
+                    tool_btn(
+                        cx,
+                        "ana-log",
+                        "Results log",
+                        Some("history"),
+                        ButtonKind::Ghost,
+                        th,
+                        Act::Status("Results log"),
+                    )
+                    .into_any_element(),
+                );
+                items.push(div().flex_1().into_any_element());
+                items.push(
+                    tool_btn(
+                        cx,
+                        "ana-export",
+                        "Export results",
+                        Some("download"),
+                        ButtonKind::Ghost,
+                        th,
+                        Act::Status("Export results table"),
+                    )
+                    .into_any_element(),
+                );
+                items.push(
+                    tool_btn(
+                        cx,
+                        "ana-annotate",
+                        "Annotate on graph",
+                        Some("type"),
+                        ButtonKind::Ghost,
+                        th,
+                        Act::Workspace(Workspace::Figure),
+                    )
+                    .into_any_element(),
+                );
+                items.push(
+                    tool_btn(
+                        cx,
+                        "ana-plot",
+                        "Plot on active graph",
+                        Some("chart-spline"),
+                        ButtonKind::Filled,
+                        th,
+                        Act::Workspace(Workspace::Figure),
+                    )
+                    .into_any_element(),
+                );
+            }
+            Workspace::Console => {
+                items.push(
+                    icon_btn(
+                        cx,
+                        "con-save",
+                        "save",
+                        th,
+                        Act::Status("Project saved"),
+                        true,
+                    )
+                    .into_any_element(),
+                );
+                items.push(
+                    icon_btn(
+                        cx,
+                        "con-folder",
+                        "folder-open",
+                        th,
+                        Act::Status("Open scripts folder"),
+                        true,
+                    )
+                    .into_any_element(),
+                );
+                items.push(vline(20.0, th.border_subtle()).into_any_element());
+                items.push(
+                    tool_btn(
+                        cx,
+                        "con-run",
+                        "Run script",
+                        Some("play"),
+                        ButtonKind::Filled,
+                        th,
+                        Act::Status("Script started"),
+                    )
+                    .into_any_element(),
+                );
+                items.push(
+                    tool_btn(
+                        cx,
+                        "con-stop",
+                        "Stop",
+                        Some("square"),
+                        ButtonKind::Ghost,
+                        th,
+                        Act::Status("Console interrupted"),
+                    )
+                    .into_any_element(),
+                );
+                items.push(
+                    tool_btn(
+                        cx,
+                        "con-clear",
+                        "Clear",
+                        Some("eraser"),
+                        ButtonKind::Ghost,
+                        th,
+                        Act::ClearConsole,
+                    )
+                    .into_any_element(),
+                );
+                items.push(vline(20.0, th.border_subtle()).into_any_element());
+                items.push(
+                    div()
+                        .id("con-record")
+                        .h(px(28.0))
+                        .px(px(10.0))
+                        .rounded(px(6.0))
+                        .border_1()
+                        .border_color(th.border_subtle())
+                        .bg(th.bg_input())
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(6.0))
+                        .flex_none()
+                        .cursor_pointer()
+                        .on_click(on(cx, Act::Status("Macro recording armed")))
+                        .child(icon("circle-dot", 14.0, th.amber()))
+                        .child(one_line("Record macro", 11.5, 500.0, th.text_secondary()))
+                        .into_any_element(),
+                );
+                items.push(
+                    tool_btn(
+                        cx,
+                        "con-save-macro",
+                        "Save macro",
+                        Some("bookmark"),
+                        ButtonKind::Ghost,
+                        th,
+                        Act::Status("Macro saved"),
+                    )
+                    .into_any_element(),
+                );
+                items.push(
+                    tool_btn(
+                        cx,
+                        "con-run-macro",
+                        "Run macro",
+                        Some("circle-play"),
+                        ButtonKind::Ghost,
+                        th,
+                        Act::Status("Macro running"),
+                    )
+                    .into_any_element(),
+                );
+                items.push(div().flex_1().into_any_element());
+                items.push(
+                    div()
+                        .h(px(24.0))
+                        .px(px(8.0))
+                        .rounded(px(6.0))
+                        .border_1()
+                        .border_color(th.border_subtle())
+                        .bg(th.bg_input())
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(6.0))
+                        .flex_none()
+                        .child(icon("square-terminal", 12.0, th.text_tertiary()))
+                        .child(one_line("Python 3.12", 10.0, 400.0, th.text_secondary()))
+                        .into_any_element(),
+                );
+            }
+            Workspace::Timeline => {
+                items.push(
+                    icon_btn(
+                        cx,
+                        "tl-save",
+                        "save",
+                        th,
+                        Act::Status("Project saved"),
+                        true,
+                    )
+                    .into_any_element(),
+                );
+                items.push(
+                    icon_btn(cx, "tl-undo", "undo-2", th, Act::Status("Undo"), true)
+                        .into_any_element(),
+                );
+                items.push(
+                    icon_btn(cx, "tl-redo", "redo-2", th, Act::Status("Redo"), false)
+                        .into_any_element(),
+                );
+                items.push(vline(20.0, th.border_subtle()).into_any_element());
+                items.push(
+                    tool_btn(
+                        cx,
+                        "tl-restore",
+                        "Restore step",
+                        Some("rotate-ccw"),
+                        ButtonKind::Ghost,
+                        th,
+                        Act::Status("Restored to selected step"),
+                    )
+                    .into_any_element(),
+                );
+                items.push(
+                    tool_btn(
+                        cx,
+                        "tl-create",
+                        "Create version",
+                        Some("bookmark"),
+                        ButtonKind::Filled,
+                        th,
+                        Act::Status("Version created"),
+                    )
+                    .into_any_element(),
+                );
+                items.push(
+                    tool_btn(
+                        cx,
+                        "tl-copy",
+                        "Copy snippet",
+                        Some("copy"),
+                        ButtonKind::Ghost,
+                        th,
+                        Act::Status("Undo snippet copied"),
+                    )
+                    .into_any_element(),
+                );
+                items.push(
+                    tool_btn(
+                        cx,
+                        "tl-compare",
+                        "Compare",
+                        Some("split"),
+                        ButtonKind::Ghost,
+                        th,
+                        Act::Status("Comparing branches"),
+                    )
+                    .into_any_element(),
+                );
+                items.push(div().flex_1().into_any_element());
+                items.push(
+                    div()
+                        .h(px(28.0))
+                        .px(px(8.0))
+                        .rounded(px(6.0))
+                        .border_1()
+                        .border_color(th.border_subtle())
+                        .bg(th.bg_input())
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(6.0))
+                        .flex_none()
+                        .child(icon("git-branch", 13.0, th.text_secondary()))
+                        .child(one_line("main", 11.5, 500.0, th.text_primary()))
+                        .child(icon("chevron-down", 12.0, th.text_tertiary()))
+                        .into_any_element(),
+                );
+            }
+        }
+
+        // Right-hand tail: Properties toggle (Figure) + Commands.
+        if self.workspace == Workspace::Figure {
+            items.push(div().flex_1().into_any_element());
+            items.push(
+                tool_btn(
+                    cx,
+                    "fig-properties",
+                    "Properties",
+                    Some(if self.inspector_open {
+                        "panel-right-close"
+                    } else {
+                        "panel-right-open"
+                    }),
+                    if self.inspector_open {
+                        ButtonKind::Active
+                    } else {
+                        ButtonKind::Ghost
+                    },
+                    th,
+                    Act::ToggleInspector,
+                )
+                .into_any_element(),
+            );
+        } else if matches!(
+            self.workspace,
+            Workspace::Worksheet | Workspace::Explorer | Workspace::Console | Workspace::Timeline
+        ) {
+            items.push(div().flex_1().into_any_element());
+        }
+        if !(self.workspace == Workspace::Analysis) {
+            items.push(
+                tool_btn(
+                    cx,
+                    "tb-commands",
+                    "Commands",
+                    Some("command"),
+                    ButtonKind::Ghost,
+                    th,
+                    Act::Status("Command palette — ⌘K"),
+                )
+                .into_any_element(),
+            );
+        }
+
+        div()
+            .h(px(46.0))
+            .w_full()
+            .flex_none()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(6.0))
+            .px(px(12.0))
+            .bg(th.bg_chrome())
+            .border_b_1()
+            .border_color(th.border_subtle())
+            .children(items)
+    }
+
+    fn render_sidebar(&self, cx: &mut gpui::Context<Self>) -> Div {
+        let th = self.theme();
+        let project = &self.snapshot.project;
+
+        let switcher = div()
+            .mx(px(10.0))
+            .mt(px(10.0))
+            .h(px(50.0))
+            .rounded(px(8.0))
+            .border_1()
+            .border_color(th.border_subtle())
+            .bg(th.bg_card())
+            .px(px(10.0))
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(9.0))
+            .child(
+                div()
+                    .size(px(28.0))
+                    .rounded(px(7.0))
+                    .bg(th.accent_soft())
+                    .border_1()
+                    .border_color(th.accent_border())
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(icon("chart-spline", 15.0, th.accent_text())),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(1.0))
+                    .child(one_line(
+                        project.name.clone(),
+                        12.5,
+                        600.0,
+                        th.text_primary(),
+                    ))
+                    .child(
+                        div()
+                            .font_family(FONT_MONO)
+                            .text_size(px(9.5))
+                            .text_color(th.text_tertiary())
+                            .whitespace_nowrap()
+                            .overflow_hidden()
+                            .child(project.file_name.clone()),
+                    ),
+            )
+            .child(icon("chevrons-up-down", 13.0, th.text_tertiary()));
+
+        let mut nav = div().px(px(8.0)).flex().flex_col().gap(px(2.0));
+        for ws in Workspace::ALL {
+            let active = self.workspace == ws;
+            let (fg, weight, num_color) = if active {
+                (th.text_primary(), 600.0, th.accent_text())
+            } else {
+                (th.text_secondary(), 500.0, th.text_muted())
+            };
+            let mut row = div()
+                .id(SharedString::from(format!("nav-{}", ws.label())))
+                .h(px(34.0))
+                .w_full()
+                .rounded(px(7.0))
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(10.0))
+                .px(px(10.0))
+                .cursor_pointer()
+                .hover(move |s| s.bg(th.bg_hover()))
+                .on_click(on(cx, Act::Workspace(ws)))
+                .child(icon(
+                    ws.icon(),
+                    15.0,
+                    if active {
+                        th.accent_text()
+                    } else {
+                        th.text_secondary()
+                    },
+                ))
+                .child(
+                    div()
+                        .flex_1()
+                        .font_family(FONT_SANS)
+                        .text_size(px(12.5))
+                        .font_weight(FontWeight(weight))
+                        .text_color(fg)
+                        .child(ws.label()),
+                )
+                .child(
+                    div()
+                        .font_family(FONT_MONO)
+                        .text_size(px(9.5))
+                        .text_color(num_color)
+                        .child(format!("{}", ws.number())),
+                );
+            if active {
+                row = row
+                    .bg(th.accent_soft())
+                    .border_1()
+                    .border_color(th.accent_border());
+            }
+            nav = nav.child(row);
+        }
+
+        let divider = div()
+            .h(px(25.0))
+            .flex()
+            .items_center()
+            .px(px(16.0))
+            .child(div().h(px(1.0)).w_full().bg(th.border_subtle()));
+
+        let project_label = div()
+            .h(px(28.0))
+            .px(px(16.0))
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .child(micro("PROJECT", th.text_tertiary()))
+            .child(icon("plus", 13.0, th.text_tertiary()));
+
+        let graphs_label = div()
+            .h(px(24.0))
+            .px(px(16.0))
+            .flex()
+            .items_center()
+            .child(micro_small("GRAPHS", th.text_muted()));
+        let mut graphs = div().px(px(8.0)).flex().flex_col().gap(px(1.0));
+        for (i, g) in project.graphs.iter().enumerate() {
+            let active = i == self.active_tab;
+            let mut row = div()
+                .id(SharedString::from(format!("graph-{}", i)))
+                .h(px(30.0))
+                .w_full()
+                .rounded(px(6.0))
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(8.0))
+                .px(px(8.0))
+                .cursor_pointer()
+                .hover(move |s| s.bg(th.bg_hover()))
+                .on_click(on(cx, Act::OpenGraph(i)))
+                .child(icon(
+                    "chart-spline",
+                    14.0,
+                    if active {
+                        th.accent_text()
+                    } else {
+                        th.text_secondary()
+                    },
+                ))
+                .child(
+                    div()
+                        .flex_1()
+                        .font_family(FONT_SANS)
+                        .text_size(px(12.0))
+                        .font_weight(FontWeight(if active { 600.0 } else { 500.0 }))
+                        .text_color(if active {
+                            th.text_primary()
+                        } else {
+                            th.text_secondary()
+                        })
+                        .whitespace_nowrap()
+                        .overflow_hidden()
+                        .child(g.name.clone()),
+                )
+                .child(
+                    div()
+                        .font_family(FONT_SANS)
+                        .text_size(px(9.5))
+                        .text_color(th.text_tertiary())
+                        .whitespace_nowrap()
+                        .child(format!("{} plots", g.plots)),
+                );
+            if active {
+                row = row
+                    .bg(th.bg_elevated())
+                    .border_1()
+                    .border_color(th.border_subtle());
+            }
+            graphs = graphs.child(row);
+        }
+
+        let sheets_label = div()
+            .h(px(32.0))
+            .px(px(16.0))
+            .flex()
+            .items_center()
+            .child(micro_small("SHEETS", th.text_muted()));
+        let mut sheets = div().px(px(8.0)).flex().flex_col().gap(px(1.0));
+        for (i, s) in project.sheets.iter().enumerate() {
+            let active = i == project.active_sheet;
+            let row = div()
+                .id(SharedString::from(format!("sheet-{}", i)))
+                .h(px(30.0))
+                .w_full()
+                .rounded(px(6.0))
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(8.0))
+                .px(px(8.0))
+                .cursor_pointer()
+                .hover(move |s| s.bg(th.bg_hover()))
+                .on_click(on(cx, Act::OpenSheet(i)))
+                .child(icon(
+                    "table-2",
+                    14.0,
+                    if active {
+                        th.accent_text()
+                    } else {
+                        th.text_tertiary()
+                    },
+                ))
+                .child(
+                    div()
+                        .flex_1()
+                        .font_family(FONT_SANS)
+                        .text_size(px(12.0))
+                        .font_weight(FontWeight(if active { 500.0 } else { 400.0 }))
+                        .text_color(if active {
+                            th.text_primary()
+                        } else {
+                            th.text_secondary()
+                        })
+                        .child(s.name.clone()),
+                )
+                .child(
+                    div()
+                        .font_family(FONT_MONO)
+                        .text_size(px(9.5))
+                        .text_color(th.text_muted())
+                        .child(format!("{}×{}", s.rows, s.cols)),
+                );
+            sheets = sheets.child(row);
+        }
+
+        let live = &project.live;
+        let live_card = div()
+            .mx(px(10.0))
+            .mb(px(10.0))
+            .h(px(73.0))
+            .rounded(px(8.0))
+            .border_1()
+            .border_color(th.border_subtle())
+            .bg(th.bg_card())
+            .px(px(10.0))
+            .py(px(8.0))
+            .flex()
+            .flex_col()
+            .gap(px(3.0))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(6.0))
+                    .child(div().size(px(6.0)).rounded_full().bg(th.amber()))
+                    .child(one_line("Live feed", 11.5, 600.0, th.text_primary()))
+                    .child(div().flex_1())
+                    .child(badge("LIVE", BadgeTone::Amber, th, 17.0)),
+            )
+            .child(
+                div()
+                    .font_family(FONT_MONO)
+                    .text_size(px(9.5))
+                    .text_color(th.text_secondary())
+                    .whitespace_nowrap()
+                    .overflow_hidden()
+                    .child(live.source.clone()),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .child(
+                        div()
+                            .flex_1()
+                            .font_family(FONT_SANS)
+                            .text_size(px(9.5))
+                            .text_color(th.text_tertiary())
+                            .whitespace_nowrap()
+                            .overflow_hidden()
+                            .child(live.target.clone()),
+                    )
+                    .child(icon("pause", 12.0, th.text_tertiary())),
+            );
+
+        div()
+            .w(px(216.0))
+            .flex_none()
+            .h_full()
+            .bg(th.bg_panel())
+            .border_r_1()
+            .border_color(th.border_subtle())
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .child(div().h(px(66.0)).flex_none().child(switcher))
+            .child(
+                div()
+                    .h(px(26.0))
+                    .flex_none()
+                    .px(px(16.0))
+                    .flex()
+                    .items_center()
+                    .child(micro("WORKSPACE", th.text_tertiary())),
+            )
+            .child(div().h(px(214.0)).flex_none().child(nav))
+            .child(divider)
+            .child(project_label)
+            .child(graphs_label)
+            .child(graphs)
+            .child(sheets_label)
+            .child(sheets)
+            .child(div().flex_1())
+            .child(live_card)
+    }
+
+    pub(crate) fn render_workspace(
+        &mut self,
+        _window: &mut Window,
+        cx: &mut gpui::Context<Self>,
+    ) -> AnyElement {
+        let th = self.theme();
+        let sidebar = self.render_sidebar(cx);
+        let body: AnyElement = match self.workspace {
+            Workspace::Figure => self.render_figure_workspace(cx),
+            Workspace::Worksheet => self.render_worksheet_workspace(cx),
+            Workspace::Explorer => self.render_explorer_workspace(cx),
+            Workspace::Analysis => {
+                gm_analysis::render(&self.snapshot.analysis, th).into_any_element()
+            }
+            Workspace::Console => gm_console::render(&self.snapshot.console, th).into_any_element(),
+            Workspace::Timeline => {
+                gm_timeline::render(&self.snapshot.timeline, th).into_any_element()
+            }
+        };
+        div()
+            .flex_1()
+            .min_h(px(0.0))
+            .w_full()
+            .flex()
+            .flex_row()
+            .overflow_hidden()
+            .bg(th.bg_base())
+            .child(sidebar)
+            .child(body)
+            .into_any_element()
+    }
+
+    pub(crate) fn render_status_bar(&self) -> Div {
+        let th = self.theme();
+        let (message, info) = if let Some(msg) = &self.status_message {
+            (msg.clone(), self.workspace_info())
+        } else {
+            match self.workspace {
+                Workspace::Figure => (
+                    "Annotation 'Peak A' selected — drag to move, F2 to edit".to_string(),
+                    "Graph 1 · Layer 1".to_string(),
+                ),
+                Workspace::Worksheet => (
+                    "Range B12:C15 selected — 4 rows × 2 cols · ⌘C copy · ⌘V paste · Del clear"
+                        .to_string(),
+                    "Book1 / Sheet1    R12 C2".to_string(),
+                ),
+                Workspace::Explorer => (
+                    "Sheet1 selected — 240 rows · 3 columns · 1 formula".to_string(),
+                    "damped_response.rsproj    2 graphs · 2 workbooks".to_string(),
+                ),
+                Workspace::Analysis => (
+                    "Peak analysis complete — 4 peaks · mean FWHM 0.98 s · R² 0.994".to_string(),
+                    "Analysis · Peak analysis    Book1 / Sheet1".to_string(),
+                ),
+                Workspace::Console => (
+                    "Console ready — namespace api, np · 24 history entries · last run 42 ms"
+                        .to_string(),
+                    "Python 3.12.4    Project Damped response".to_string(),
+                ),
+                Workspace::Timeline => (
+                    "Step 18 of 19 · main branch · 2 side-branch steps · redo available"
+                        .to_string(),
+                    "Branch main    18 undoable steps".to_string(),
+                ),
+            }
+        };
+        let mut right = div().flex().flex_row().items_center().gap(px(8.0));
+        if self.workspace == Workspace::Figure {
+            right = right
+                .child(one_line(info, 10.5, 400.0, th.text_tertiary()))
+                .child(vline(10.0, th.border_subtle()))
+                .child(
+                    div()
+                        .font_family(FONT_MONO)
+                        .text_size(px(10.0))
+                        .text_color(th.text_tertiary())
+                        .child(format!("Zoom {}%", self.zoom)),
+                );
+        } else {
+            right = right.child(one_line(info, 10.5, 400.0, th.text_tertiary()));
+        }
+        right = right.child(vline(10.0, th.border_subtle())).child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(5.0))
+                .child(div().size(px(5.0)).rounded_full().bg(th.amber()))
+                .child(one_line("Unsaved changes", 10.5, 400.0, th.amber())),
+        );
+
+        div()
+            .h(px(26.0))
+            .w_full()
+            .flex_none()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(8.0))
+            .px(px(12.0))
+            .bg(th.bg_chrome())
+            .border_t_1()
+            .border_color(th.border_subtle())
+            .child(div().size(px(6.0)).rounded_full().bg(th.accent()))
+            .child(one_line("Ready", 10.5, 600.0, th.text_secondary()))
+            .child(vline(10.0, th.border_subtle()))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .font_family(FONT_SANS)
+                    .text_size(px(10.5))
+                    .text_color(th.text_tertiary())
+                    .whitespace_nowrap()
+                    .overflow_hidden()
+                    .child(message),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(5.0))
+                    .child(div().size(px(5.0)).rounded_full().bg(th.success()))
+                    .child(one_line("Autosaved 12:42", 10.5, 400.0, th.text_tertiary())),
+            )
+            .child(vline(10.0, th.border_subtle()))
+            .child(right)
+    }
+
+    fn workspace_info(&self) -> String {
+        match self.workspace {
+            Workspace::Figure => "Graph 1 · Layer 1".to_string(),
+            Workspace::Worksheet => "Book1 / Sheet1    R12 C2".to_string(),
+            Workspace::Explorer => "damped_response.rsproj    2 graphs · 2 workbooks".to_string(),
+            Workspace::Analysis => "Analysis · Peak analysis    Book1 / Sheet1".to_string(),
+            Workspace::Console => "Python 3.12.4    Project Damped response".to_string(),
+            Workspace::Timeline => "Branch main    18 undoable steps".to_string(),
+        }
+    }
+}

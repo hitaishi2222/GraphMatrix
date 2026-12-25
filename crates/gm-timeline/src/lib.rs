@@ -1,0 +1,762 @@
+//! Timeline workspace: branching undo history tree and selected step details.
+
+use gpui::{AnyElement, Div, FontWeight, IntoElement, ParentElement, Styled, div, px};
+
+use gm_bridge::{Timeline, TimelineStep, UsedBy};
+use gm_ui::{BadgeTone, FONT_MONO, FONT_SANS, Theme, badge, icon, micro_small, one_line};
+
+fn step_icon(name: &str) -> &'static str {
+    match name {
+        "type" => "type",
+        "move" => "move",
+        "table-2" => "table-2",
+        "waves" => "waves",
+        "plus" => "plus",
+        "chart-spline" => "chart-spline",
+        "crosshair" => "crosshair",
+        "sliders-horizontal" => "sliders-horizontal",
+        "activity" => "activity",
+        "clipboard-list" => "clipboard-list",
+        _ => "activity",
+    }
+}
+
+fn step_row(
+    step: &TimelineStep,
+    th: Theme,
+    is_first: bool,
+    is_last: bool,
+    branch: bool,
+    timelineless: bool,
+) -> Div {
+    let side = step.state == "side" || branch;
+    let current = step.state == "current";
+    let future = step.state == "future";
+    let line_color = if side {
+        th.violet()
+    } else {
+        th.border_subtle()
+    };
+    let mut rail = div().relative().w(px(44.0)).h(px(44.0)).flex_none();
+    if !is_last {
+        rail = rail.child(
+            div()
+                .absolute()
+                .left(px(21.0))
+                .top(if is_first { px(20.0) } else { px(0.0) })
+                .w(px(2.0))
+                .h(if is_first { px(24.0) } else { px(44.0) })
+                .bg(line_color),
+        );
+    }
+    if is_last && step.state != "future" || current || (is_last && step.state == "future") {
+        // Top half line for the final node.
+        if is_first || step.state == "future" {
+            rail = rail.child(
+                div()
+                    .absolute()
+                    .left(px(21.0))
+                    .top(px(0.0))
+                    .w(px(2.0))
+                    .h(px(20.0))
+                    .bg(line_color),
+            );
+        }
+    }
+    if current {
+        rail = rail.child(
+            div()
+                .absolute()
+                .left(px(12.0))
+                .top(px(16.0))
+                .size(px(20.0))
+                .rounded_full()
+                .bg(th.accent_soft())
+                .border_1()
+                .border_color(th.accent_border())
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(div().size(px(7.0)).rounded_full().bg(th.accent())),
+        );
+    } else {
+        let border = if side {
+            th.violet()
+        } else {
+            th.border_strong()
+        };
+        rail = rail.child(
+            div()
+                .absolute()
+                .left(px(16.0))
+                .top(px(20.0))
+                .size(px(12.0))
+                .rounded_full()
+                .bg(th.bg_panel())
+                .border_2()
+                .border_color(border),
+        );
+    }
+
+    let number_color = if side {
+        th.violet()
+    } else if current {
+        th.accent_text()
+    } else {
+        th.text_tertiary()
+    };
+    let title_color = if future {
+        th.text_tertiary()
+    } else {
+        th.text_primary()
+    };
+    let mut card = div()
+        .relative()
+        .flex_1()
+        .min_w(px(0.0))
+        .h(px(38.0))
+        .rounded(px(7.0))
+        .border_1()
+        .px(px(10.0))
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(8.0));
+    if current {
+        card = card.bg(th.accent_soft()).border_color(th.accent_border());
+    } else if future {
+        card = card.border_color(th.border_subtle());
+    } else {
+        card = card.bg(th.bg_card()).border_color(th.border_subtle());
+    }
+
+    let badge_tone = match step.tag.as_str() {
+        "BRANCH" | "SIDE BRANCH" => BadgeTone::Violet,
+        "CURRENT" => BadgeTone::Accent,
+        _ => BadgeTone::Neutral,
+    };
+    let tag = if step.tag.is_empty() {
+        div()
+    } else if step.tag == "CURRENT" {
+        div()
+            .h(px(20.0))
+            .px(px(7.0))
+            .rounded(px(5.0))
+            .bg(th.accent())
+            .flex()
+            .items_center()
+            .font_family(FONT_SANS)
+            .text_size(px(10.0))
+            .font_weight(FontWeight(600.0))
+            .text_color(th.on_accent())
+            .child(step.tag.clone())
+    } else {
+        badge(step.tag.clone(), badge_tone, th, 20.0)
+    };
+    let time_color = if current {
+        th.accent_text()
+    } else {
+        th.text_tertiary()
+    };
+    let row = div()
+        .h(px(44.0))
+        .w_full()
+        .flex()
+        .flex_row()
+        .items_center()
+        .child(rail)
+        .child(
+            card.child(
+                div()
+                    .w(px(20.0))
+                    .font_family(FONT_MONO)
+                    .text_size(px(9.5))
+                    .font_weight(FontWeight(if current { 600.0 } else { 400.0 }))
+                    .text_color(number_color)
+                    .child(step.number.clone()),
+            )
+            .child(icon(
+                step_icon(&step.icon),
+                13.0,
+                if current {
+                    th.accent_text()
+                } else if future {
+                    th.text_muted()
+                } else {
+                    th.text_secondary()
+                },
+            ))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(1.0))
+                    .child(
+                        div()
+                            .font_family(FONT_SANS)
+                            .text_size(px(11.5))
+                            .font_weight(FontWeight(600.0))
+                            .line_height(px(14.0))
+                            .text_color(if future {
+                                th.text_secondary()
+                            } else {
+                                title_color
+                            })
+                            .whitespace_nowrap()
+                            .overflow_hidden()
+                            .child(step.title.clone()),
+                    )
+                    .child(
+                        div()
+                            .font_family(FONT_SANS)
+                            .text_size(px(9.5))
+                            .line_height(px(12.0))
+                            .text_color(th.text_tertiary())
+                            .whitespace_nowrap()
+                            .overflow_hidden()
+                            .child(step.subtitle.clone()),
+                    ),
+            )
+            .child(tag)
+            .child(
+                div()
+                    .w(px(32.0))
+                    .flex()
+                    .justify_end()
+                    .font_family(FONT_MONO)
+                    .text_size(px(9.0))
+                    .text_color(time_color)
+                    .child(step.time.clone()),
+            ),
+        );
+    let _ = timelineless;
+    let _ = badge_tone;
+    row
+}
+
+fn history_card(tl: &Timeline, th: Theme) -> Div {
+    let header = div()
+        .h(px(44.0))
+        .w_full()
+        .flex_none()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(9.0))
+        .px(px(14.0))
+        .border_b_1()
+        .border_color(th.border_subtle())
+        .child(icon("git-branch", 15.0, th.accent_text()))
+        .child(one_line("History", 12.5, 600.0, th.text_primary()))
+        .child(div().flex_1())
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(5.0))
+                .child(div().size(px(7.0)).rounded_full().bg(th.accent()))
+                .child(one_line("Current", 10.0, 400.0, th.text_tertiary())),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(5.0))
+                .child(div().size(px(7.0)).rounded_full().bg(th.border_strong()))
+                .child(one_line("Command", 10.0, 400.0, th.text_tertiary())),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(5.0))
+                .child(div().size(px(7.0)).rounded_full().bg(th.violet()))
+                .child(one_line("Branch", 10.0, 400.0, th.text_tertiary())),
+        )
+        .child(div().w(px(1.0)).h(px(14.0)).bg(th.border_subtle()))
+        .child(
+            div()
+                .h(px(24.0))
+                .w(px(94.0))
+                .rounded(px(5.0))
+                .border_1()
+                .border_color(th.border_subtle())
+                .bg(th.bg_input())
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(6.0))
+                .px(px(6.0))
+                .child(icon("search", 12.0, th.text_tertiary()))
+                .child(one_line("Filter steps…", 10.5, 400.0, th.text_tertiary())),
+        );
+
+    let mut rows: Vec<AnyElement> = Vec::new();
+    rows.push(
+        div()
+            .h(px(24.0))
+            .w_full()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .child(
+                div()
+                    .pl(px(52.0))
+                    .child(micro_small("MAIN BRANCH · STEPS 9–19", th.text_tertiary())),
+            )
+            .child(
+                div()
+                    .pr(px(6.0))
+                    .font_family(FONT_MONO)
+                    .text_size(px(9.0))
+                    .text_color(th.text_muted())
+                    .child(format!("{} shown", tl.steps.len())),
+            )
+            .into_any_element(),
+    );
+    for (i, step) in tl.steps.iter().enumerate() {
+        let is_first = i == 0;
+        let is_last = i + 1 == tl.steps.len() && !step.tag.is_empty() || i + 1 == tl.steps.len();
+        rows.push(step_row(step, th, is_first, is_last, false, false).into_any_element());
+    }
+    // Side branch header.
+    rows.push(
+        div()
+            .h(px(30.0))
+            .w_full()
+            .flex()
+            .flex_row()
+            .items_center()
+            .child(div().w(px(52.0)))
+            .child(icon("git-branch", 12.0, th.violet()))
+            .child(div().w(px(8.0)))
+            .child(micro_small(&tl.side_label, th.violet()))
+            .child(div().w(px(10.0)))
+            .child(one_line(
+                tl.side_detail.clone(),
+                10.0,
+                400.0,
+                th.text_tertiary(),
+            ))
+            .child(div().flex_1())
+            .child(badge(
+                format!("{} steps", tl.side_steps.len()),
+                BadgeTone::Violet,
+                th,
+                20.0,
+            ))
+            .child(div().w(px(6.0)))
+            .into_any_element(),
+    );
+    for (i, step) in tl.side_steps.iter().enumerate() {
+        let is_first = i == 0;
+        let is_last = i + 1 == tl.side_steps.len();
+        rows.push(step_row(step, th, is_first, is_last, true, false).into_any_element());
+    }
+
+    let footer = div()
+        .h(px(38.0))
+        .w_full()
+        .flex_none()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(8.0))
+        .px(px(14.0))
+        .bg(th.bg_card())
+        .border_t_1()
+        .border_color(th.border_subtle())
+        .child(icon("info", 12.0, th.text_tertiary()))
+        .child(one_line(tl.footer.clone(), 10.5, 400.0, th.text_tertiary()))
+        .child(div().flex_1())
+        .child(
+            div()
+                .font_family(FONT_MONO)
+                .text_size(px(9.5))
+                .text_color(th.text_muted())
+                .child(tl.steps_badge.clone()),
+        );
+
+    div()
+        .flex_1()
+        .min_w(px(0.0))
+        .h_full()
+        .rounded(px(10.0))
+        .border_1()
+        .border_color(th.border_subtle())
+        .bg(th.bg_panel())
+        .flex()
+        .flex_col()
+        .overflow_hidden()
+        .child(header)
+        .child(
+            div()
+                .flex_1()
+                .min_h(px(0.0))
+                .overflow_hidden()
+                .px(px(12.0))
+                .pt(px(8.0))
+                .child(div().flex().flex_col().children(rows)),
+        )
+        .child(footer)
+}
+
+fn tone_colors(tone: &str, th: Theme) -> (gpui::Rgba, gpui::Rgba) {
+    match tone {
+        "amber" => (th.amber(), th.amber_soft()),
+        "violet" => (th.violet(), th.violet_soft()),
+        _ => (th.accent_text(), th.accent_soft()),
+    }
+}
+
+fn affects_card(item: &UsedBy, th: Theme) -> Div {
+    let (fg, bg) = tone_colors(&item.tone, th);
+    div()
+        .h(px(38.0))
+        .w_full()
+        .rounded(px(7.0))
+        .border_1()
+        .border_color(th.border_subtle())
+        .bg(th.bg_input())
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(8.0))
+        .px(px(10.0))
+        .child(
+            div()
+                .size(px(24.0))
+                .rounded(px(6.0))
+                .bg(bg)
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(icon(step_icon(&item.icon), 13.0, fg)),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.0))
+                .flex()
+                .flex_col()
+                .gap(px(1.0))
+                .child(one_line(item.title.clone(), 11.5, 600.0, th.text_primary()))
+                .child(one_line(
+                    item.subtitle.clone(),
+                    9.5,
+                    400.0,
+                    th.text_tertiary(),
+                )),
+        )
+        .child(icon("arrow-up-right", 12.0, th.text_tertiary()))
+}
+
+fn details_card(tl: &Timeline, th: Theme) -> Div {
+    let d = &tl.selected;
+    let header = div()
+        .h(px(44.0))
+        .w_full()
+        .flex_none()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(8.0))
+        .px(px(14.0))
+        .border_b_1()
+        .border_color(th.border_subtle())
+        .child(icon("clock", 15.0, th.text_secondary()))
+        .child(one_line("Step details", 12.5, 600.0, th.text_primary()))
+        .child(div().flex_1())
+        .child(badge(
+            format!("STEP {}", d.number),
+            BadgeTone::Accent,
+            th,
+            20.0,
+        ));
+
+    let mut badges = div().flex().flex_row().items_center().gap(px(6.0));
+    for (i, b) in d.badges.iter().enumerate() {
+        if i == 0 {
+            badges = badges.child(
+                div()
+                    .h(px(20.0))
+                    .px(px(7.0))
+                    .rounded(px(5.0))
+                    .bg(th.accent())
+                    .flex()
+                    .items_center()
+                    .font_family(FONT_SANS)
+                    .text_size(px(10.0))
+                    .font_weight(FontWeight(600.0))
+                    .text_color(th.on_accent())
+                    .child(b.clone()),
+            );
+        } else {
+            badges = badges.child(badge(b.clone(), BadgeTone::Neutral, th, 20.0));
+        }
+    }
+
+    let mut props = div()
+        .w_full()
+        .rounded(px(8.0))
+        .border_1()
+        .border_color(th.border_subtle())
+        .bg(th.bg_input())
+        .flex()
+        .flex_col();
+    for row in &d.rows {
+        props = props.child(
+            div()
+                .h(px(29.0))
+                .w_full()
+                .px(px(10.0))
+                .flex()
+                .flex_row()
+                .items_center()
+                .border_b_1()
+                .border_color(th.border_subtle())
+                .child(
+                    div()
+                        .w(px(104.0))
+                        .font_family(FONT_SANS)
+                        .text_size(px(10.5))
+                        .text_color(th.text_tertiary())
+                        .child(row.label.clone()),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .font_family(if row.mono { FONT_MONO } else { FONT_SANS })
+                        .text_size(px(10.5))
+                        .text_color(th.text_primary())
+                        .whitespace_nowrap()
+                        .overflow_hidden()
+                        .child(row.value.clone()),
+                ),
+        );
+    }
+
+    let mut affects = div().flex().flex_col().gap(px(6.0));
+    for item in &d.affects {
+        affects = affects.child(affects_card(item, th));
+    }
+
+    let mut versions = div().flex().flex_col().gap(px(6.0));
+    for v in &tl.versions {
+        versions = versions.child(
+            div()
+                .h(px(38.0))
+                .w_full()
+                .rounded(px(7.0))
+                .border_1()
+                .border_color(th.border_subtle())
+                .bg(th.bg_input())
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(8.0))
+                .px(px(10.0))
+                .child(icon(
+                    "bookmark",
+                    13.0,
+                    if v.current {
+                        th.accent_text()
+                    } else {
+                        th.text_tertiary()
+                    },
+                ))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .flex()
+                        .flex_col()
+                        .gap(px(1.0))
+                        .child(one_line(
+                            v.name.clone(),
+                            11.0,
+                            600.0,
+                            if v.current {
+                                th.text_primary()
+                            } else {
+                                th.text_secondary()
+                            },
+                        ))
+                        .child(one_line(v.when.clone(), 9.5, 400.0, th.text_tertiary())),
+                )
+                .child(one_line(
+                    "Restore",
+                    10.0,
+                    500.0,
+                    if v.current {
+                        th.accent_text()
+                    } else {
+                        th.text_tertiary()
+                    },
+                )),
+        );
+    }
+
+    div()
+        .w(px(320.0))
+        .flex_none()
+        .h_full()
+        .rounded(px(10.0))
+        .border_1()
+        .border_color(th.border_subtle())
+        .bg(th.bg_panel())
+        .flex()
+        .flex_col()
+        .overflow_hidden()
+        .child(header)
+        .child(
+            div()
+                .flex_1()
+                .px(px(14.0))
+                .pt(px(12.0))
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(10.0))
+                        .child(
+                            div()
+                                .size(px(34.0))
+                                .rounded(px(8.0))
+                                .bg(th.accent_soft())
+                                .border_1()
+                                .border_color(th.accent_border())
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(icon(step_icon(&d.icon), 16.0, th.accent_text())),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.0))
+                                .child(one_line(d.title.clone(), 13.0, 600.0, th.text_primary()))
+                                .child(one_line(d.time.clone(), 10.5, 400.0, th.text_tertiary())),
+                        ),
+                )
+                .child(badges)
+                .child(div().h(px(2.0)))
+                .child(micro_small("COMMAND", th.text_tertiary()))
+                .child(props)
+                .child(micro_small("AFFECTS", th.text_tertiary()))
+                .child(affects)
+                .child(micro_small("NAMED VERSIONS", th.text_tertiary()))
+                .child(versions)
+                .child(div().h(px(4.0)))
+                .child(
+                    div()
+                        .h(px(30.0))
+                        .w_full()
+                        .rounded(px(6.0))
+                        .bg(th.accent_soft())
+                        .border_1()
+                        .border_color(th.accent_border())
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .gap(px(6.0))
+                        .font_family(FONT_SANS)
+                        .text_size(px(11.5))
+                        .font_weight(FontWeight(600.0))
+                        .text_color(th.accent_text())
+                        .child(icon("bookmark", 14.0, th.accent_text()))
+                        .child("Create version from here"),
+                )
+                .child(
+                    div()
+                        .h(px(30.0))
+                        .w_full()
+                        .rounded(px(6.0))
+                        .border_1()
+                        .border_color(th.border_subtle())
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .gap(px(6.0))
+                        .font_family(FONT_SANS)
+                        .text_size(px(11.5))
+                        .font_weight(FontWeight(500.0))
+                        .text_color(th.text_primary())
+                        .child(icon("copy", 14.0, th.text_secondary()))
+                        .child("Copy undo snippet"),
+                )
+                .child(
+                    div()
+                        .font_family(FONT_SANS)
+                        .text_size(px(9.5))
+                        .line_height(px(14.0))
+                        .text_color(th.text_tertiary())
+                        .child(d.note.clone()),
+                ),
+        )
+}
+
+pub fn render(tl: &Timeline, th: Theme) -> Div {
+    let header = div()
+        .h(px(56.0))
+        .w_full()
+        .flex_none()
+        .px(px(18.0))
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(2.0))
+                .child(one_line("Timeline", 16.0, 700.0, th.text_primary()))
+                .child(one_line(
+                    "Branching undo history — click any step to jump; future steps stay on their branch",
+                    11.5,
+                    400.0,
+                    th.text_tertiary(),
+                )),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(8.0))
+                .child(badge(tl.steps_badge.clone(), BadgeTone::Neutral, th, 20.0))
+                .child(badge(tl.versions_badge.clone(), BadgeTone::Violet, th, 20.0)),
+        );
+
+    div()
+        .size_full()
+        .flex()
+        .flex_col()
+        .bg(th.bg_base())
+        .child(header)
+        .child(
+            div()
+                .flex_1()
+                .min_h(px(0.0))
+                .px(px(18.0))
+                .pb(px(16.0))
+                .flex()
+                .flex_row()
+                .gap(px(12.0))
+                .overflow_hidden()
+                .child(history_card(tl, th))
+                .child(details_card(tl, th)),
+        )
+}

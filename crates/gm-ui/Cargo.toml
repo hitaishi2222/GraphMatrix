@@ -1,0 +1,9 @@
+[package]
+name = "gm-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+gpui.workspace = true
+ttf-parser = "0.20"

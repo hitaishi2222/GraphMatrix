@@ -1,0 +1,175 @@
+//! Sidecar supervisor and framed JSON client for `python -m graphmatrix.bridge`.
+
+use std::io::{Read, Write};
+use std::path::PathBuf;
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
+use std::thread;
+use std::time::Duration;
+
+use serde_json::{Value, json};
+
+use crate::{AppSnapshot, PROTOCOL_VERSION};
+
+pub struct BridgeClient {
+    child: Child,
+    stdin: ChildStdin,
+    rx: Receiver<Value>,
+    next_id: u64,
+}
+
+impl BridgeClient {
+    /// Start the Python sidecar, resolving `graphmatrix.bridge` from the
+    /// in-tree `src/` directory when running from a checkout.
+    pub fn spawn() -> Result<Self, String> {
+        let python = std::env::var("GRAPHMATRIX_PYTHON").unwrap_or_else(|_| "python3".into());
+        let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let src_dir = manifest_dir.join("../../src");
+        let existing = std::env::var("PYTHONPATH").unwrap_or_default();
+        let pythonpath = if src_dir.exists() {
+            format!("{}:{}", src_dir.display(), existing)
+        } else {
+            existing
+        };
+        let mut cmd = Command::new(python);
+        cmd.args(["-m", "graphmatrix.bridge"])
+            .env("PYTHONPATH", pythonpath)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit());
+        let mut child = cmd.spawn().map_err(|e| format!("spawn bridge: {e}"))?;
+        let stdin = child.stdin.take().ok_or("bridge stdin unavailable")?;
+        let mut stdout = child.stdout.take().ok_or("bridge stdout unavailable")?;
+        let (tx, rx) = channel::<Value>();
+        thread::Builder::new()
+            .name("gm-bridge-reader".into())
+            .spawn(move || {
+                while let Ok(frame) = read_frame(&mut stdout) {
+                    if let Ok(value) = serde_json::from_slice::<Value>(&frame) {
+                        if tx.send(value).is_err() {
+                            break;
+                        }
+                    }
+                }
+            })
+            .map_err(|e| format!("bridge reader thread: {e}"))?;
+        Ok(Self {
+            child,
+            stdin,
+            rx,
+            next_id: 1,
+        })
+    }
+
+    pub fn request(&mut self, method: &str, params: Value) -> Result<Value, String> {
+        let id = self.next_id;
+        self.next_id += 1;
+        let message = json!({"id": id, "method": method, "params": params});
+        let bytes = serde_json::to_vec(&message).map_err(|e| e.to_string())?;
+        let len = (bytes.len() as u32).to_le_bytes();
+        self.stdin
+            .write_all(&len)
+            .and_then(|_| self.stdin.write_all(&bytes))
+            .and_then(|_| self.stdin.flush())
+            .map_err(|e| format!("write bridge request: {e}"))?;
+        let deadline = Duration::from_secs(15);
+        loop {
+            match self.rx.recv_timeout(deadline) {
+                Ok(value) => {
+                    if value.get("id").and_then(Value::as_u64) == Some(id) {
+                        if value.get("ok").and_then(Value::as_bool) == Some(true) {
+                            return Ok(value.get("result").cloned().unwrap_or(Value::Null));
+                        }
+                        return Err(value
+                            .get("error")
+                            .and_then(Value::as_str)
+                            .unwrap_or("bridge request failed")
+                            .to_string());
+                    }
+                }
+                Err(RecvTimeoutError::Timeout) => {
+                    return Err(format!("bridge request `{method}` timed out"));
+                }
+                Err(RecvTimeoutError::Disconnected) => {
+                    return Err("bridge sidecar disconnected".into());
+                }
+            }
+        }
+    }
+
+    pub fn handshake(&mut self) -> Result<Value, String> {
+        let result = self.request(
+            "app.handshake",
+            json!({"client": "graphmatrix-gpui", "protocol_version": PROTOCOL_VERSION}),
+        )?;
+        let server_version = result
+            .get("protocol_version")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        if server_version != PROTOCOL_VERSION as u64 {
+            return Err(format!(
+                "bridge protocol mismatch: client {PROTOCOL_VERSION}, sidecar {server_version}"
+            ));
+        }
+        Ok(result)
+    }
+
+    pub fn full_snapshot(&mut self) -> Result<AppSnapshot, String> {
+        let value = self.request("snapshot.full", json!({}))?;
+        serde_json::from_value(value).map_err(|e| format!("decode snapshot: {e}"))
+    }
+}
+
+impl Drop for BridgeClient {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn read_frame<R: Read>(reader: &mut R) -> std::io::Result<Vec<u8>> {
+    let mut len = [0u8; 4];
+    reader.read_exact(&mut len)?;
+    let size = u32::from_le_bytes(len) as usize;
+    if size > 64 * 1024 * 1024 {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "bridge frame too large",
+        ));
+    }
+    let mut buf = vec![0u8; size];
+    reader.read_exact(&mut buf)?;
+    Ok(buf)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+
+    #[test]
+    fn framed_json_roundtrip() {
+        let payload =
+            json!({"id": 7, "method": "app.handshake", "params": {"protocol_version": 1}});
+        let body = serde_json::to_vec(&payload).unwrap();
+        let mut bytes = (body.len() as u32).to_le_bytes().to_vec();
+        bytes.extend_from_slice(&body);
+        let mut cursor = Cursor::new(bytes);
+        let frame = read_frame(&mut cursor).expect("frame");
+        let decoded: Value = serde_json::from_slice(&frame).unwrap();
+        assert_eq!(decoded, payload);
+    }
+
+    #[test]
+    fn embedded_demo_snapshot_deserializes() {
+        let snapshot = crate::demo_snapshot();
+        assert_eq!(snapshot.revision, 19);
+        assert_eq!(snapshot.project.name, "Damped response");
+        assert_eq!(snapshot.figure.plots.len(), 2);
+        assert_eq!(snapshot.figure.plots[0].points.len(), 240);
+        assert_eq!(snapshot.worksheet.rows.len(), 24);
+        assert_eq!(snapshot.analysis.results.rows.len(), 4);
+        assert_eq!(snapshot.timeline.steps.len(), 11);
+        assert_eq!(snapshot.export.formats.len(), 6);
+    }
+}

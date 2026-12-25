@@ -1,0 +1,11 @@
+[package]
+name = "gm-analysis"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+gpui.workspace = true
+gm-bridge = { path = "../gm-bridge" }
+gm-ui = { path = "../gm-ui" }
+gm-figure = { path = "../gm-figure" }

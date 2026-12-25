@@ -1,0 +1,1535 @@
+//! Menu dropdowns, Graph type submenu and the Export figure dialog overlay.
+
+use gpui::prelude::*;
+use gpui::{
+    AnyElement, Bounds, Div, FontWeight, IntoElement, ParentElement, PathBuilder, Pixels, Point,
+    SharedString, Stateful, Styled, Window, canvas, div, point, px, rgb, rgba,
+};
+
+use gm_ui::{
+    ButtonKind, FONT_MONO, FONT_SANS, Theme, button, icon, micro, micro_small, one_line, toggle,
+};
+
+use crate::chrome::on;
+use crate::{Act, GraphMatrixApp, MenuId};
+
+fn menu_base(th: Theme, left: f32, top: f32, width: f32) -> Div {
+    div()
+        .occlude()
+        .absolute()
+        .left(px(left))
+        .top(px(top))
+        .w(px(width))
+        .bg(th.bg_popover())
+        .border_1()
+        .border_color(th.border_strong())
+        .shadow_lg()
+        .flex()
+        .flex_col()
+}
+
+fn menu_heading(text: &str, th: Theme) -> Div {
+    div()
+        .h(px(24.0))
+        .px(px(10.0))
+        .flex()
+        .items_center()
+        .child(micro_small(text, th.text_tertiary()))
+}
+
+fn menu_separator(th: Theme) -> Div {
+    div()
+        .h(px(9.0))
+        .px(px(8.0))
+        .flex()
+        .items_center()
+        .child(div().h(px(1.0)).w_full().bg(th.border_subtle()))
+}
+
+fn menu_item(
+    cx: &mut gpui::Context<GraphMatrixApp>,
+    id: impl Into<SharedString>,
+    label: &'static str,
+    icon_name: Option<&'static str>,
+    shortcut: Option<&'static str>,
+    active: bool,
+    th: Theme,
+    act: Act,
+) -> Stateful<Div> {
+    let fg = if active {
+        th.accent_text()
+    } else {
+        th.text_primary()
+    };
+    let mut row = div()
+        .id(id.into())
+        .h(px(30.0))
+        .w_full()
+        .px(px(8.0))
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(8.0))
+        .cursor_pointer()
+        .hover(move |s| s.bg(th.bg_hover()))
+        .on_click(on(cx, act));
+    if active {
+        row = row.bg(th.accent_soft());
+    }
+    row = row.child(
+        div()
+            .size(px(14.0))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .when_some(icon_name, |d, name| d.child(icon(name, 14.0, fg))),
+    );
+    row = row.child(
+        div()
+            .flex_1()
+            .min_w(px(0.0))
+            .font_family(FONT_SANS)
+            .text_size(px(12.0))
+            .font_weight(FontWeight(if active { 600.0 } else { 500.0 }))
+            .text_color(fg)
+            .whitespace_nowrap()
+            .child(label),
+    );
+    if let Some(shortcut) = shortcut {
+        row = row.child(
+            div()
+                .font_family(FONT_MONO)
+                .text_size(px(10.0))
+                .text_color(th.text_tertiary())
+                .child(shortcut),
+        );
+    }
+    row
+}
+
+fn graph_glyph(kind: usize, active: bool, th: Theme) -> Div {
+    let teal = th.accent();
+    let dark = if active {
+        th.accent_text()
+    } else {
+        th.accent()
+    };
+    let soft = th.accent_soft();
+    let base = div().w(px(16.0)).h(px(11.0)).relative().flex_none();
+    match kind {
+        0 => base.child(
+            div()
+                .absolute()
+                .left(px(1.0))
+                .top(px(1.0))
+                .w(px(14.0))
+                .h(px(9.0))
+                .bg(soft)
+                .border_1()
+                .border_color(dark)
+                .child(
+                    div()
+                        .absolute()
+                        .left(px(2.0))
+                        .top(px(2.0))
+                        .w(px(8.0))
+                        .h(px(3.0))
+                        .bg(teal),
+                ),
+        ),
+        1 => base
+            .child(
+                div()
+                    .absolute()
+                    .left(px(1.0))
+                    .top(px(0.0))
+                    .w(px(14.0))
+                    .h(px(4.0))
+                    .bg(teal),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .left(px(1.0))
+                    .top(px(6.0))
+                    .w(px(14.0))
+                    .h(px(4.0))
+                    .bg(soft)
+                    .border_1()
+                    .border_color(dark),
+            ),
+        2 => base
+            .child(
+                div()
+                    .absolute()
+                    .left(px(1.0))
+                    .top(px(0.0))
+                    .w(px(14.0))
+                    .h(px(2.0))
+                    .bg(teal),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .left(px(1.0))
+                    .top(px(4.0))
+                    .w(px(14.0))
+                    .h(px(2.0))
+                    .bg(teal),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .left(px(1.0))
+                    .top(px(8.0))
+                    .w(px(14.0))
+                    .h(px(2.0))
+                    .bg(teal),
+            ),
+        3 => base
+            .child(
+                div()
+                    .absolute()
+                    .left(px(0.0))
+                    .top(px(1.0))
+                    .w(px(7.0))
+                    .h(px(9.0))
+                    .bg(teal),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .left(px(9.0))
+                    .top(px(1.0))
+                    .w(px(7.0))
+                    .h(px(9.0))
+                    .bg(soft)
+                    .border_1()
+                    .border_color(dark),
+            ),
+        4 => base
+            .child(
+                div()
+                    .absolute()
+                    .left(px(0.0))
+                    .top(px(1.0))
+                    .w(px(7.0))
+                    .h(px(9.0))
+                    .bg(teal),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .left(px(9.0))
+                    .top(px(1.0))
+                    .w(px(7.0))
+                    .h(px(9.0))
+                    .bg(teal),
+            ),
+        _ => base
+            .child(
+                div()
+                    .absolute()
+                    .left(px(0.0))
+                    .top(px(0.0))
+                    .w(px(7.0))
+                    .h(px(4.0))
+                    .bg(teal),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .left(px(9.0))
+                    .top(px(0.0))
+                    .w(px(7.0))
+                    .h(px(4.0))
+                    .bg(soft)
+                    .border_1()
+                    .border_color(dark),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .left(px(0.0))
+                    .top(px(6.0))
+                    .w(px(7.0))
+                    .h(px(4.0))
+                    .bg(soft)
+                    .border_1()
+                    .border_color(dark),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .left(px(9.0))
+                    .top(px(6.0))
+                    .w(px(7.0))
+                    .h(px(4.0))
+                    .bg(teal),
+            ),
+    }
+}
+
+impl GraphMatrixApp {
+    fn render_graph_menu(&self, cx: &mut gpui::Context<Self>, th: Theme) -> Vec<AnyElement> {
+        let mut panel = div()
+            .occlude()
+            .absolute()
+            .left(px(self.menu_left_for(MenuId::Graph) - 3.0))
+            .top(px(41.0))
+            .w(px(304.0))
+            .py(px(6.0))
+            .bg(th.bg_popover())
+            .border_1()
+            .border_color(th.border_strong())
+            .shadow_lg()
+            .flex()
+            .flex_col();
+        panel = panel
+            .child(menu_heading("ADD TO FIGURE", th))
+            .child(menu_item(
+                cx,
+                "m-add-plot",
+                "Add plot…",
+                Some("plus"),
+                Some("⌘⇧P"),
+                false,
+                th,
+                Act::Status("Add plot"),
+            ))
+            .child(menu_item(
+                cx,
+                "m-add-layer",
+                "Add layer",
+                Some("layers"),
+                Some("⌘L"),
+                false,
+                th,
+                Act::Status("Add layer"),
+            ))
+            .child(menu_item(
+                cx,
+                "m-new-graph",
+                "New graph from data",
+                Some("chart-spline"),
+                None,
+                false,
+                th,
+                Act::Workspace(crate::Workspace::Figure),
+            ))
+            .child(menu_separator(th))
+            .child(menu_heading("LAYOUT & STYLE", th))
+            .child(menu_item(
+                cx,
+                "m-graph-type",
+                "Graph type",
+                Some("layout-grid"),
+                None,
+                true,
+                th,
+                Act::Noop,
+            ))
+            .child(menu_item(
+                cx,
+                "m-journal",
+                "Journal preset",
+                Some("book-open"),
+                None,
+                false,
+                th,
+                Act::Status("Journal preset"),
+            ))
+            .child(menu_item(
+                cx,
+                "m-theme",
+                "Plot theme",
+                Some("palette"),
+                None,
+                false,
+                th,
+                Act::Status("Plot theme"),
+            ))
+            .child(menu_separator(th))
+            .child(menu_heading("VIEW", th))
+            .child(menu_item(
+                cx,
+                "m-grid",
+                "Show grid",
+                if self.show_grid { Some("check") } else { None },
+                None,
+                false,
+                th,
+                Act::ToggleGrid,
+            ))
+            .child(menu_item(
+                cx,
+                "m-readout",
+                "Data readout (hover)",
+                if self.show_readout {
+                    Some("check")
+                } else {
+                    None
+                },
+                None,
+                false,
+                th,
+                Act::ToggleReadout,
+            ))
+            .child(menu_item(
+                cx,
+                "m-zoom-in",
+                "Zoom in",
+                Some("zoom-in"),
+                Some("⌘+"),
+                false,
+                th,
+                Act::ZoomIn,
+            ))
+            .child(menu_item(
+                cx,
+                "m-zoom-out",
+                "Zoom out",
+                Some("zoom-out"),
+                Some("⌘−"),
+                false,
+                th,
+                Act::ZoomOut,
+            ))
+            .child(menu_item(
+                cx,
+                "m-fit",
+                "Fit figure",
+                Some("maximize"),
+                Some("⌘0"),
+                false,
+                th,
+                Act::ZoomFit,
+            ))
+            .child(menu_separator(th))
+            .child(menu_heading("TEMPLATES", th))
+            .child(menu_item(
+                cx,
+                "m-save-tpl",
+                "Save style template…",
+                Some("bookmark"),
+                None,
+                false,
+                th,
+                Act::Status("Save style template"),
+            ))
+            .child(menu_item(
+                cx,
+                "m-apply-tpl",
+                "Apply style template…",
+                Some("copy"),
+                None,
+                false,
+                th,
+                Act::Status("Apply style template"),
+            ))
+            .child(menu_item(
+                cx,
+                "m-palette",
+                "Plot colour palette…",
+                Some("pipette"),
+                None,
+                false,
+                th,
+                Act::Status("Plot colour palette"),
+            ));
+
+        // Submenu.
+        let graph_types = [
+            "Simple",
+            "Stack (vertical)",
+            "Stacked line",
+            "Double Y (2Y)",
+            "X-Twin",
+            "Grid (m × n)",
+        ];
+        let mut sub = div()
+            .occlude()
+            .absolute()
+            .left(px(582.0))
+            .top(px(188.0))
+            .w(px(248.0))
+            .bg(th.bg_popover())
+            .border_1()
+            .border_color(th.border_strong())
+            .shadow_lg()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .h(px(28.0))
+                    .px(px(12.0))
+                    .flex()
+                    .items_center()
+                    .child(micro_small("GRAPH TYPE", th.text_tertiary())),
+            )
+            .child(div().px(px(6.0)).pb(px(6.0)).flex().flex_col().gap(px(1.0)));
+        let mut list = div().px(px(6.0)).pb(px(6.0)).flex().flex_col().gap(px(1.0));
+        for (i, label) in graph_types.iter().enumerate() {
+            let active = (i == 0 && self.snapshot.figure.graph_type == "Simple panel")
+                || (i == 1 && self.snapshot.figure.graph_type == "Stack (vertical)")
+                || (i == 2 && self.snapshot.figure.graph_type == "Stacked line")
+                || (i == 3 && self.snapshot.figure.graph_type == "Double Y (2Y)")
+                || (i == 4 && self.snapshot.figure.graph_type == "X-Twin")
+                || (i == 5 && self.snapshot.figure.graph_type == "Grid (m × n)");
+            let active = active || (i == 0 && self.snapshot.figure.graph_type == "Simple panel");
+            let mut row = div()
+                .id(SharedString::from(format!("gtype-{}", i)))
+                .h(px(36.0))
+                .w_full()
+                .px(px(8.0))
+                .rounded(px(6.0))
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(10.0))
+                .cursor_pointer()
+                .hover(move |s| s.bg(th.bg_hover()))
+                .on_click(on(cx, Act::GraphType(i)))
+                .child(graph_glyph(i, active, th))
+                .child(
+                    div()
+                        .flex_1()
+                        .font_family(FONT_SANS)
+                        .text_size(px(11.5))
+                        .font_weight(FontWeight(if active { 600.0 } else { 500.0 }))
+                        .text_color(if active {
+                            th.accent_text()
+                        } else {
+                            th.text_primary()
+                        })
+                        .child(*label),
+                );
+            if active {
+                row = row
+                    .bg(th.accent_soft())
+                    .border_1()
+                    .border_color(th.accent_border())
+                    .child(icon("check", 13.0, th.accent_text()));
+            }
+            list = list.child(row);
+        }
+        sub = sub.child(list);
+        let _ = &mut panel;
+        vec![panel.into_any_element(), sub.into_any_element()]
+    }
+
+    fn render_generic_menu(
+        &self,
+        cx: &mut gpui::Context<Self>,
+        th: Theme,
+        menu: MenuId,
+    ) -> AnyElement {
+        let mut panel = menu_base(th, self.menu_left_for(menu) - 3.0, 41.0, 280.0).py(px(6.0));
+        let entries: Vec<(
+            &'static str,
+            Option<&'static str>,
+            Option<&'static str>,
+            Act,
+        )> = match menu {
+            MenuId::File => vec![
+                (
+                    "New project…",
+                    Some("plus"),
+                    Some("⌘N"),
+                    Act::Status("New project"),
+                ),
+                (
+                    "Open project…",
+                    Some("folder-open"),
+                    Some("⌘O"),
+                    Act::Status("Open project"),
+                ),
+                (
+                    "Save",
+                    Some("save"),
+                    Some("⌘S"),
+                    Act::Status("Project saved"),
+                ),
+                (
+                    "Save as…",
+                    None,
+                    Some("⌘⇧S"),
+                    Act::Status("Save project as"),
+                ),
+                (
+                    "Export figure…",
+                    Some("download"),
+                    Some("⌘E"),
+                    Act::OpenExport,
+                ),
+                (
+                    "Preferences…",
+                    Some("sliders-horizontal"),
+                    Some("⌘,"),
+                    Act::Status("Preferences"),
+                ),
+            ],
+            MenuId::Edit => vec![
+                ("Undo", Some("undo-2"), Some("⌘Z"), Act::Status("Undo")),
+                ("Redo", Some("redo-2"), Some("⌘⇧Z"), Act::Status("Redo")),
+                ("Cut", None, Some("⌘X"), Act::Status("Cut")),
+                ("Copy", None, Some("⌘C"), Act::Status("Copy")),
+                ("Paste", None, Some("⌘V"), Act::Status("Paste")),
+                (
+                    "Delete",
+                    Some("trash-2"),
+                    Some("Del"),
+                    Act::Status("Delete selection"),
+                ),
+            ],
+            MenuId::Data => vec![
+                (
+                    "Add workbook",
+                    Some("book-open"),
+                    None,
+                    Act::Status("New workbook"),
+                ),
+                (
+                    "Add worksheet",
+                    Some("table-2"),
+                    None,
+                    Act::Status("New sheet"),
+                ),
+                (
+                    "Import data…",
+                    Some("upload"),
+                    None,
+                    Act::Status("Import data"),
+                ),
+                (
+                    "Export worksheet CSV…",
+                    Some("download"),
+                    None,
+                    Act::Status("Export CSV"),
+                ),
+                (
+                    "Sample data",
+                    Some("sparkles"),
+                    None,
+                    Act::Status("Sample data added"),
+                ),
+            ],
+            MenuId::Analyze => vec![
+                (
+                    "Peak analysis",
+                    Some("waves"),
+                    None,
+                    Act::Workspace(crate::Workspace::Analysis),
+                ),
+                (
+                    "Descriptive statistics",
+                    Some("sigma"),
+                    None,
+                    Act::Workspace(crate::Workspace::Analysis),
+                ),
+                (
+                    "Linear regression",
+                    Some("chart-line"),
+                    None,
+                    Act::Workspace(crate::Workspace::Analysis),
+                ),
+                (
+                    "Nonlinear least squares",
+                    Some("chart-spline"),
+                    None,
+                    Act::Workspace(crate::Workspace::Analysis),
+                ),
+                (
+                    "Smoothing",
+                    Some("filter"),
+                    None,
+                    Act::Workspace(crate::Workspace::Analysis),
+                ),
+            ],
+            MenuId::Export => vec![
+                (
+                    "Export figure…",
+                    Some("download"),
+                    Some("⌘E"),
+                    Act::OpenExport,
+                ),
+                ("Export all graphs…", Some("layers"), None, Act::OpenExport),
+                (
+                    "Export worksheet CSV…",
+                    Some("table-2"),
+                    None,
+                    Act::Status("Export worksheet CSV"),
+                ),
+                (
+                    "Export Python script…",
+                    Some("file-code"),
+                    None,
+                    Act::Status("Export Python script"),
+                ),
+                (
+                    "Export analysis bundle…",
+                    Some("database"),
+                    None,
+                    Act::Status("Export analysis bundle"),
+                ),
+            ],
+            MenuId::View => vec![
+                (
+                    "Figure workspace",
+                    Some("chart-spline"),
+                    Some("⌘1"),
+                    Act::Workspace(crate::Workspace::Figure),
+                ),
+                (
+                    "Worksheet workspace",
+                    Some("table-2"),
+                    Some("⌘2"),
+                    Act::Workspace(crate::Workspace::Worksheet),
+                ),
+                (
+                    "Explorer",
+                    Some("folder-tree"),
+                    Some("⌘3"),
+                    Act::Workspace(crate::Workspace::Explorer),
+                ),
+                (
+                    "Analysis",
+                    Some("flask-conical"),
+                    Some("⌘4"),
+                    Act::Workspace(crate::Workspace::Analysis),
+                ),
+                (
+                    "Console",
+                    Some("square-terminal"),
+                    Some("⌘5"),
+                    Act::Workspace(crate::Workspace::Console),
+                ),
+                (
+                    "Timeline",
+                    Some("git-branch"),
+                    Some("⌘6"),
+                    Act::Workspace(crate::Workspace::Timeline),
+                ),
+                if self.light {
+                    ("Dark chrome", None, None, Act::SetTheme(false))
+                } else {
+                    ("Light chrome", None, None, Act::SetTheme(true))
+                },
+                (
+                    "Properties panel",
+                    Some("panel-right-close"),
+                    None,
+                    Act::ToggleInspector,
+                ),
+                ("Data readout", Some("crosshair"), None, Act::ToggleReadout),
+            ],
+            MenuId::Tools => vec![
+                (
+                    "Digitize from image…",
+                    Some("scan-line"),
+                    None,
+                    Act::Status("Digitize from image"),
+                ),
+                (
+                    "Live data…",
+                    Some("activity"),
+                    None,
+                    Act::Status("Live data"),
+                ),
+                (
+                    "Batch import…",
+                    Some("list-restart"),
+                    None,
+                    Act::Status("Batch import"),
+                ),
+                (
+                    "Batch analysis…",
+                    Some("list-restart"),
+                    None,
+                    Act::Status("Batch analysis"),
+                ),
+                (
+                    "Record macro",
+                    Some("circle-dot"),
+                    None,
+                    Act::Workspace(crate::Workspace::Console),
+                ),
+                (
+                    "Command palette…",
+                    Some("command"),
+                    Some("⌘K"),
+                    Act::Status("Command palette"),
+                ),
+            ],
+            MenuId::Help => vec![
+                (
+                    "Keyboard shortcuts",
+                    Some("command"),
+                    None,
+                    Act::Status("Keyboard shortcuts"),
+                ),
+                (
+                    "Documentation",
+                    Some("book-open"),
+                    None,
+                    Act::Status("GraphMatrix documentation"),
+                ),
+                (
+                    "About GraphMatrix",
+                    Some("info"),
+                    None,
+                    Act::Status("GraphMatrix 0.1 — GPUI"),
+                ),
+            ],
+            MenuId::Graph => vec![],
+        };
+        let mut last_group = 0usize;
+        for (i, (label, icon_name, shortcut, act)) in entries.into_iter().enumerate() {
+            // Insert a separator between logical groups.
+            if i > 0 && matches!(menu, MenuId::File) && i == 5 {
+                panel = panel.child(menu_separator(th));
+            }
+            if i > 0 && matches!(menu, MenuId::Edit) && (i == 2 || i == 5) {
+                panel = panel.child(menu_separator(th));
+            }
+            if i > 0 && matches!(menu, MenuId::View) && (i == 6 || i == 7) {
+                panel = panel.child(menu_separator(th));
+            }
+            let is_active = matches!(
+                (menu, label, act),
+                (MenuId::View, "Light chrome", Act::SetTheme(true)) if self.light
+            ) || matches!(
+                (menu, label, act),
+                (MenuId::View, "Dark chrome", Act::SetTheme(false)) if !self.light
+            );
+            panel = panel.child(menu_item(
+                cx,
+                format!("gen-{}-{}", menu.index(), i),
+                label,
+                icon_name,
+                shortcut,
+                is_active,
+                th,
+                act,
+            ));
+            let _ = last_group;
+            last_group += 1;
+        }
+        panel.into_any_element()
+    }
+
+    pub(crate) fn render_menu_overlay(&mut self, cx: &mut gpui::Context<Self>) -> AnyElement {
+        let th = self.theme();
+        let menu = match self.open_menu {
+            Some(menu) => menu,
+            None => return div().into_any_element(),
+        };
+        let backdrop = div()
+            .id("menu-backdrop")
+            .occlude()
+            .absolute()
+            .left(px(0.0))
+            .top(px(40.0))
+            .w_full()
+            .h_full()
+            .on_click(on(cx, Act::CloseMenu));
+        let mut overlay = div()
+            .absolute()
+            .left(px(0.0))
+            .top(px(0.0))
+            .size_full()
+            .child(backdrop);
+        if menu == MenuId::Graph {
+            for child in self.render_graph_menu(cx, th) {
+                overlay = overlay.child(child);
+            }
+        } else {
+            overlay = overlay.child(self.render_generic_menu(cx, th, menu));
+        }
+        overlay.into_any_element()
+    }
+
+    fn render_export_dialog(&self, cx: &mut gpui::Context<Self>, th: Theme) -> Div {
+        let ex = &self.snapshot.export;
+        let active_format = ex
+            .formats
+            .get(self.export_format)
+            .map(|f| f.name.clone())
+            .unwrap_or_else(|| "PNG".into());
+
+        // Header.
+        let header = div()
+            .h(px(68.0))
+            .w_full()
+            .flex_none()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(10.0))
+            .px(px(20.0))
+            .child(
+                div()
+                    .size(px(36.0))
+                    .rounded(px(9.0))
+                    .bg(th.accent_soft())
+                    .border_1()
+                    .border_color(th.accent_border())
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(icon("download", 17.0, th.accent_text())),
+            )
+            .child(div().w(px(2.0)))
+            .child(
+                div()
+                    .flex_1()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .child(one_line("Export figure", 16.0, 700.0, th.text_primary()))
+                    .child(one_line(
+                        "Damped response · Layer 1 · Figure 1",
+                        11.5,
+                        400.0,
+                        th.text_secondary(),
+                    )),
+            )
+            .child(
+                div()
+                    .h(px(18.0))
+                    .px(px(6.0))
+                    .rounded(px(4.0))
+                    .border_1()
+                    .border_color(th.border_subtle())
+                    .bg(th.bg_input())
+                    .flex()
+                    .items_center()
+                    .font_family(FONT_MONO)
+                    .text_size(px(9.5))
+                    .text_color(th.text_tertiary())
+                    .child("Esc"),
+            )
+            .child(
+                div()
+                    .id("export-close")
+                    .size(px(28.0))
+                    .rounded(px(6.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(th.bg_hover()))
+                    .on_click(on(cx, Act::CloseExport))
+                    .child(icon("x", 16.0, th.text_tertiary())),
+            );
+
+        // Preview strip.
+        let preview = div()
+            .h(px(104.0))
+            .w_full()
+            .flex_none()
+            .flex()
+            .flex_row()
+            .gap(px(14.0))
+            .child(render_mini_preview(th))
+            .child(
+                div()
+                    .flex_1()
+                    .flex()
+                    .flex_col()
+                    .justify_center()
+                    .gap(px(4.0))
+                    .child(micro("PREVIEW", th.text_tertiary()))
+                    .child(one_line(
+                        "Publication-ready, WYSIWYG output",
+                        12.0,
+                        600.0,
+                        th.text_primary(),
+                    ))
+                    .child(
+                        div()
+                            .font_family(FONT_MONO)
+                            .text_size(px(10.0))
+                            .text_color(th.text_tertiary())
+                            .child(ex.dimensions.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .gap(px(6.0))
+                            .pt(px(2.0))
+                            .child(
+                                div()
+                                    .h(px(20.0))
+                                    .px(px(7.0))
+                                    .rounded(px(5.0))
+                                    .border_1()
+                                    .border_color(th.border_subtle())
+                                    .bg(th.bg_input())
+                                    .flex()
+                                    .items_center()
+                                    .font_family(FONT_SANS)
+                                    .text_size(px(10.0))
+                                    .font_weight(FontWeight(500.0))
+                                    .text_color(th.text_secondary())
+                                    .child("Layout overrides"),
+                            )
+                            .child(
+                                div()
+                                    .h(px(20.0))
+                                    .px(px(7.0))
+                                    .rounded(px(5.0))
+                                    .border_1()
+                                    .border_color(th.border_subtle())
+                                    .bg(th.bg_input())
+                                    .flex()
+                                    .items_center()
+                                    .font_family(FONT_SANS)
+                                    .text_size(px(10.0))
+                                    .font_weight(FontWeight(500.0))
+                                    .text_color(th.text_secondary())
+                                    .child("Annotations + drawings"),
+                            ),
+                    ),
+            );
+
+        // Format cards.
+        let mut formats = div().h(px(52.0)).w_full().flex().flex_row().gap(px(8.0));
+        for (i, fmt) in ex.formats.iter().enumerate() {
+            let active = i == self.export_format;
+            let mut card = div()
+                .id(SharedString::from(format!("export-format-{}", i)))
+                .flex_1()
+                .h(px(52.0))
+                .rounded(px(8.0))
+                .border_1()
+                .border_color(if active {
+                    th.accent_border()
+                } else {
+                    th.border_subtle()
+                })
+                .bg(if active {
+                    th.accent_soft()
+                } else {
+                    th.bg_input()
+                })
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(px(2.0))
+                .cursor_pointer()
+                .on_click(on(cx, Act::SetExportFormat(i)))
+                .child(
+                    div()
+                        .font_family(FONT_SANS)
+                        .text_size(px(11.5))
+                        .font_weight(FontWeight(600.0))
+                        .text_color(if active {
+                            th.accent_text()
+                        } else {
+                            th.text_primary()
+                        })
+                        .child(fmt.name.clone()),
+                )
+                .child(
+                    div()
+                        .font_family(FONT_SANS)
+                        .text_size(px(9.5))
+                        .text_color(th.text_tertiary())
+                        .child(fmt.kind.clone()),
+                );
+            if active {
+                card = card.border_color(th.accent());
+            }
+            formats = formats.child(card);
+        }
+
+        let format_header = div()
+            .h(px(18.0))
+            .w_full()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .child(one_line("Format", 11.0, 600.0, th.text_secondary()))
+            .child(one_line(
+                "Export all graphs...",
+                10.5,
+                500.0,
+                th.accent_text(),
+            ));
+
+        // Size inputs.
+        let size_row = div()
+            .h(px(48.0))
+            .w_full()
+            .flex()
+            .flex_row()
+            .gap(px(10.0))
+            .child(size_field("Width", &ex.width_mm, "mm", 150.0, th))
+            .child(size_field("Height", &ex.height_mm, "mm", 150.0, th))
+            .child(size_field("Resolution", &ex.resolution, "DPI", 150.0, th))
+            .child(
+                div()
+                    .flex_1()
+                    .flex()
+                    .flex_col()
+                    .gap(px(5.0))
+                    .child(one_line(
+                        "Preserve zoom / pan",
+                        10.5,
+                        400.0,
+                        th.text_secondary(),
+                    ))
+                    .child(
+                        div()
+                            .h(px(28.0))
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(
+                                div()
+                                    .id("export-preserve-zoom")
+                                    .cursor_pointer()
+                                    .on_click(on(cx, Act::ToggleExportFlag(0)))
+                                    .child(toggle(ex.preserve_zoom, th)),
+                            )
+                            .child(one_line(
+                                if ex.preserve_zoom { "On" } else { "Off" },
+                                10.5,
+                                400.0,
+                                th.text_secondary(),
+                            )),
+                    ),
+            );
+
+        // Options checkboxes.
+        let options = div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(6.0))
+            .child(one_line("Options", 11.0, 600.0, th.text_secondary()))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .gap(px(8.0))
+                    .child(checkbox(
+                        cx,
+                        "exp-transparent",
+                        "Transparent background",
+                        ex.transparent,
+                        th,
+                        Act::ToggleExportFlag(1),
+                    ))
+                    .child(checkbox(
+                        cx,
+                        "exp-whiteprint",
+                        "White print background",
+                        ex.white_print,
+                        th,
+                        Act::ToggleExportFlag(2),
+                    )),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .gap(px(8.0))
+                    .child(checkbox(
+                        cx,
+                        "exp-grid",
+                        "Include grid lines",
+                        ex.include_grid,
+                        th,
+                        Act::ToggleExportFlag(3),
+                    ))
+                    .child(checkbox(
+                        cx,
+                        "exp-aspect",
+                        "Match on-screen proportions",
+                        ex.match_aspect,
+                        th,
+                        Act::ToggleExportFlag(4),
+                    )),
+            );
+
+        // Save to.
+        let save_to = div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(5.0))
+            .child(one_line("Save to", 10.5, 400.0, th.text_secondary()))
+            .child(
+                div()
+                    .h(px(28.0))
+                    .w_full()
+                    .flex()
+                    .flex_row()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .h(px(28.0))
+                            .rounded(px(6.0))
+                            .border_1()
+                            .border_color(th.border_subtle())
+                            .bg(th.bg_input())
+                            .px(px(8.0))
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(6.0))
+                            .child(icon("folder-open", 13.0, th.text_tertiary()))
+                            .child(
+                                div()
+                                    .font_family(FONT_MONO)
+                                    .text_size(px(10.5))
+                                    .text_color(th.text_primary())
+                                    .whitespace_nowrap()
+                                    .overflow_hidden()
+                                    .child(ex.save_to.clone()),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("export-choose")
+                            .h(px(28.0))
+                            .px(px(10.0))
+                            .rounded(px(6.0))
+                            .border_1()
+                            .border_color(th.border_subtle())
+                            .flex()
+                            .items_center()
+                            .cursor_pointer()
+                            .font_family(FONT_SANS)
+                            .text_size(px(11.5))
+                            .font_weight(FontWeight(500.0))
+                            .text_color(th.text_primary())
+                            .on_click(on(cx, Act::Status("Choose export destination")))
+                            .child("Choose..."),
+                    ),
+            );
+
+        let body = div()
+            .flex_1()
+            .min_h(px(0.0))
+            .w_full()
+            .px(px(20.0))
+            .pt(px(16.0))
+            .flex()
+            .flex_col()
+            .gap(px(14.0))
+            .child(preview)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.0))
+                    .child(format_header)
+                    .child(formats),
+            )
+            .child(size_row)
+            .child(options)
+            .child(save_to);
+
+        // Footer.
+        let footer = div()
+            .h(px(54.0))
+            .w_full()
+            .flex_none()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(8.0))
+            .px(px(20.0))
+            .rounded_b(px(14.0))
+            .bg(if th.light {
+                th.bg_card()
+            } else {
+                rgb(0x101823)
+            })
+            .border_t_1()
+            .border_color(th.border_subtle())
+            .child(icon("info", 13.0, th.text_tertiary()))
+            .child(
+                div()
+                    .flex_1()
+                    .font_family(FONT_SANS)
+                    .text_size(px(11.0))
+                    .text_color(th.text_tertiary())
+                    .child("Honours export defaults & WYSIWYG overrides"),
+            )
+            .child(
+                button("export-cancel", "Cancel", None, ButtonKind::Outline, th)
+                    .on_click(on(cx, Act::CloseExport)),
+            )
+            .child(
+                button(
+                    "export-confirm",
+                    format!("Export {}", active_format),
+                    Some("download"),
+                    ButtonKind::Filled,
+                    th,
+                )
+                .on_click(on(cx, Act::ConfirmExport)),
+            );
+
+        div()
+            .occlude()
+            .w(px(684.0))
+            .h(px(558.0))
+            .rounded(px(14.0))
+            .border_1()
+            .border_color(if th.light {
+                th.border_strong()
+            } else {
+                th.border_strong()
+            })
+            .bg(if th.light {
+                th.bg_panel()
+            } else {
+                rgb(0x141E2B)
+            })
+            .shadow_lg()
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .child(header)
+            .child(div().h(px(1.0)).w_full().flex_none().bg(th.border_subtle()))
+            .child(body)
+            .child(footer)
+    }
+
+    pub(crate) fn render_export_overlay(&mut self, cx: &mut gpui::Context<Self>) -> AnyElement {
+        let th = self.theme();
+        let backdrop = div()
+            .id("export-backdrop")
+            .occlude()
+            .absolute()
+            .left(px(0.0))
+            .top(px(0.0))
+            .size_full()
+            .bg(rgba(0x04080EB8))
+            .on_click(on(cx, Act::CloseExport));
+        let dialog = self.render_export_dialog(cx, th);
+        div()
+            .absolute()
+            .left(px(0.0))
+            .top(px(0.0))
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(backdrop)
+            .child(dialog)
+            .into_any_element()
+    }
+
+    pub(crate) fn menu_left_for(&self, menu: MenuId) -> f32 {
+        match menu {
+            MenuId::File => 146.0,
+            MenuId::Edit => 188.0,
+            MenuId::Data => 231.0,
+            MenuId::Graph => 279.0,
+            MenuId::Analyze => 336.0,
+            MenuId::Export => 405.0,
+            MenuId::View => 465.0,
+            MenuId::Tools => 515.0,
+            MenuId::Help => 568.0,
+        }
+    }
+}
+
+fn size_field(label: &'static str, value: &str, unit: &'static str, width: f32, th: Theme) -> Div {
+    div()
+        .w(px(width))
+        .flex_none()
+        .flex()
+        .flex_col()
+        .gap(px(5.0))
+        .child(one_line(label, 10.5, 400.0, th.text_secondary()))
+        .child(
+            div()
+                .h(px(28.0))
+                .w_full()
+                .rounded(px(6.0))
+                .border_1()
+                .border_color(th.border_subtle())
+                .bg(th.bg_input())
+                .px(px(8.0))
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .font_family(FONT_MONO)
+                        .text_size(px(11.5))
+                        .text_color(th.text_primary())
+                        .child(value.to_string()),
+                )
+                .child(
+                    div()
+                        .font_family(FONT_SANS)
+                        .text_size(px(10.0))
+                        .text_color(th.text_tertiary())
+                        .child(unit),
+                ),
+        )
+}
+
+fn checkbox(
+    cx: &mut gpui::Context<GraphMatrixApp>,
+    id: &'static str,
+    label: &'static str,
+    checked: bool,
+    th: Theme,
+    act: Act,
+) -> Stateful<Div> {
+    let mut box_el = div()
+        .size(px(14.0))
+        .rounded(px(3.0))
+        .border_1()
+        .border_color(if checked {
+            th.accent()
+        } else {
+            th.border_strong()
+        })
+        .flex()
+        .items_center()
+        .justify_center();
+    if checked {
+        box_el = box_el
+            .bg(th.accent())
+            .child(icon("check", 11.0, th.on_accent()));
+    } else {
+        box_el = box_el.bg(th.bg_input());
+    }
+    div()
+        .id(id)
+        .flex_1()
+        .h(px(24.0))
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(7.0))
+        .cursor_pointer()
+        .on_click(on(cx, act))
+        .child(box_el)
+        .child(
+            div()
+                .font_family(FONT_SANS)
+                .text_size(px(11.0))
+                .text_color(th.text_secondary())
+                .child(label),
+        )
+}
+
+fn render_mini_preview(th: Theme) -> Div {
+    let canvas_el = canvas(
+        |_bounds, _window, _cx| (),
+        |bounds, _state, window, _cx| {
+            let origin = bounds.origin;
+            let w = bounds.size.width.to_f64() as f32;
+            let h = bounds.size.height.to_f64() as f32;
+            let left = 14.0;
+            let right = w - 12.0;
+            let top = 16.0;
+            let bottom = h - 12.0;
+            let cp = |x: f32, y: f32| point(origin.x + px(x), origin.y + px(y));
+            // Grid.
+            for i in 0..=4 {
+                let y = top + (bottom - top) * i as f32 / 4.0;
+                let mut b = PathBuilder::stroke(px(1.0));
+                b.move_to(cp(left, y));
+                b.line_to(cp(right, y));
+                if let Ok(p) = b.build() {
+                    window.paint_path(p, rgb(0xE7ECF1));
+                }
+            }
+            for i in 0..=5 {
+                let x = left + (right - left) * i as f32 / 5.0;
+                let mut b = PathBuilder::stroke(px(1.0));
+                b.move_to(cp(x, top));
+                b.line_to(cp(x, bottom));
+                if let Ok(p) = b.build() {
+                    window.paint_path(p, rgb(0xE7ECF1));
+                }
+            }
+            // Axes.
+            let mut axes = PathBuilder::stroke(px(1.2));
+            axes.move_to(cp(left, top));
+            axes.line_to(cp(left, bottom));
+            axes.line_to(cp(right, bottom));
+            if let Ok(p) = axes.build() {
+                window.paint_path(p, rgb(0x273447));
+            }
+            // Two reference-like curves.
+            for (color, phase, amp) in [
+                (0x0C8C93u32, 0.3f32, 0.82f32),
+                (0xD8524Fu32, 0.2f32, 0.62f32),
+            ] {
+                let mut b = PathBuilder::stroke(px(1.6));
+                for i in 0..=64 {
+                    let t = i as f32 / 64.0;
+                    let x = left + (right - left) * t;
+                    let y = if color == 0x0C8C93 {
+                        let v = amp * (-1.9 * t).exp() * (2.2 * 6.0 * t + phase * 3.0).sin();
+                        (top + bottom) * 0.5 - v * (bottom - top) * 0.42
+                    } else {
+                        let v = amp * (-0.7 * t).exp() * (1.76 * 6.0 * (t - 0.02)).cos();
+                        (top + bottom) * 0.5 - v * (bottom - top) * 0.42
+                    };
+                    if i == 0 {
+                        b.move_to(cp(x, y));
+                    } else {
+                        b.line_to(cp(x, y));
+                    }
+                }
+                if let Ok(p) = b.build() {
+                    window.paint_path(p, rgb(color));
+                }
+            }
+            let _ = th;
+        },
+    )
+    .absolute()
+    .left(px(0.0))
+    .top(px(0.0))
+    .size_full();
+
+    div()
+        .w(px(172.0))
+        .h(px(104.0))
+        .flex_none()
+        .rounded(px(2.0))
+        .bg(rgb(0xFCFCF8))
+        .relative()
+        .overflow_hidden()
+        .child(canvas_el)
+        .child(
+            div()
+                .absolute()
+                .left(px(0.0))
+                .right(px(0.0))
+                .top(px(4.0))
+                .flex()
+                .justify_center()
+                .font_family(FONT_SANS)
+                .text_size(px(6.5))
+                .font_weight(FontWeight(700.0))
+                .text_color(rgb(0x18222F))
+                .child("Damped response"),
+        )
+}
+
+#[allow(dead_code)]
+fn _unused(_: Bounds<Pixels>, _: &mut Window, _: &[f32; 2], _: Point<Pixels>) {}

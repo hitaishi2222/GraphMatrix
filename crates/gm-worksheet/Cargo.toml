@@ -1,0 +1,10 @@
+[package]
+name = "gm-worksheet"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+gpui.workspace = true
+gm-bridge = { path = "../gm-bridge" }
+gm-ui = { path = "../gm-ui" }

@@ -1,0 +1,15 @@
+[package]
+name = "gm-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+gpui.workspace = true
+gm-bridge = { path = "../gm-bridge" }
+gm-ui = { path = "../gm-ui" }
+gm-figure = { path = "../gm-figure" }
+gm-worksheet = { path = "../gm-worksheet" }
+gm-analysis = { path = "../gm-analysis" }
+gm-console = { path = "../gm-console" }
+gm-timeline = { path = "../gm-timeline" }

@@ -1,0 +1,1222 @@
+//! Explorer workspace: project tree, object summary, recent projects and
+//! object-properties inspector.
+
+use gpui::prelude::*;
+use gpui::{
+    AnyElement, Div, FontWeight, IntoElement, ParentElement, SharedString, Stateful, Styled, div,
+    px,
+};
+
+use gm_bridge::Metric;
+use gm_ui::{
+    BadgeTone, ButtonKind, FONT_MONO, FONT_SANS, Theme, badge, button, icon, input_box,
+    micro_small, one_line, select_box,
+};
+
+use crate::chrome::on;
+use crate::{Act, GraphMatrixApp, Workspace};
+
+fn metric_tile(metric: &Metric, th: Theme) -> Div {
+    div()
+        .flex_1()
+        .h(px(64.0))
+        .rounded(px(8.0))
+        .border_1()
+        .border_color(th.border_subtle())
+        .bg(th.bg_input())
+        .px(px(10.0))
+        .py(px(9.0))
+        .flex()
+        .flex_col()
+        .justify_between()
+        .child(micro_small(&metric.label, th.text_tertiary()))
+        .child(
+            div()
+                .font_family(FONT_MONO)
+                .text_size(px(18.0))
+                .font_weight(FontWeight(700.0))
+                .line_height(px(22.0))
+                .text_color(th.text_primary())
+                .child(metric.value.clone()),
+        )
+        .child(one_line(
+            metric.caption.clone(),
+            9.5,
+            400.0,
+            th.text_tertiary(),
+        ))
+}
+
+fn action_btn(
+    cx: &mut gpui::Context<GraphMatrixApp>,
+    id: &'static str,
+    label: &'static str,
+    icon_name: Option<&'static str>,
+    kind: ButtonKind,
+    th: Theme,
+    act: Act,
+) -> Stateful<Div> {
+    button(id, label, icon_name, kind, th)
+        .flex_none()
+        .on_click(on(cx, act))
+}
+
+impl GraphMatrixApp {
+    pub(crate) fn render_explorer_workspace(&mut self, cx: &mut gpui::Context<Self>) -> AnyElement {
+        let th = self.theme();
+        let snapshot = self.snapshot.clone();
+
+        // Header.
+        let header = div()
+            .h(px(62.0))
+            .w_full()
+            .flex_none()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .px(px(18.0))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .child(one_line("Explorer", 16.0, 700.0, th.text_primary()))
+                    .child(one_line(
+                        "Project structure, objects and recent work",
+                        11.5,
+                        400.0,
+                        th.text_tertiary(),
+                    )),
+            )
+            .child(
+                div()
+                    .w(px(236.0))
+                    .h(px(30.0))
+                    .rounded(px(7.0))
+                    .border_1()
+                    .border_color(th.border_subtle())
+                    .bg(th.bg_input())
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(7.0))
+                    .px(px(9.0))
+                    .child(icon("search", 13.0, th.text_tertiary()))
+                    .child(
+                        div()
+                            .flex_1()
+                            .font_family(FONT_SANS)
+                            .text_size(px(11.5))
+                            .text_color(th.text_tertiary())
+                            .child("Filter project…"),
+                    )
+                    .child(
+                        div()
+                            .h(px(18.0))
+                            .px(px(5.0))
+                            .rounded(px(4.0))
+                            .border_1()
+                            .border_color(th.border_subtle())
+                            .bg(th.bg_input())
+                            .flex()
+                            .items_center()
+                            .font_family(FONT_MONO)
+                            .text_size(px(9.5))
+                            .text_color(th.text_tertiary())
+                            .child("⌘F"),
+                    ),
+            );
+
+        // Project tree card.
+        let mut tree_rows: Vec<AnyElement> = Vec::new();
+        for row in &snapshot.explorer.tree {
+            let kind = row.kind.as_str();
+            let selected = row.selected;
+            let made: AnyElement = match kind {
+                "project" => div()
+                    .id(SharedString::from(format!("tree-project-{}", row.label)))
+                    .h(px(32.0))
+                    .mx(px(8.0))
+                    .mt(px(6.0))
+                    .px(px(6.0))
+                    .rounded(px(6.0))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(6.0))
+                    .cursor_pointer()
+                    .child(icon("chevron-down", 12.0, th.text_tertiary()))
+                    .child(icon("folder", 13.0, th.text_secondary()))
+                    .child(
+                        div()
+                            .flex_1()
+                            .font_family(FONT_SANS)
+                            .text_size(px(12.0))
+                            .font_weight(FontWeight(600.0))
+                            .text_color(th.text_primary())
+                            .child(row.label.clone()),
+                    )
+                    .child(icon("ellipsis", 12.0, th.text_tertiary()))
+                    .into_any_element(),
+                "group" => div()
+                    .id(SharedString::from(format!("tree-group-{}", row.label)))
+                    .h(px(26.0))
+                    .mx(px(16.0))
+                    .px(px(4.0))
+                    .rounded(px(6.0))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(6.0))
+                            .child(icon(
+                                if row.expanded {
+                                    "chevron-down"
+                                } else {
+                                    "chevron-right"
+                                },
+                                10.0,
+                                th.text_muted(),
+                            ))
+                            .child(micro_small(&row.label, th.text_tertiary())),
+                    )
+                    .child(
+                        div()
+                            .font_family(FONT_MONO)
+                            .text_size(px(9.0))
+                            .text_color(th.text_muted())
+                            .child(row.meta.clone()),
+                    )
+                    .into_any_element(),
+                "graph" | "sheet" | "script" => {
+                    let act = if kind == "graph" {
+                        let idx = snapshot
+                            .project
+                            .graphs
+                            .iter()
+                            .position(|g| g.name == row.label)
+                            .unwrap_or(0);
+                        Act::OpenGraph(idx)
+                    } else if kind == "sheet" {
+                        let idx = snapshot
+                            .project
+                            .sheets
+                            .iter()
+                            .position(|s| s.name == row.label)
+                            .unwrap_or(0);
+                        Act::OpenSheet(idx)
+                    } else {
+                        Act::Status("Script selected")
+                    };
+                    let icon_color = if selected {
+                        th.accent_text()
+                    } else if kind == "script" {
+                        th.text_tertiary()
+                    } else {
+                        th.text_secondary()
+                    };
+                    let mut d = div()
+                        .id(SharedString::from(format!("tree-{}-{}", kind, row.label)))
+                        .h(px(28.0))
+                        .mx(px(16.0))
+                        .px(px(8.0))
+                        .rounded(px(6.0))
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(6.0))
+                        .cursor_pointer()
+                        .on_click(on(cx, act))
+                        .child(icon(
+                            match kind {
+                                "graph" => "chart-spline",
+                                "sheet" => "table-2",
+                                _ => "file-code",
+                            },
+                            13.0,
+                            icon_color,
+                        ))
+                        .child(
+                            div()
+                                .flex_1()
+                                .font_family(FONT_SANS)
+                                .text_size(px(11.5))
+                                .font_weight(FontWeight(500.0))
+                                .text_color(if selected {
+                                    th.text_primary()
+                                } else {
+                                    th.text_secondary()
+                                })
+                                .whitespace_nowrap()
+                                .overflow_hidden()
+                                .child(row.label.clone()),
+                        )
+                        .child(
+                            div()
+                                .font_family(if kind == "sheet" {
+                                    FONT_MONO
+                                } else {
+                                    FONT_SANS
+                                })
+                                .text_size(px(9.5))
+                                .text_color(if kind == "sheet" {
+                                    th.text_muted()
+                                } else {
+                                    th.text_tertiary()
+                                })
+                                .child(row.meta.clone()),
+                        );
+                    if selected {
+                        d = d
+                            .bg(th.accent_soft())
+                            .border_1()
+                            .border_color(th.accent_border());
+                    }
+                    d.into_any_element()
+                }
+                "workbook" => div()
+                    .id(SharedString::from(format!("tree-workbook-{}", row.label)))
+                    .h(px(28.0))
+                    .mx(px(16.0))
+                    .px(px(8.0))
+                    .rounded(px(6.0))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(6.0))
+                    .child(icon(
+                        if row.expanded {
+                            "chevron-down"
+                        } else {
+                            "chevron-right"
+                        },
+                        10.0,
+                        th.text_tertiary(),
+                    ))
+                    .child(icon("book-open", 13.0, th.text_secondary()))
+                    .child(
+                        div()
+                            .flex_1()
+                            .font_family(FONT_SANS)
+                            .text_size(px(11.5))
+                            .font_weight(FontWeight(500.0))
+                            .text_color(th.text_primary())
+                            .child(row.label.clone()),
+                    )
+                    .child(
+                        div()
+                            .font_family(FONT_SANS)
+                            .text_size(px(9.5))
+                            .text_color(th.text_tertiary())
+                            .child(row.meta.clone()),
+                    )
+                    .into_any_element(),
+                _ => div()
+                    .h(px(28.0))
+                    .mx(px(16.0))
+                    .px(px(8.0))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .child(one_line(
+                        row.label.clone(),
+                        11.5,
+                        500.0,
+                        th.text_secondary(),
+                    ))
+                    .into_any_element(),
+            };
+            tree_rows.push(made);
+        }
+
+        let tree = div()
+            .w(px(300.0))
+            .flex_none()
+            .h_full()
+            .rounded(px(10.0))
+            .border_1()
+            .border_color(th.border_subtle())
+            .bg(th.bg_panel())
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .child(
+                div()
+                    .h(px(42.0))
+                    .flex_none()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.0))
+                    .px(px(12.0))
+                    .border_b_1()
+                    .border_color(th.border_subtle())
+                    .child(icon("folder-tree", 15.0, th.accent_text()))
+                    .child(one_line("Project tree", 12.5, 600.0, th.text_primary()))
+                    .child(div().flex_1())
+                    .child(badge(
+                        "2 graphs · 2 workbooks",
+                        BadgeTone::Neutral,
+                        th,
+                        20.0,
+                    )),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(1.0))
+                    .pt(px(2.0))
+                    .overflow_hidden()
+                    .children(tree_rows),
+            )
+            .child(div().flex_1())
+            .child(
+                div()
+                    .h(px(56.0))
+                    .flex_none()
+                    .border_t_1()
+                    .border_color(th.border_subtle())
+                    .bg(th.bg_card())
+                    .px(px(12.0))
+                    .flex()
+                    .flex_col()
+                    .justify_center()
+                    .gap(px(3.0))
+                    .child(one_line(
+                        "Object selected · Sheet1",
+                        10.5,
+                        600.0,
+                        th.text_secondary(),
+                    ))
+                    .child(one_line(
+                        "Right-click for rename, duplicate, delete or reorder",
+                        9.5,
+                        400.0,
+                        th.text_tertiary(),
+                    )),
+            );
+
+        // Object detail card.
+        let obj = &snapshot.explorer.object;
+        let mut metrics = div().flex().flex_row().gap(px(8.0));
+        for metric in &obj.metrics {
+            metrics = metrics.child(metric_tile(metric, th));
+        }
+
+        let mut columns_table = div()
+            .w_full()
+            .rounded(px(8.0))
+            .border_1()
+            .border_color(th.border_subtle())
+            .bg(th.bg_input())
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .child(
+                div()
+                    .h(px(24.0))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .px(px(10.0))
+                    .border_b_1()
+                    .border_color(th.border_subtle())
+                    .child(
+                        div()
+                            .w(px(20.0))
+                            .child(micro_small("#", th.text_tertiary())),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .child(micro_small("NAME", th.text_tertiary())),
+                    )
+                    .child(
+                        div()
+                            .w(px(44.0))
+                            .child(micro_small("ROLE", th.text_tertiary())),
+                    )
+                    .child(
+                        div()
+                            .w(px(50.0))
+                            .child(micro_small("UNITS", th.text_tertiary())),
+                    )
+                    .child(
+                        div()
+                            .w(px(58.0))
+                            .child(micro_small("VALUES", th.text_tertiary())),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .child(micro_small("SOURCE", th.text_tertiary())),
+                    ),
+            );
+        for col in &obj.columns {
+            let (role_fg, role_bg) = match col.role.as_str() {
+                "X" => (th.accent_text(), th.accent_soft()),
+                "Y" => (th.violet(), th.violet_soft()),
+                _ => (th.text_secondary(), th.bg_elevated()),
+            };
+            columns_table = columns_table.child(
+                div()
+                    .h(px(34.0))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .px(px(10.0))
+                    .border_b_1()
+                    .border_color(th.border_subtle())
+                    .child(
+                        div().w(px(20.0)).child(
+                            div()
+                                .size(px(18.0))
+                                .rounded(px(4.0))
+                                .border_1()
+                                .border_color(th.border_subtle())
+                                .bg(th.bg_panel())
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .font_family(FONT_MONO)
+                                .text_size(px(9.0))
+                                .text_color(th.text_tertiary())
+                                .child(col.letter.clone()),
+                        ),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .font_family(FONT_SANS)
+                            .text_size(px(11.5))
+                            .font_weight(FontWeight(600.0))
+                            .text_color(th.text_primary())
+                            .child(col.name.clone()),
+                    )
+                    .child(
+                        div().w(px(44.0)).child(
+                            div()
+                                .size(px(18.0))
+                                .rounded(px(4.0))
+                                .bg(role_bg)
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .font_family(FONT_MONO)
+                                .text_size(px(9.0))
+                                .font_weight(FontWeight(700.0))
+                                .text_color(role_fg)
+                                .child(col.role.clone()),
+                        ),
+                    )
+                    .child(
+                        div()
+                            .w(px(50.0))
+                            .font_family(FONT_SANS)
+                            .text_size(px(10.5))
+                            .text_color(th.text_secondary())
+                            .child(col.units.clone()),
+                    )
+                    .child(
+                        div()
+                            .w(px(58.0))
+                            .font_family(FONT_MONO)
+                            .text_size(px(10.5))
+                            .text_color(th.text_secondary())
+                            .child(col.values.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(5.0))
+                            .child(icon(
+                                if col.is_formula {
+                                    "square-function"
+                                } else {
+                                    "upload"
+                                },
+                                12.0,
+                                th.text_tertiary(),
+                            ))
+                            .child(
+                                div()
+                                    .font_family(FONT_SANS)
+                                    .text_size(px(10.5))
+                                    .text_color(th.text_secondary())
+                                    .whitespace_nowrap()
+                                    .overflow_hidden()
+                                    .child(col.source.clone()),
+                            ),
+                    ),
+            );
+        }
+
+        let object_card = div()
+            .h(px(345.0))
+            .flex_none()
+            .w_full()
+            .rounded(px(10.0))
+            .border_1()
+            .border_color(th.border_subtle())
+            .bg(th.bg_panel())
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .child(
+                div()
+                    .h(px(46.0))
+                    .flex_none()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.0))
+                    .px(px(14.0))
+                    .border_b_1()
+                    .border_color(th.border_subtle())
+                    .child(
+                        div()
+                            .size(px(28.0))
+                            .rounded(px(7.0))
+                            .bg(th.accent_soft())
+                            .border_1()
+                            .border_color(th.accent_border())
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(icon("table-2", 14.0, th.accent_text())),
+                    )
+                    .child(one_line(obj.title.clone(), 13.5, 600.0, th.text_primary()))
+                    .child(badge(obj.kind.clone(), BadgeTone::Neutral, th, 20.0))
+                    .child(one_line(obj.book.clone(), 11.0, 400.0, th.text_tertiary()))
+                    .child(div().flex_1())
+                    .child(action_btn(
+                        cx,
+                        "exp-open-ws",
+                        "Open in Worksheet",
+                        Some("table-2"),
+                        ButtonKind::Active,
+                        th,
+                        Act::Workspace(Workspace::Worksheet),
+                    ))
+                    .child(action_btn(
+                        cx,
+                        "exp-plot",
+                        "Plot",
+                        Some("chart-spline"),
+                        ButtonKind::Outline,
+                        th,
+                        Act::Workspace(Workspace::Figure),
+                    ))
+                    .child(
+                        div()
+                            .id("exp-more")
+                            .size(px(28.0))
+                            .rounded(px(6.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .on_click(on(cx, Act::Status("More object actions")))
+                            .child(icon("ellipsis", 14.0, th.text_tertiary())),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .px(px(14.0))
+                    .pt(px(12.0))
+                    .pb(px(10.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(9.0))
+                    .child(metrics)
+                    .child(
+                        div()
+                            .h(px(14.0))
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .child(micro_small("COLUMNS", th.text_tertiary()))
+                            .child(
+                                div()
+                                    .font_family(FONT_SANS)
+                                    .text_size(px(9.5))
+                                    .text_color(th.text_tertiary())
+                                    .child("3 columns · 712 values"),
+                            ),
+                    )
+                    .child(columns_table)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(action_btn(
+                                cx,
+                                "exp-open-ws-2",
+                                "Open in Worksheet",
+                                Some("table-2"),
+                                ButtonKind::Active,
+                                th,
+                                Act::Workspace(Workspace::Worksheet),
+                            ))
+                            .child(action_btn(
+                                cx,
+                                "exp-open-fig",
+                                "Open in Figure",
+                                Some("chart-spline"),
+                                ButtonKind::Outline,
+                                th,
+                                Act::Workspace(Workspace::Figure),
+                            ))
+                            .child(action_btn(
+                                cx,
+                                "exp-rename",
+                                "Rename",
+                                Some("square-pen"),
+                                ButtonKind::Outline,
+                                th,
+                                Act::Status("Rename object"),
+                            ))
+                            .child(div().flex_1())
+                            .child(action_btn(
+                                cx,
+                                "exp-delete",
+                                "Delete…",
+                                Some("trash-2"),
+                                ButtonKind::Danger,
+                                th,
+                                Act::Status("Delete worksheet — confirm"),
+                            )),
+                    ),
+            );
+
+        // Recent projects card.
+        let mut recent_rows: Vec<AnyElement> = Vec::new();
+        for (i, recent) in snapshot.explorer.recent.iter().enumerate() {
+            let mut row = div()
+                .h(px(58.0))
+                .w_full()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(10.0))
+                .px(px(14.0))
+                .border_b_1()
+                .border_color(th.border_subtle())
+                .when(i == 0, |d| d.bg(th.bg_card()))
+                .when(i == 1 || i == 2, |d| d)
+                .child(
+                    div()
+                        .size(px(28.0))
+                        .rounded(px(7.0))
+                        .border_1()
+                        .border_color(th.border_subtle())
+                        .bg(th.bg_panel())
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(icon(
+                            match recent.icon.as_str() {
+                                "activity" => "activity",
+                                _ => "chart-spline",
+                            },
+                            14.0,
+                            if recent.open {
+                                th.accent_text()
+                            } else {
+                                th.text_tertiary()
+                            },
+                        )),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.0))
+                        .child(one_line(
+                            recent.name.clone(),
+                            12.0,
+                            600.0,
+                            if recent.open {
+                                th.text_primary()
+                            } else {
+                                th.text_secondary()
+                            },
+                        ))
+                        .child(
+                            div()
+                                .font_family(FONT_MONO)
+                                .text_size(px(9.5))
+                                .text_color(th.text_tertiary())
+                                .whitespace_nowrap()
+                                .overflow_hidden()
+                                .child(recent.path.clone()),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .items_end()
+                        .gap(px(3.0))
+                        .child(
+                            div()
+                                .font_family(FONT_SANS)
+                                .text_size(px(9.5))
+                                .text_color(th.text_tertiary())
+                                .child(recent.when.clone()),
+                        )
+                        .child(if recent.open {
+                            div()
+                                .h(px(17.0))
+                                .px(px(6.0))
+                                .rounded(px(4.0))
+                                .bg(th.accent_soft())
+                                .flex()
+                                .items_center()
+                                .font_family(FONT_SANS)
+                                .text_size(px(9.0))
+                                .font_weight(FontWeight(700.0))
+                                .text_color(th.accent_text())
+                                .child("OPEN")
+                        } else {
+                            div().child(icon("chevron-right", 12.0, th.text_tertiary()))
+                        }),
+                );
+            let _ = &mut row;
+            recent_rows.push(row.into_any_element());
+        }
+
+        let recent_card = div()
+            .flex_1()
+            .min_h(px(0.0))
+            .w_full()
+            .rounded(px(10.0))
+            .border_1()
+            .border_color(th.border_subtle())
+            .bg(th.bg_panel())
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .child(
+                div()
+                    .h(px(44.0))
+                    .flex_none()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.0))
+                    .px(px(14.0))
+                    .border_b_1()
+                    .border_color(th.border_subtle())
+                    .child(icon("clock", 15.0, th.text_secondary()))
+                    .child(one_line("Recent projects", 12.5, 600.0, th.text_primary()))
+                    .child(div().flex_1())
+                    .child(one_line("3 of 8", 10.5, 400.0, th.text_tertiary()))
+                    .child(
+                        div()
+                            .h(px(24.0))
+                            .px(px(8.0))
+                            .rounded(px(6.0))
+                            .border_1()
+                            .border_color(th.border_subtle())
+                            .flex()
+                            .items_center()
+                            .font_family(FONT_SANS)
+                            .text_size(px(10.5))
+                            .font_weight(FontWeight(500.0))
+                            .text_color(th.text_primary())
+                            .child("Clear"),
+                    ),
+            )
+            .child(div().flex().flex_col().children(recent_rows))
+            .child(div().flex_1())
+            .child(
+                div()
+                    .px(px(14.0))
+                    .pb(px(14.0))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(7.0))
+                    .child(icon("info", 12.0, th.text_muted()))
+                    .child(one_line(
+                        "Projects reopen with graphs, sheets, scripts and versions intact.",
+                        10.0,
+                        400.0,
+                        th.text_muted(),
+                    )),
+            );
+
+        let detail = div()
+            .flex_1()
+            .min_w(px(0.0))
+            .h_full()
+            .flex()
+            .flex_col()
+            .gap(px(12.0))
+            .overflow_hidden()
+            .child(object_card)
+            .child(recent_card);
+
+        let main = div()
+            .flex_1()
+            .min_w(px(0.0))
+            .h_full()
+            .flex()
+            .flex_col()
+            .bg(th.bg_base())
+            .child(header)
+            .child(
+                div()
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .flex()
+                    .flex_row()
+                    .gap(px(12.0))
+                    .px(px(16.0))
+                    .pb(px(10.0))
+                    .pt(px(0.0))
+                    .overflow_hidden()
+                    .child(tree)
+                    .child(detail),
+            );
+
+        // Object properties inspector (right).
+        let mut props = div()
+            .w_full()
+            .h(px(244.0))
+            .rounded(px(8.0))
+            .border_1()
+            .border_color(th.border_subtle())
+            .bg(th.bg_input())
+            .flex()
+            .flex_col()
+            .overflow_hidden();
+        for row in &obj.properties {
+            props = props.child(
+                div()
+                    .h(px(34.0))
+                    .w_full()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .px(px(10.0))
+                    .border_b_1()
+                    .border_color(th.border_subtle())
+                    .child(
+                        div()
+                            .w(px(104.0))
+                            .font_family(FONT_SANS)
+                            .text_size(px(10.5))
+                            .text_color(th.text_tertiary())
+                            .child(row.label.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .font_family(if row.mono { FONT_MONO } else { FONT_SANS })
+                            .text_size(px(if row.mono { 10.5 } else { 11.0 }))
+                            .font_weight(FontWeight(500.0))
+                            .text_color(th.text_primary())
+                            .child(row.value.clone()),
+                    ),
+            );
+        }
+
+        let mut used_by = div().flex().flex_col().gap(px(6.0));
+        for item in &snapshot.explorer.used_by {
+            let (fg, bg) = if item.tone == "violet" {
+                (th.violet(), th.violet_soft())
+            } else {
+                (th.accent_text(), th.accent_soft())
+            };
+            used_by = used_by.child(
+                div()
+                    .h(px(42.0))
+                    .w_full()
+                    .rounded(px(8.0))
+                    .border_1()
+                    .border_color(th.border_subtle())
+                    .bg(th.bg_input())
+                    .px(px(10.0))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .size(px(24.0))
+                            .rounded(px(6.0))
+                            .bg(bg)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(icon(
+                                if item.tone == "violet" {
+                                    "flask-conical"
+                                } else {
+                                    "chart-spline"
+                                },
+                                13.0,
+                                fg,
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .flex()
+                            .flex_col()
+                            .gap(px(1.0))
+                            .child(one_line(item.title.clone(), 11.5, 600.0, th.text_primary()))
+                            .child(one_line(
+                                item.subtitle.clone(),
+                                9.5,
+                                400.0,
+                                th.text_tertiary(),
+                            )),
+                    )
+                    .child(icon("arrow-up-right", 13.0, th.text_tertiary())),
+            );
+        }
+
+        let inspector = div()
+            .w(px(308.0))
+            .flex_none()
+            .h_full()
+            .bg(th.bg_panel())
+            .border_l_1()
+            .border_color(th.border_subtle())
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .child(
+                div()
+                    .h(px(42.0))
+                    .flex_none()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.0))
+                    .px(px(14.0))
+                    .border_b_1()
+                    .border_color(th.border_subtle())
+                    .child(icon("sliders-horizontal", 15.0, th.text_secondary()))
+                    .child(one_line(
+                        "Object properties",
+                        12.5,
+                        600.0,
+                        th.text_primary(),
+                    ))
+                    .child(div().flex_1())
+                    .child(
+                        div()
+                            .id("exp-inspector-collapse")
+                            .size(px(26.0))
+                            .rounded(px(6.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .on_click(on(cx, Act::ToggleInspector))
+                            .child(icon("panel-right-close", 15.0, th.text_tertiary())),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .px(px(14.0))
+                    .pt(px(12.0))
+                    .flex()
+                    .flex_col()
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(10.0))
+                            .h(px(42.0))
+                            .child(
+                                div()
+                                    .size(px(38.0))
+                                    .rounded(px(9.0))
+                                    .bg(th.accent_soft())
+                                    .border_1()
+                                    .border_color(th.accent_border())
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(icon("table-2", 18.0, th.accent_text())),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(2.0))
+                                    .child(one_line("Sheet1", 13.0, 600.0, th.text_primary()))
+                                    .child(one_line(
+                                        "Worksheet · Book1 · active sheet",
+                                        10.5,
+                                        400.0,
+                                        th.text_tertiary(),
+                                    )),
+                            ),
+                    )
+                    .child(div().h(px(8.0)))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .child(
+                                div()
+                                    .w(px(66.0))
+                                    .font_family(FONT_SANS)
+                                    .text_size(px(11.0))
+                                    .text_color(th.text_secondary())
+                                    .child("Name"),
+                            )
+                            .child(div().flex_1().child(input_box("Sheet1", th, false, false))),
+                    )
+                    .child(div().h(px(6.0)))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .child(
+                                div()
+                                    .w(px(66.0))
+                                    .font_family(FONT_SANS)
+                                    .text_size(px(11.0))
+                                    .text_color(th.text_secondary())
+                                    .child("Sheet id"),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .font_family(FONT_MONO)
+                                    .child(select_box("Book1/Sheet1", th)),
+                            ),
+                    )
+                    .child(div().h(px(8.0)))
+                    .child(props)
+                    .child(div().h(px(12.0)))
+                    .child(micro_small("QUICK ACTIONS", th.text_tertiary()))
+                    .child(div().h(px(7.0)))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .gap(px(6.0))
+                            .child(
+                                button(
+                                    "exp-qa-open",
+                                    "Open sheet",
+                                    Some("table-2"),
+                                    ButtonKind::Active,
+                                    th,
+                                )
+                                .flex_1()
+                                .justify_center()
+                                .on_click(on(cx, Act::Workspace(Workspace::Worksheet))),
+                            )
+                            .child(
+                                button(
+                                    "exp-qa-plot",
+                                    "Plot column",
+                                    Some("chart-spline"),
+                                    ButtonKind::Outline,
+                                    th,
+                                )
+                                .flex_1()
+                                .justify_center()
+                                .on_click(on(cx, Act::Workspace(Workspace::Figure))),
+                            ),
+                    )
+                    .child(div().h(px(6.0)))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .gap(px(6.0))
+                            .child(
+                                button(
+                                    "exp-qa-rename",
+                                    "Rename",
+                                    Some("square-pen"),
+                                    ButtonKind::Outline,
+                                    th,
+                                )
+                                .flex_1()
+                                .justify_center()
+                                .on_click(on(cx, Act::Status("Rename object"))),
+                            )
+                            .child(
+                                button(
+                                    "exp-qa-dup",
+                                    "Duplicate",
+                                    Some("copy"),
+                                    ButtonKind::Outline,
+                                    th,
+                                )
+                                .flex_1()
+                                .justify_center()
+                                .on_click(on(cx, Act::Status("Duplicate object"))),
+                            ),
+                    )
+                    .child(div().h(px(6.0)))
+                    .child(
+                        button(
+                            "exp-qa-delete",
+                            "Delete worksheet…",
+                            Some("trash-2"),
+                            ButtonKind::Danger,
+                            th,
+                        )
+                        .w_full()
+                        .justify_center()
+                        .on_click(on(cx, Act::Status("Delete worksheet — confirm"))),
+                    )
+                    .child(div().h(px(10.0)))
+                    .child(div().h(px(1.0)).w_full().bg(th.border_subtle()))
+                    .child(div().h(px(10.0)))
+                    .child(micro_small("USED BY", th.text_tertiary()))
+                    .child(div().h(px(6.0)))
+                    .child(used_by),
+            );
+
+        div()
+            .flex_1()
+            .min_w(px(0.0))
+            .h_full()
+            .flex()
+            .flex_row()
+            .overflow_hidden()
+            .bg(th.bg_base())
+            .child(main)
+            .child(inspector)
+            .into_any_element()
+    }
+}

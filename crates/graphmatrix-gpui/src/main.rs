@@ -1,0 +1,107 @@
+use gm_app::{AppOptions, MenuId, Workspace};
+use gm_bridge::{AppSnapshot, BridgeClient};
+
+fn parse_workspace(value: &str) -> Option<Workspace> {
+    match value.to_lowercase().as_str() {
+        "figure" => Some(Workspace::Figure),
+        "worksheet" => Some(Workspace::Worksheet),
+        "explorer" => Some(Workspace::Explorer),
+        "analysis" => Some(Workspace::Analysis),
+        "console" => Some(Workspace::Console),
+        "timeline" => Some(Workspace::Timeline),
+        _ => None,
+    }
+}
+
+fn parse_menu(value: &str) -> Option<MenuId> {
+    match value.to_lowercase().as_str() {
+        "file" => Some(MenuId::File),
+        "edit" => Some(MenuId::Edit),
+        "data" => Some(MenuId::Data),
+        "graph" => Some(MenuId::Graph),
+        "analyze" => Some(MenuId::Analyze),
+        "export" => Some(MenuId::Export),
+        "view" => Some(MenuId::View),
+        "tools" => Some(MenuId::Tools),
+        "help" => Some(MenuId::Help),
+        _ => None,
+    }
+}
+
+fn parse_args() -> AppOptions {
+    let mut options = AppOptions::default();
+    let mut args = std::env::args().skip(1);
+    let mut inspector_collapsed = false;
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--workspace" | "-w" => {
+                if let Some(v) = args.next() {
+                    options.workspace = parse_workspace(&v);
+                }
+            }
+            "--theme" => {
+                if let Some(v) = args.next() {
+                    options.light = v.eq_ignore_ascii_case("light");
+                }
+            }
+            "--light" => options.light = true,
+            "--dark" => options.light = false,
+            "--collapsed" | "--no-inspector" => inspector_collapsed = true,
+            "--menu" => {
+                if let Some(v) = args.next() {
+                    options.menu = parse_menu(&v);
+                }
+            }
+            "--menu-graph" => options.menu = Some(MenuId::Graph),
+            "--export" | "--export-dialog" => options.export_dialog = true,
+            "--format" => {
+                if let Some(v) = args.next() {
+                    options.format = v.parse::<usize>().ok();
+                }
+            }
+            "--tab" => {
+                if let Some(v) = args.next() {
+                    options.graph_tab = v.parse::<usize>().ok();
+                }
+            }
+            "--no-readout" => options.show_readout = Some(false),
+            _ => {}
+        }
+    }
+    options.inspector_collapsed = inspector_collapsed;
+    options
+}
+
+fn try_bridge() -> Option<AppSnapshot> {
+    let mut client = BridgeClient::spawn().ok()?;
+    client.handshake().ok()?;
+    let snapshot = client.full_snapshot().ok()?;
+    Some(snapshot)
+}
+
+fn main() {
+    let options = parse_args();
+    let use_bridge = std::env::var("GRAPHMATRIX_NO_BRIDGE")
+        .map(|v| !(v == "1" || v == "true"))
+        .unwrap_or(true);
+    let snapshot = if use_bridge {
+        match try_bridge() {
+            Some(snapshot) => {
+                eprintln!(
+                    "graphmatrix-gpui: connected to Python bridge (revision {})",
+                    snapshot.revision
+                );
+                Some(snapshot)
+            }
+            None => {
+                eprintln!(
+                    "graphmatrix-gpui: Python bridge unavailable, using embedded demo snapshot"
+                );
+                None
+            }
+        }
+    } else {
+        None
+    };
+    gm_app::open_app(snapshot, options);
+}

@@ -1,0 +1,1036 @@
+//! Virtualized worksheet workspace view (presentational components composed by
+//! the shell).
+
+use gpui::prelude::*;
+use gpui::{AnyElement, Div, FontWeight, IntoElement, ParentElement, Styled, div, px, rgb};
+
+use gm_bridge::{Metric, Worksheet};
+use gm_ui::{
+    BadgeTone, FONT_MONO, FONT_SANS, Theme, badge, icon, input_box, micro_small, one_line,
+    select_box,
+};
+
+const ROW_H: f32 = 24.0;
+const HEADER_H: f32 = 45.0;
+const ROW_HEADER_W: f32 = 52.0;
+
+fn column_width(w: &Worksheet, index: usize) -> f32 {
+    w.columns
+        .get(index)
+        .map(|c| c.width.max(60.0))
+        .unwrap_or(100.0)
+}
+
+pub fn column_left(w: &Worksheet, index: usize) -> f32 {
+    ROW_HEADER_W + (0..index).map(|i| column_width(w, i)).sum::<f32>()
+}
+
+fn role_color(role: &str, th: Theme) -> (gpui::Rgba, gpui::Rgba) {
+    match role {
+        "X" => (th.accent_text(), th.accent_soft()),
+        "Y" => (th.violet(), th.violet_soft()),
+        _ => (th.text_secondary(), th.bg_elevated()),
+    }
+}
+
+pub fn render_main(w: &Worksheet, th: Theme) -> Div {
+    let sel = &w.selection;
+    let linked_badge = badge(
+        if w.linked {
+            "Linked brushing on"
+        } else {
+            "Linked brushing off"
+        },
+        if w.linked {
+            BadgeTone::Accent
+        } else {
+            BadgeTone::Neutral
+        },
+        th,
+        20.0,
+    );
+
+    // Sheet header.
+    let header = div()
+        .h(px(44.0))
+        .w_full()
+        .flex_none()
+        .flex()
+        .flex_row()
+        .items_center()
+        .px(px(16.0))
+        .gap(px(8.0))
+        .child(icon("table-2", 15.0, th.accent_text()))
+        .child(one_line(w.book.clone(), 12.5, 500.0, th.text_secondary()))
+        .child(icon("chevron-right", 12.0, th.text_muted()))
+        .child(one_line(w.sheet.clone(), 12.5, 600.0, th.text_primary()))
+        .child(badge(
+            format!("{} numeric · {} formula", w.numeric_count, w.formula_count),
+            BadgeTone::Neutral,
+            th,
+            20.0,
+        ))
+        .child(badge(
+            format!("{} rows", w.total_rows),
+            BadgeTone::Neutral,
+            th,
+            20.0,
+        ))
+        .child(div().flex_1())
+        .child(if w.linked {
+            div()
+                .h(px(20.0))
+                .px(px(7.0))
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(5.0))
+                .rounded(px(5.0))
+                .bg(th.accent_soft())
+                .border_1()
+                .border_color(th.accent_border())
+                .child(div().size(px(5.0)).rounded_full().bg(th.accent()))
+                .child(one_line(
+                    "Linked brushing on",
+                    10.0,
+                    600.0,
+                    th.accent_text(),
+                ))
+        } else {
+            linked_badge
+        })
+        .child(
+            div()
+                .size(px(28.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(6.0))
+                .child(icon("more-horizontal", 15.0, th.text_tertiary())),
+        );
+
+    // Formula bar.
+    let formula_value = w.formula_value.clone();
+    let formula_bar = div()
+        .h(px(44.0))
+        .w_full()
+        .flex_none()
+        .flex()
+        .flex_row()
+        .items_center()
+        .px(px(16.0))
+        .gap(px(8.0))
+        .bg(th.bg_chrome())
+        .border_t_1()
+        .border_b_1()
+        .border_color(th.border_subtle())
+        .child(
+            div()
+                .w(px(64.0))
+                .h(px(28.0))
+                .rounded(px(6.0))
+                .border_1()
+                .border_color(th.border_subtle())
+                .bg(th.bg_input())
+                .flex()
+                .items_center()
+                .justify_center()
+                .font_family(FONT_MONO)
+                .text_size(px(11.0))
+                .font_weight(FontWeight(600.0))
+                .text_color(th.text_primary())
+                .child(w.active_cell.clone()),
+        )
+        .child(
+            div()
+                .w(px(30.0))
+                .h(px(28.0))
+                .rounded(px(6.0))
+                .border_1()
+                .border_color(th.border_subtle())
+                .bg(th.bg_card())
+                .flex()
+                .items_center()
+                .justify_center()
+                .font_family(FONT_MONO)
+                .text_size(px(11.5))
+                .font_weight(FontWeight(700.0))
+                .text_color(th.accent_text())
+                .child("fx"),
+        )
+        .child(
+            div()
+                .flex_1()
+                .h(px(28.0))
+                .rounded(px(6.0))
+                .border(px(1.5))
+                .border_color(th.accent())
+                .bg(th.bg_input())
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .px(px(10.0))
+                .overflow_hidden()
+                .child(
+                    div()
+                        .font_family(FONT_MONO)
+                        .text_size(px(11.5))
+                        .text_color(th.text_primary())
+                        .whitespace_nowrap()
+                        .child(w.formula_text.clone()),
+                )
+                .child(
+                    div()
+                        .font_family(FONT_MONO)
+                        .text_size(px(9.0))
+                        .text_color(th.text_muted())
+                        .whitespace_nowrap()
+                        .child("↑↓ history"),
+                ),
+        )
+        .child(
+            div()
+                .w(px(84.0))
+                .h(px(28.0))
+                .rounded(px(6.0))
+                .border_1()
+                .border_color(th.border_subtle())
+                .bg(th.bg_card())
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_center()
+                .gap(px(5.0))
+                .child(one_line("value", 9.5, 400.0, th.text_tertiary()))
+                .child(
+                    div()
+                        .font_family(FONT_MONO)
+                        .text_size(px(10.5))
+                        .text_color(th.text_primary())
+                        .child(formula_value),
+                ),
+        )
+        .child(
+            div()
+                .size(px(28.0))
+                .rounded(px(6.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(icon("x", 14.0, th.text_tertiary())),
+        )
+        .child(
+            div()
+                .size(px(28.0))
+                .rounded(px(6.0))
+                .bg(th.accent_soft())
+                .border_1()
+                .border_color(th.accent_border())
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(icon("check", 15.0, th.accent_text())),
+        );
+
+    // Column metadata strip.
+    let meta = div()
+        .h(px(28.0))
+        .w_full()
+        .flex_none()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(8.0))
+        .px(px(16.0))
+        .bg(th.bg_panel())
+        .child(div().size(px(6.0)).rounded_full().bg(th.accent()))
+        .child(one_line(
+            w.meta_title.clone(),
+            11.0,
+            600.0,
+            th.text_primary(),
+        ))
+        .child(one_line(
+            w.meta_detail.clone(),
+            10.5,
+            400.0,
+            th.text_tertiary(),
+        ))
+        .child(div().flex_1())
+        .child(icon("corner-down-right", 12.0, th.amber()))
+        .child(one_line(w.range_hint.clone(), 10.5, 400.0, th.amber()));
+
+    // Grid.
+    let mut header_cells: Vec<AnyElement> = Vec::new();
+    let grid_bg = if th.light {
+        th.border_subtle()
+    } else {
+        rgb(0x1C2837)
+    };
+    let mut header_row: Vec<AnyElement> = Vec::new();
+    header_row.push(
+        div()
+            .w(px(ROW_HEADER_W))
+            .h(px(HEADER_H))
+            .flex_none()
+            .bg(th.bg_column_header())
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(icon("table-2", 13.0, th.text_tertiary()))
+            .into_any_element(),
+    );
+    for (index, column) in w.columns.iter().enumerate() {
+        let width = column_width(w, index);
+        let selected_col = index == sel.active_col as usize;
+        let bg = if selected_col {
+            if th.light {
+                th.accent_soft()
+            } else {
+                rgb(0x16222F)
+            }
+        } else if th.light {
+            th.bg_column_header()
+        } else {
+            th.bg_column_header()
+        };
+        let (role_fg, role_bg) = role_color(&column.role, th);
+        let name_color = if selected_col {
+            th.accent_text()
+        } else {
+            th.text_primary()
+        };
+        let role_chip = if column.role == "-" {
+            div()
+        } else {
+            div()
+                .size(px(13.0))
+                .rounded(px(3.0))
+                .bg(role_bg)
+                .flex()
+                .items_center()
+                .justify_center()
+                .font_family(FONT_MONO)
+                .text_size(px(8.0))
+                .font_weight(FontWeight(700.0))
+                .text_color(role_fg)
+                .child(column.role.clone())
+        };
+        let letter = column.letter.clone();
+        let name = column.name.clone();
+        let units = column.units.clone();
+        header_row.push(
+            div()
+                .w(px(width))
+                .h(px(HEADER_H))
+                .flex_none()
+                .bg(bg)
+                .flex()
+                .flex_col()
+                .justify_center()
+                .px(px(10.0))
+                .gap(px(2.0))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(5.0))
+                        .h(px(13.0))
+                        .child(
+                            div()
+                                .font_family(FONT_MONO)
+                                .text_size(px(8.5))
+                                .text_color(th.text_tertiary())
+                                .child(letter),
+                        )
+                        .child(role_chip)
+                        .child(div().flex_1().h(px(1.0)).bg(th.border_subtle()))
+                        .child(icon(
+                            if column.has_formula {
+                                "square-function"
+                            } else {
+                                "hash"
+                            },
+                            10.0,
+                            if column.has_formula {
+                                th.text_tertiary()
+                            } else {
+                                th.text_muted()
+                            },
+                        )),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .h(px(15.0))
+                        .child(one_line(name, 11.5, 600.0, name_color))
+                        .child(one_line(units, 9.5, 400.0, th.text_tertiary())),
+                )
+                .into_any_element(),
+        );
+    }
+    header_cells.push(
+        div()
+            .w_full()
+            .flex()
+            .flex_row()
+            .h(px(HEADER_H))
+            .children(header_row)
+            .into_any_element(),
+    );
+
+    // Visible rows.
+    let mut row_els: Vec<AnyElement> = Vec::new();
+    for row in &w.rows {
+        let r = row.index;
+        let row_selected = r >= sel.row_start && r <= sel.row_end;
+        let r_idx = row.index;
+        let row_num_color = if row_selected {
+            th.accent_text()
+        } else {
+            th.text_muted()
+        };
+        let row_num_bg = if row_selected {
+            th.bg_selection_row()
+        } else {
+            th.bg_row_header()
+        };
+        let mut cells: Vec<AnyElement> = Vec::new();
+        cells.push(
+            div()
+                .w(px(ROW_HEADER_W))
+                .h(px(23.0))
+                .flex_none()
+                .bg(row_num_bg)
+                .flex()
+                .items_center()
+                .justify_end()
+                .pr(px(8.0))
+                .font_family(FONT_MONO)
+                .text_size(px(9.5))
+                .font_weight(FontWeight(if row_selected { 600.0 } else { 400.0 }))
+                .text_color(row_num_color)
+                .child(format!("{r_idx}"))
+                .into_any_element(),
+        );
+        for (c_index, column) in w.columns.iter().enumerate() {
+            let width = column_width(w, c_index);
+            let in_cols = c_index >= sel.col_start as usize && c_index <= sel.col_end as usize;
+            let active = r == sel.active_row && c_index == sel.active_col as usize;
+            let tinted = row_selected && in_cols && !active;
+            let mut cell = div()
+                .w(px(width))
+                .h(px(23.0))
+                .flex_none()
+                .flex()
+                .flex_row()
+                .items_center()
+                .px(px(8.0))
+                .overflow_hidden()
+                .font_family(if column.role == "-" {
+                    FONT_SANS
+                } else {
+                    FONT_MONO
+                })
+                .text_size(px(if column.role == "-" { 10.5 } else { 10.5 }))
+                .line_height(px(14.0))
+                .whitespace_nowrap();
+            if active {
+                cell = cell
+                    .bg(th.bg_selected_cell())
+                    .border(px(1.5))
+                    .border_color(th.accent())
+                    .font_weight(FontWeight(600.0))
+                    .text_color(th.text_primary());
+            } else if tinted {
+                cell = cell
+                    .bg(th.bg_selection_tint())
+                    .text_color(th.text_primary());
+            } else {
+                let bg = if th.light {
+                    th.bg_cell()
+                } else {
+                    rgb(0x0C121B)
+                };
+                cell = cell.bg(bg);
+                if column.role == "-" {
+                    cell = cell.text_color(th.text_secondary());
+                } else {
+                    cell = cell.text_color(if th.light {
+                        th.text_secondary()
+                    } else {
+                        rgb(0xC5D0DD)
+                    });
+                }
+            }
+            let text = row.cells.get(c_index).cloned().unwrap_or_default();
+            cells.push(cell.child(text).into_any_element());
+        }
+        row_els.push(
+            div()
+                .w_full()
+                .h(px(ROW_H))
+                .flex_none()
+                .flex()
+                .flex_row()
+                .pb(px(1.0))
+                .bg(grid_bg)
+                .children(cells)
+                .into_any_element(),
+        );
+    }
+
+    let grid = div()
+        .flex_1()
+        .w_full()
+        .relative()
+        .overflow_hidden()
+        .bg(grid_bg)
+        .flex()
+        .flex_row()
+        .child(
+            div().w_full().flex().flex_col().bg(grid_bg).child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .children(header_cells)
+                    .child(div().w_full().flex().flex_col().children(row_els)),
+            ),
+        )
+        .child(
+            div()
+                .absolute()
+                .right(px(2.0))
+                .top(px(26.0))
+                .w(px(5.0))
+                .h(px(220.0))
+                .rounded(px(3.0))
+                .bg(th.scrollbar()),
+        );
+
+    // Sheet tabs.
+    let tab = |name: &str, active: bool, _extra: Option<&'static str>| -> Div {
+        let mut t = div()
+            .h(px(32.0))
+            .px(px(12.0))
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(7.0))
+            .font_family(FONT_SANS)
+            .text_size(px(11.5))
+            .font_weight(FontWeight(if active { 600.0 } else { 500.0 }))
+            .text_color(if active {
+                th.text_primary()
+            } else {
+                th.text_secondary()
+            });
+        if active {
+            t = t.bg(th.bg_workspace());
+        }
+        t.child(icon(
+            "table-2",
+            13.0,
+            if active {
+                th.accent_text()
+            } else {
+                th.text_secondary()
+            },
+        ))
+        .child(name.to_string())
+        .child(if active {
+            div().size(px(5.0)).rounded_full().bg(th.amber())
+        } else {
+            div()
+        })
+        .when(active, |el| el.child(icon("x", 10.0, th.text_tertiary())))
+    };
+
+    let mut tabs = div()
+        .h(px(32.0))
+        .w_full()
+        .flex_none()
+        .flex()
+        .flex_row()
+        .items_center()
+        .bg(th.bg_chrome())
+        .border_t_1()
+        .border_color(th.border_subtle());
+    for (i, name) in w.sheet_names.iter().enumerate() {
+        tabs = tabs.child(tab(name, i == 0, None));
+    }
+    tabs = tabs
+        .child(
+            div()
+                .size(px(26.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(icon("plus", 13.0, th.text_tertiary())),
+        )
+        .child(div().flex_1())
+        .child(
+            div()
+                .pr(px(14.0))
+                .font_family(FONT_MONO)
+                .text_size(px(9.5))
+                .text_color(th.text_tertiary())
+                .child(format!(
+                    "Cell {} · {}  |  {} cols × {} rows",
+                    w.active_cell, w.formula_value, w.numeric_count, w.total_rows
+                )),
+        );
+
+    div()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .h_full()
+        .min_w(px(0.0))
+        .bg(th.bg_workspace())
+        .child(header)
+        .child(formula_bar)
+        .child(meta)
+        .child(grid)
+        .child(tabs)
+}
+
+fn metric_tile(metric: &Metric, th: Theme) -> Div {
+    div()
+        .flex_1()
+        .h(px(42.0))
+        .rounded(px(6.0))
+        .border_1()
+        .border_color(th.border_subtle())
+        .bg(th.bg_input())
+        .px(px(10.0))
+        .flex()
+        .flex_col()
+        .justify_center()
+        .gap(px(2.0))
+        .child(micro_small(&metric.label, th.text_tertiary()))
+        .child(
+            div()
+                .font_family(FONT_MONO)
+                .text_size(px(12.0))
+                .font_weight(FontWeight(600.0))
+                .text_color(th.text_primary())
+                .child(metric.value.clone()),
+        )
+}
+
+pub fn render_inspector(w: &Worksheet, th: Theme) -> Div {
+    let p = &w.column_props;
+    let section_label = |label: &'static str| -> Div {
+        div()
+            .h(px(20.0))
+            .flex()
+            .items_center()
+            .child(micro_small(label, th.text_tertiary()))
+    };
+    let mut form = div().flex().flex_col().gap(px(5.0));
+    form = form
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .w(px(66.0))
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .font_family(FONT_SANS)
+                        .text_size(px(11.0))
+                        .text_color(th.text_secondary())
+                        .child("Name"),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .child(input_box(p.name.clone(), th, false, false)),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .w(px(66.0))
+                        .flex_none()
+                        .font_family(FONT_SANS)
+                        .text_size(px(11.0))
+                        .text_color(th.text_secondary())
+                        .child("Type"),
+                )
+                .child(div().flex_1().child(select_box(
+                    format!(
+                        "{} · {}",
+                        p.kind.chars().next().unwrap_or('Y').to_uppercase(),
+                        p.kind
+                    ),
+                    th,
+                ))),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .w(px(66.0))
+                        .flex_none()
+                        .font_family(FONT_SANS)
+                        .text_size(px(11.0))
+                        .text_color(th.text_secondary())
+                        .child("Units"),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .child(input_box(p.units.clone(), th, false, false)),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .w(px(66.0))
+                        .flex_none()
+                        .font_family(FONT_SANS)
+                        .text_size(px(11.0))
+                        .text_color(th.text_secondary())
+                        .child("Decimals"),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .h(px(28.0))
+                        .rounded(px(6.0))
+                        .border_1()
+                        .border_color(th.border_subtle())
+                        .bg(th.bg_input())
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .px(px(8.0))
+                        .child(
+                            div()
+                                .font_family(FONT_MONO)
+                                .text_size(px(11.5))
+                                .text_color(th.text_primary())
+                                .child(p.decimals.clone()),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(4.0))
+                                .child(one_line("dp", 10.0, 400.0, th.text_tertiary()))
+                                .child(icon("chevrons-up-down", 12.0, th.text_tertiary())),
+                        ),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .w(px(66.0))
+                        .flex_none()
+                        .font_family(FONT_SANS)
+                        .text_size(px(11.0))
+                        .text_color(th.text_secondary())
+                        .child("Comment"),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .child(input_box(p.comment.clone(), th, false, false)),
+                ),
+        );
+
+    let mut summary = div().flex().flex_col().gap(px(5.0));
+    for chunk in w.metrics.chunks(2) {
+        let mut row = div().flex().flex_row().gap(px(5.0));
+        for metric in chunk {
+            row = row.child(metric_tile(metric, th));
+        }
+        if chunk.len() == 1 {
+            row = row.child(div().flex_1());
+        }
+        summary = summary.child(row);
+    }
+
+    div()
+        .flex()
+        .flex_col()
+        .w_full()
+        .h_full()
+        .bg(th.bg_panel())
+        .child(
+            div()
+                .h(px(42.0))
+                .flex_none()
+                .flex()
+                .flex_row()
+                .items_center()
+                .px(px(14.0))
+                .gap(px(8.0))
+                .border_b_1()
+                .border_color(th.border_subtle())
+                .child(icon("sliders-horizontal", 15.0, th.text_secondary()))
+                .child(one_line(
+                    "Column properties",
+                    12.5,
+                    600.0,
+                    th.text_primary(),
+                ))
+                .child(
+                    div()
+                        .h(px(20.0))
+                        .px(px(7.0))
+                        .flex()
+                        .items_center()
+                        .rounded(px(5.0))
+                        .bg(th.accent_soft())
+                        .font_family(FONT_SANS)
+                        .text_size(px(10.0))
+                        .font_weight(FontWeight(600.0))
+                        .text_color(th.accent_text())
+                        .child("B · SIGNAL"),
+                )
+                .child(div().flex_1())
+                .child(icon("panel-right-close", 15.0, th.text_tertiary())),
+        )
+        .child(
+            div()
+                .flex_1()
+                .px(px(14.0))
+                .pt(px(10.0))
+                .flex()
+                .flex_col()
+                .child(section_label("COLUMN"))
+                .child(form)
+                .child(div().h(px(8.0)))
+                .child(section_label("FORMULA"))
+                .child(
+                    div()
+                        .rounded(px(6.0))
+                        .border_1()
+                        .border_color(th.border_subtle())
+                        .bg(th.bg_input())
+                        .px(px(10.0))
+                        .py(px(6.0))
+                        .font_family(FONT_MONO)
+                        .text_size(px(9.5))
+                        .line_height(px(13.0))
+                        .text_color(th.text_secondary())
+                        .child(p.formula_display.clone()),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(6.0))
+                        .py(px(4.0))
+                        .child(icon("sparkles", 12.0, th.text_tertiary()))
+                        .child(one_line(
+                            "Sandboxed NumPy · broadcasts over A1:A240",
+                            10.0,
+                            400.0,
+                            th.text_tertiary(),
+                        )),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .gap(px(6.0))
+                        .child(
+                            div()
+                                .h(px(28.0))
+                                .px(px(14.0))
+                                .flex()
+                                .items_center()
+                                .gap(px(6.0))
+                                .rounded(px(6.0))
+                                .border_1()
+                                .border_color(th.border_subtle())
+                                .font_family(FONT_SANS)
+                                .text_size(px(11.5))
+                                .font_weight(FontWeight(500.0))
+                                .text_color(th.text_primary())
+                                .child(icon("play", 12.0, th.text_secondary()))
+                                .child("Preview"),
+                        )
+                        .child(
+                            div()
+                                .h(px(28.0))
+                                .px(px(14.0))
+                                .flex()
+                                .items_center()
+                                .gap(px(6.0))
+                                .rounded(px(6.0))
+                                .bg(th.accent_soft())
+                                .border_1()
+                                .border_color(th.accent_border())
+                                .font_family(FONT_SANS)
+                                .text_size(px(11.5))
+                                .font_weight(FontWeight(600.0))
+                                .text_color(th.accent_text())
+                                .child(icon("check", 13.0, th.accent_text()))
+                                .child("Apply formula"),
+                        ),
+                )
+                .child(div().h(px(10.0)))
+                .child(section_label("FILL VALUES"))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .gap(px(6.0))
+                        .child(fill_box("Start", &p.fill_start, th))
+                        .child(fill_box("Stop", &p.fill_stop, th))
+                        .child(fill_box("Step", &p.fill_step, th)),
+                )
+                .child(
+                    div()
+                        .pt(px(4.0))
+                        .font_family(FONT_SANS)
+                        .text_size(px(9.5))
+                        .text_color(th.text_tertiary())
+                        .child(p.fill_preview.clone()),
+                )
+                .child(
+                    div()
+                        .mt(px(6.0))
+                        .h(px(28.0))
+                        .w_full()
+                        .rounded(px(6.0))
+                        .border_1()
+                        .border_color(th.border_subtle())
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .gap(px(6.0))
+                        .font_family(FONT_SANS)
+                        .text_size(px(11.5))
+                        .font_weight(FontWeight(500.0))
+                        .text_color(th.text_primary())
+                        .child(icon("paint-bucket", 13.0, th.text_secondary()))
+                        .child("Fill column"),
+                )
+                .child(div().h(px(10.0)))
+                .child(section_label("COLUMN ACTIONS"))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .gap(px(6.0))
+                        .child(panel_action("arrow-left", "Insert left", th))
+                        .child(panel_action("arrow-right", "Insert right", th)),
+                )
+                .child(div().h(px(6.0)))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .gap(px(6.0))
+                        .child(panel_action("move", "Move left", th))
+                        .child(panel_action("move", "Move right", th)),
+                )
+                .child(div().h(px(6.0)))
+                .child(
+                    div()
+                        .h(px(28.0))
+                        .w_full()
+                        .rounded(px(6.0))
+                        .bg(th.danger_soft())
+                        .border_1()
+                        .border_color(th.danger())
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .gap(px(6.0))
+                        .font_family(FONT_SANS)
+                        .text_size(px(11.5))
+                        .font_weight(FontWeight(500.0))
+                        .text_color(th.danger())
+                        .child(icon("trash-2", 13.0, th.danger()))
+                        .child("Delete column"),
+                )
+                .child(div().h(px(10.0)))
+                .child(section_label("SUMMARY"))
+                .child(summary),
+        )
+}
+
+fn fill_box(label: &'static str, value: &str, th: Theme) -> Div {
+    div()
+        .flex_1()
+        .h(px(38.0))
+        .rounded(px(6.0))
+        .border_1()
+        .border_color(th.border_subtle())
+        .bg(th.bg_input())
+        .px(px(8.0))
+        .flex()
+        .flex_col()
+        .justify_center()
+        .child(
+            div()
+                .font_family(FONT_SANS)
+                .text_size(px(9.0))
+                .text_color(th.text_tertiary())
+                .child(label),
+        )
+        .child(
+            div()
+                .font_family(FONT_MONO)
+                .text_size(px(10.0))
+                .text_color(th.text_primary())
+                .child(value.to_string()),
+        )
+}
+
+fn panel_action(icon_name: &'static str, label: &'static str, th: Theme) -> Div {
+    div()
+        .flex_1()
+        .h(px(28.0))
+        .rounded(px(6.0))
+        .border_1()
+        .border_color(th.border_subtle())
+        .flex()
+        .items_center()
+        .justify_center()
+        .gap(px(6.0))
+        .font_family(FONT_SANS)
+        .text_size(px(11.0))
+        .font_weight(FontWeight(500.0))
+        .text_color(th.text_primary())
+        .child(icon(icon_name, 12.0, th.text_secondary()))
+        .child(label)
+}

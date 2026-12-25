@@ -1,0 +1,756 @@
+//! GraphMatrix native shell: window chrome, workspaces, interactions and
+//! dialogs for the Precision Instrument design system.
+
+mod chrome;
+mod explorer_ws;
+mod figure_ws;
+mod overlays;
+
+use gpui::{
+    App, Context, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, ParentElement, Render, Styled, Window, WindowBounds,
+    WindowOptions, div, prelude::*, px, size,
+};
+
+use gm_bridge::{AppSnapshot, Figure, demo_snapshot};
+use gm_ui::{FONT_SANS, Theme, tokens::NAV};
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Workspace {
+    Figure,
+    Worksheet,
+    Explorer,
+    Analysis,
+    Console,
+    Timeline,
+}
+
+impl Workspace {
+    pub fn number(self) -> u8 {
+        match self {
+            Workspace::Figure => 1,
+            Workspace::Worksheet => 2,
+            Workspace::Explorer => 3,
+            Workspace::Analysis => 4,
+            Workspace::Console => 5,
+            Workspace::Timeline => 6,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Workspace::Figure => "Figure",
+            Workspace::Worksheet => "Worksheet",
+            Workspace::Explorer => "Explorer",
+            Workspace::Analysis => "Analysis",
+            Workspace::Console => "Console",
+            Workspace::Timeline => "Timeline",
+        }
+    }
+
+    pub fn icon(self) -> &'static str {
+        match self {
+            Workspace::Figure => "chart-spline",
+            Workspace::Worksheet => "table-2",
+            Workspace::Explorer => "folder-tree",
+            Workspace::Analysis => "flask-conical",
+            Workspace::Console => "square-terminal",
+            Workspace::Timeline => "git-branch",
+        }
+    }
+
+    pub const ALL: [Workspace; 6] = [
+        Workspace::Figure,
+        Workspace::Worksheet,
+        Workspace::Explorer,
+        Workspace::Analysis,
+        Workspace::Console,
+        Workspace::Timeline,
+    ];
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Tool {
+    Select,
+    Pan,
+    Text,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum MenuId {
+    File,
+    Edit,
+    Data,
+    Graph,
+    Analyze,
+    Export,
+    View,
+    Tools,
+    Help,
+}
+
+impl MenuId {
+    pub fn label(self) -> &'static str {
+        match self {
+            MenuId::File => "File",
+            MenuId::Edit => "Edit",
+            MenuId::Data => "Data",
+            MenuId::Graph => "Graph",
+            MenuId::Analyze => "Analyze",
+            MenuId::Export => "Export",
+            MenuId::View => "View",
+            MenuId::Tools => "Tools",
+            MenuId::Help => "Help",
+        }
+    }
+
+    pub fn index(self) -> usize {
+        match self {
+            MenuId::File => 0,
+            MenuId::Edit => 1,
+            MenuId::Data => 2,
+            MenuId::Graph => 3,
+            MenuId::Analyze => 4,
+            MenuId::Export => 5,
+            MenuId::View => 6,
+            MenuId::Tools => 7,
+            MenuId::Help => 8,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum Act {
+    ToggleMenu(MenuId),
+    CloseMenu,
+    CloseExport,
+    OpenExport,
+    Workspace(Workspace),
+    Tool(Tool),
+    ToggleInspector,
+    ToggleReadout,
+    ToggleGrid,
+    ToggleTheme,
+    SetTheme(bool),
+    SelectTab(usize),
+    GraphType(usize),
+    ToggleLegend,
+    ToggleMinorTicks,
+    ToggleYAxis,
+    ToggleBold,
+    ToggleLeader,
+    ToggleXScale,
+    ToggleYScale,
+    ToggleExportFlag(u8),
+    SetExportFormat(usize),
+    SelectWorksheetCell(u32, u32),
+    OpenGraph(usize),
+    OpenSheet(usize),
+    ZoomIn,
+    ZoomOut,
+    ZoomFit,
+    ClearConsole,
+    Noop,
+    ConfirmExport,
+    Status(&'static str),
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct AppOptions {
+    pub workspace: Option<Workspace>,
+    pub light: bool,
+    pub inspector_collapsed: bool,
+    pub menu: Option<MenuId>,
+    pub export_dialog: bool,
+    pub show_readout: Option<bool>,
+    pub format: Option<usize>,
+    pub graph_tab: Option<usize>,
+    pub workspace_name: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct DragState {
+    pub start_win: (f32, f32),
+    pub start_ann: (f64, f64),
+    pub moved: bool,
+}
+
+pub struct GraphMatrixApp {
+    pub snapshot: AppSnapshot,
+    pub calibration: Figure,
+    pub workspace: Workspace,
+    pub light: bool,
+    pub inspector_open: bool,
+    pub show_readout: bool,
+    pub show_grid: bool,
+    pub selected_annotation: bool,
+    pub annotation_editing: Option<String>,
+    pub active_tool: Tool,
+    pub open_menu: Option<MenuId>,
+    pub export_open: bool,
+    pub active_tab: usize,
+    pub export_format: usize,
+    pub status_message: Option<String>,
+    pub paper_origin: (f32, f32),
+    pub dragging: Option<DragState>,
+    pub zoom: u32,
+    pub focus_handle: FocusHandle,
+}
+
+pub struct AppAssets;
+
+impl gpui::AssetSource for AppAssets {
+    fn load(&self, path: &str) -> gpui::Result<Option<std::borrow::Cow<'static, [u8]>>> {
+        if let Some(bytes) = gm_ui::text_outline::load_dynamic_asset(path) {
+            return Ok(Some(std::borrow::Cow::Owned(bytes)));
+        }
+        Ok(gm_ui::icons::load(path))
+    }
+
+    fn list(&self, path: &str) -> gpui::Result<Vec<gpui::SharedString>> {
+        Ok(gm_ui::icons::list(path)
+            .into_iter()
+            .map(gpui::SharedString::from)
+            .collect())
+    }
+}
+
+pub fn open_app(snapshot: Option<AppSnapshot>, options: AppOptions) {
+    let snapshot = snapshot.unwrap_or_else(demo_snapshot);
+    gpui::Application::new()
+        .with_assets(AppAssets)
+        .run(move |cx: &mut App| {
+            install_fonts(cx);
+            let options_for_window = options.clone();
+            let snapshot_for_window = snapshot.clone();
+            let bounds = gpui::Bounds::centered(None, size(px(1440.0), px(900.0)), cx);
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    app_id: Some("graphmatrix-gpui".into()),
+                    titlebar: Some(gpui::TitlebarOptions {
+                        title: Some("GraphMatrix".into()),
+                        appears_transparent: true,
+                        traffic_light_position: None,
+                    }),
+                    ..Default::default()
+                },
+                move |window, cx| {
+                    cx.new(|cx| {
+                        GraphMatrixApp::new(
+                            snapshot_for_window.clone(),
+                            options_for_window.clone(),
+                            window,
+                            cx,
+                        )
+                    })
+                },
+            )
+            .expect("open GraphMatrix window");
+            cx.activate(true);
+        });
+}
+
+fn install_fonts(cx: &App) {
+    use std::borrow::Cow;
+    let fonts: Vec<Cow<'static, [u8]>> = vec![
+        Cow::Borrowed(include_bytes!("../../../assets/fonts/Inter-Regular.ttf")),
+        Cow::Borrowed(include_bytes!("../../../assets/fonts/Inter-Medium.ttf")),
+        Cow::Borrowed(include_bytes!("../../../assets/fonts/Inter-SemiBold.ttf")),
+        Cow::Borrowed(include_bytes!("../../../assets/fonts/Inter-Bold.ttf")),
+        Cow::Borrowed(include_bytes!("../../../assets/fonts/Inter-ExtraBold.ttf")),
+        Cow::Borrowed(include_bytes!(
+            "../../../assets/fonts/JetBrainsMono-Regular.ttf"
+        )),
+        Cow::Borrowed(include_bytes!(
+            "../../../assets/fonts/JetBrainsMono-Medium.ttf"
+        )),
+        Cow::Borrowed(include_bytes!(
+            "../../../assets/fonts/JetBrainsMono-SemiBold.ttf"
+        )),
+        Cow::Borrowed(include_bytes!(
+            "../../../assets/fonts/JetBrainsMono-Bold.ttf"
+        )),
+    ];
+    if let Err(err) = cx.text_system().add_fonts(fonts) {
+        eprintln!("graphmatrix-gpui: failed to load bundled fonts: {err:#}");
+    }
+}
+
+impl GraphMatrixApp {
+    pub fn new(
+        snapshot: AppSnapshot,
+        options: AppOptions,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let calibration = figure_ws::calibration_figure(&snapshot.figure);
+        let focus_handle = cx.focus_handle();
+        window.focus(&focus_handle);
+        let workspace = options
+            .workspace
+            .unwrap_or(match options.workspace_name.as_deref() {
+                Some("worksheet") => Workspace::Worksheet,
+                Some("explorer") => Workspace::Explorer,
+                Some("analysis") => Workspace::Analysis,
+                Some("console") => Workspace::Console,
+                Some("timeline") => Workspace::Timeline,
+                _ => Workspace::Figure,
+            });
+        let export_format = options.format.unwrap_or(0).min(5);
+        Self {
+            snapshot,
+            calibration,
+            workspace,
+            light: options.light,
+            inspector_open: !options.inspector_collapsed,
+            show_readout: options.show_readout.unwrap_or(true),
+            show_grid: true,
+            selected_annotation: true,
+            annotation_editing: None,
+            active_tool: Tool::Select,
+            open_menu: options.menu,
+            export_open: options.export_dialog,
+            active_tab: options.graph_tab.unwrap_or(0).min(1),
+            export_format,
+            status_message: None,
+            paper_origin: (344.0, 264.0),
+            dragging: None,
+            zoom: 100,
+            focus_handle,
+        }
+    }
+
+    pub fn theme(&self) -> Theme {
+        Theme::new(self.light)
+    }
+
+    pub fn active_figure(&self) -> &Figure {
+        if self.active_tab == 1 {
+            &self.calibration
+        } else {
+            &self.snapshot.figure
+        }
+    }
+
+    pub fn active_figure_mut(&mut self) -> &mut Figure {
+        if self.active_tab == 1 {
+            &mut self.calibration
+        } else {
+            &mut self.snapshot.figure
+        }
+    }
+
+    pub fn apply(&mut self, act: Act, cx: &mut Context<Self>) {
+        match act {
+            Act::ToggleMenu(menu) => {
+                self.open_menu = if self.open_menu == Some(menu) {
+                    None
+                } else {
+                    Some(menu)
+                };
+                self.export_open = false;
+            }
+            Act::CloseMenu => self.open_menu = None,
+            Act::CloseExport => self.export_open = false,
+            Act::OpenExport => {
+                self.open_menu = None;
+                self.export_open = true;
+            }
+            Act::Workspace(ws) => {
+                self.workspace = ws;
+                self.open_menu = None;
+                self.status_message = None;
+            }
+            Act::Tool(tool) => self.active_tool = tool,
+            Act::ToggleInspector => self.inspector_open = !self.inspector_open,
+            Act::ToggleReadout => self.show_readout = !self.show_readout,
+            Act::ToggleGrid => self.show_grid = !self.show_grid,
+            Act::ToggleTheme => self.light = !self.light,
+            Act::SetTheme(light) => self.light = light,
+            Act::SelectTab(tab) => {
+                self.active_tab = tab.min(1);
+                self.selected_annotation = true;
+                self.annotation_editing = None;
+            }
+            Act::GraphType(idx) => {
+                let names = [
+                    "Simple panel",
+                    "Stack (vertical)",
+                    "Stacked line",
+                    "Double Y (2Y)",
+                    "X-Twin",
+                    "Grid (m × n)",
+                ];
+                if let Some(name) = names.get(idx) {
+                    self.snapshot.figure.graph_type = (*name).to_string();
+                }
+                self.open_menu = None;
+            }
+            Act::ToggleLegend => {
+                self.snapshot.figure.show_legend = !self.snapshot.figure.show_legend
+            }
+            Act::ToggleMinorTicks => {
+                self.snapshot.figure.show_minor_ticks = !self.snapshot.figure.show_minor_ticks
+            }
+            Act::ToggleYAxis => {
+                self.snapshot.figure.show_y_axis = !self.snapshot.figure.show_y_axis
+            }
+            Act::ToggleBold => {
+                self.snapshot.figure.annotation.bold = !self.snapshot.figure.annotation.bold
+            }
+            Act::ToggleLeader => {
+                self.snapshot.figure.annotation.leader = !self.snapshot.figure.annotation.leader
+            }
+            Act::ToggleXScale => {
+                self.snapshot.figure.x_scale = if self.snapshot.figure.x_scale == "Linear" {
+                    "Log".into()
+                } else {
+                    "Linear".into()
+                }
+            }
+            Act::ToggleYScale => {
+                self.snapshot.figure.y_scale = if self.snapshot.figure.y_scale == "Linear" {
+                    "Log".into()
+                } else {
+                    "Linear".into()
+                }
+            }
+            Act::ToggleExportFlag(bit) => {
+                let e = &mut self.snapshot.export;
+                match bit {
+                    0 => e.preserve_zoom = !e.preserve_zoom,
+                    1 => e.transparent = !e.transparent,
+                    2 => e.white_print = !e.white_print,
+                    3 => e.include_grid = !e.include_grid,
+                    4 => e.match_aspect = !e.match_aspect,
+                    _ => {}
+                }
+            }
+            Act::SetExportFormat(idx) => {
+                if let Some(fmt) = self.snapshot.export.formats.get(idx) {
+                    self.export_format = idx;
+                    self.snapshot.export.active_format = fmt.id.clone();
+                    if let Some(path) = self.snapshot.export.save_to.rsplit_once('.') {
+                        self.snapshot.export.save_to = format!("{}.{}", path.0, fmt.id.as_str());
+                    }
+                }
+            }
+            Act::SelectWorksheetCell(row, col) => {
+                self.snapshot.worksheet.selection.active_row = row;
+                self.snapshot.worksheet.selection.active_col = col;
+                self.snapshot.worksheet.selection.row_start = row;
+                self.snapshot.worksheet.selection.row_end = row;
+                self.snapshot.worksheet.selection.col_start = col;
+                self.snapshot.worksheet.selection.col_end = col;
+                if let Some(r) = self.snapshot.worksheet.rows.iter().find(|r| r.index == row) {
+                    if let Some(v) = r.cells.get(col as usize) {
+                        self.snapshot.worksheet.formula_value = v.clone();
+                    }
+                }
+                let letter = (b'A' + col as u8) as char;
+                self.snapshot.worksheet.active_cell = format!("{letter}{row}");
+            }
+            Act::OpenGraph(index) => {
+                self.active_tab = index.min(1);
+                self.workspace = Workspace::Figure;
+                self.open_menu = None;
+            }
+            Act::OpenSheet(index) => {
+                if let Some(sheet) = self.snapshot.project.sheets.get(index) {
+                    self.snapshot.worksheet.sheet = sheet.name.clone();
+                }
+                self.snapshot.project.active_sheet = index;
+                self.workspace = Workspace::Worksheet;
+                self.open_menu = None;
+            }
+            Act::ZoomIn => {
+                self.zoom = (self.zoom + 25).min(400);
+            }
+            Act::ZoomOut => {
+                self.zoom = self.zoom.saturating_sub(25).max(25);
+            }
+            Act::ZoomFit => {
+                self.zoom = 100;
+                self.status_message = Some("Figure fitted to window".into());
+            }
+            Act::ClearConsole => {
+                self.snapshot.console.transcript.clear();
+                self.status_message = Some("Console cleared".into());
+            }
+            Act::Noop => {}
+            Act::ConfirmExport => {
+                self.export_open = false;
+                let fmt = self
+                    .snapshot
+                    .export
+                    .formats
+                    .get(self.export_format)
+                    .map(|f| f.name.clone())
+                    .unwrap_or_else(|| "PNG".into());
+                self.status_message = Some(format!("Exported figure · {fmt} · 2126 × 1417 px"));
+            }
+            Act::Status(text) => {
+                self.status_message = Some(text.to_string());
+                self.open_menu = None;
+            }
+        }
+        if !matches!(act, Act::ToggleMenu(_) | Act::Noop) {
+            self.open_menu = None;
+        }
+        cx.notify();
+    }
+
+    pub fn handle_key_down(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let key = event.keystroke.key.as_str();
+        let mods = event.keystroke.modifiers;
+        if let Some(buffer) = self.annotation_editing.as_mut() {
+            match key {
+                "escape" => {
+                    self.annotation_editing = None;
+                }
+                "enter" => {
+                    let text = buffer.trim().to_string();
+                    if !text.is_empty() {
+                        let fig = self.active_figure_mut();
+                        fig.annotation.text = text;
+                    }
+                    self.annotation_editing = None;
+                    self.status_message = Some("Annotation text committed".into());
+                }
+                "backspace" => {
+                    buffer.pop();
+                }
+                "space" => buffer.push(' '),
+                _ => {
+                    if !mods.control && !mods.alt {
+                        if let Some(ch) = &event.keystroke.key_char {
+                            if ch.chars().count() == 1 {
+                                buffer.push_str(ch);
+                            }
+                        } else if key.chars().count() == 1 {
+                            buffer.push_str(key);
+                        }
+                    }
+                }
+            }
+            cx.notify();
+            return;
+        }
+        if key == "escape" {
+            self.open_menu = None;
+            self.export_open = false;
+            self.annotation_editing = None;
+            self.dragging = None;
+            cx.notify();
+            return;
+        }
+        if self.export_open {
+            if key == "enter" {
+                self.export_open = false;
+                self.status_message = Some("Figure exported".into());
+                cx.notify();
+            }
+            return;
+        }
+        if self.open_menu.is_some() {
+            return;
+        }
+        if self.workspace == Workspace::Figure {
+            if mods.platform || mods.control {
+                match key {
+                    "0" => {
+                        self.zoom = 100;
+                        self.status_message = Some("Figure fitted to window".into());
+                    }
+                    "=" | "+" => {
+                        self.zoom = (self.zoom + 10).min(400);
+                    }
+                    "-" => {
+                        self.zoom = self.zoom.saturating_sub(10).max(25);
+                    }
+                    _ => {}
+                }
+            } else if self.selected_annotation && !mods.control {
+                let step = if mods.shift { 10.0 } else { 1.0 };
+                match key {
+                    "left" | "right" | "up" | "down" => {
+                        let fig = self.active_figure_mut();
+                        let dx = if key == "left" {
+                            -step
+                        } else if key == "right" {
+                            step
+                        } else {
+                            0.0
+                        };
+                        let dy_screen = if key == "up" {
+                            step
+                        } else if key == "down" {
+                            -step
+                        } else {
+                            0.0
+                        };
+                        fig.annotation.x += dx as f64 * 10.0 / 538.0;
+                        fig.annotation.y -= dy_screen as f64 * 2.0 / 308.0;
+                        self.status_message = Some(format!("Nudged annotation ({key})"));
+                    }
+                    "f2" | "enter" => {
+                        self.annotation_editing =
+                            Some(self.active_figure().annotation.text.clone());
+                    }
+                    _ => {}
+                }
+            }
+            if key == "delete" || key == "backspace" {
+                // Reserved for object deletion parity; avoid deleting the demo
+                // annotation accidentally on Backspace.
+            }
+            let _ = window;
+        }
+        cx.notify();
+    }
+
+    pub fn paper_mouse_down(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        window.focus(&self.focus_handle);
+        if self.export_open {
+            return;
+        }
+        self.open_menu = None;
+        let local_x = event.position.x.to_f64() as f32 - self.paper_origin.0;
+        let local_y = event.position.y.to_f64() as f32 - self.paper_origin.1;
+        let layout = gm_figure::FigureLayout::compute(self.active_figure());
+        if layout.annotation.contains(local_x, local_y) {
+            self.selected_annotation = true;
+            if event.click_count >= 2 {
+                self.annotation_editing = Some(self.active_figure().annotation.text.clone());
+            } else {
+                self.dragging = Some(DragState {
+                    start_win: (
+                        event.position.x.to_f64() as f32,
+                        event.position.y.to_f64() as f32,
+                    ),
+                    start_ann: (
+                        self.active_figure().annotation.x,
+                        self.active_figure().annotation.y,
+                    ),
+                    moved: false,
+                });
+            }
+        } else {
+            self.selected_annotation = false;
+            self.annotation_editing = None;
+        }
+        cx.notify();
+    }
+
+    pub fn paper_mouse_move(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+        if self.export_open {
+            return;
+        }
+        if let Some(drag) = self.dragging.clone() {
+            let dx = event.position.x.to_f64() as f32 - drag.start_win.0;
+            let dy = event.position.y.to_f64() as f32 - drag.start_win.1;
+            let fig = self.active_figure_mut();
+            let (x0, x1) = (fig.x_range[0], fig.x_range[1]);
+            let (y0, y1) = (fig.y_range[0], fig.y_range[1]);
+            fig.annotation.x = drag.start_ann.0 + dx as f64 * (x1 - x0) / 538.0;
+            fig.annotation.y = drag.start_ann.1 - dy as f64 * (y1 - y0) / 308.0;
+            self.dragging = Some(DragState {
+                moved: drag.moved || dx.abs() > 0.5 || dy.abs() > 0.5,
+                ..drag
+            });
+        } else if self.show_readout && self.active_tab == 0 {
+            let local_x = event.position.x.to_f64() as f32 - self.paper_origin.0;
+            let local_y = event.position.y.to_f64() as f32 - self.paper_origin.1;
+            let layout = gm_figure::FigureLayout::compute(self.active_figure());
+            let plot = layout.plot;
+            if local_x >= plot.x
+                && local_x <= plot.right()
+                && local_y >= plot.y
+                && local_y <= plot.bottom()
+            {
+                let tx = ((local_x - plot.x) / plot.w) as f64;
+                let ty = ((plot.bottom() - local_y) / plot.h) as f64;
+                let fig = &mut self.snapshot.figure;
+                let x = fig.x_range[0] + tx * (fig.x_range[1] - fig.x_range[0]);
+                let mut y = fig.y_range[0] + ty * (fig.y_range[1] - fig.y_range[0]);
+                if let Some(signal) = fig.plots.first() {
+                    if let Some(sampled) = gm_figure::sample_series(&signal.points, x) {
+                        y = sampled;
+                    }
+                }
+                fig.hover.active = true;
+                fig.hover.x = x;
+                fig.hover.y = y;
+                fig.hover.x_text = format!("{x:.2} s");
+                fig.hover.y_text = format!("y = {y:.3} a.u.");
+                fig.hover.delta = y;
+                fig.hover.delta_text = format!("Δ from baseline {:+0.3}", y);
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn paper_mouse_up(&mut self, _event: &MouseUpEvent, cx: &mut Context<Self>) {
+        if let Some(drag) = self.dragging.take() {
+            if drag.moved {
+                self.status_message = Some("Annotation moved — layout override committed".into());
+            }
+        }
+        cx.notify();
+    }
+}
+
+impl Render for GraphMatrixApp {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let th = self.theme();
+        let vp = window.viewport_size();
+        let inspector_w = if self.workspace == Workspace::Figure && !self.inspector_open {
+            gm_ui::tokens::INSPECTOR_RAIL
+        } else {
+            gm_ui::tokens::INSPECTOR
+        };
+        let workspace_w = vp.width.to_f64() as f32 - NAV - inspector_w;
+        self.paper_origin = (
+            NAV + (workspace_w - gm_figure::PAPER_W) * 0.5,
+            gm_ui::tokens::MENU_BAR
+                + gm_ui::tokens::TOOLBAR
+                + gm_ui::tokens::CANVAS_TAB_BAR
+                + 142.0,
+        );
+
+        let mut root = div()
+            .id("gm-app-root")
+            .relative()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(th.bg_base())
+            .text_color(th.text_primary())
+            .font_family(FONT_SANS)
+            .track_focus(&self.focus_handle)
+            .on_key_down(cx.listener(Self::handle_key_down))
+            .child(self.render_menu_bar(cx))
+            .child(self.render_toolbar(cx))
+            .child(self.render_workspace(window, cx))
+            .child(self.render_status_bar());
+
+        if self.open_menu.is_some() {
+            root = root.child(self.render_menu_overlay(cx));
+        }
+        if self.export_open {
+            root = root.child(self.render_export_overlay(cx));
+        }
+        root
+    }
+}

@@ -1,0 +1,15 @@
+[package]
+name = "graphmatrix-gpui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "graphmatrix-gpui"
+path = "src/main.rs"
+
+[dependencies]
+gpui.workspace = true
+anyhow.workspace = true
+gm-app = { path = "../gm-app" }
+gm-bridge = { path = "../gm-bridge" }
