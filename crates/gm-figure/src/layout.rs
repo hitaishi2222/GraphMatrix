@@ -100,6 +100,27 @@ impl FigureLayout {
         }
     }
 
+    /// Return a copy with every screen-space rectangle and point scaled by
+    /// `z` (used for whole-page zoom). Data domains and tick values stay the
+    /// same; `map` then projects through the scaled plot rectangle.
+    pub fn scaled(&self, z: f32) -> Self {
+        let r = |rect: Rect| Rect::new(rect.x * z, rect.y * z, rect.w * z, rect.h * z);
+        let mut out = self.clone();
+        out.paper = r(self.paper);
+        out.plot = r(self.plot);
+        out.title = r(self.title);
+        out.subtitle = r(self.subtitle);
+        out.legend = r(self.legend);
+        out.annotation = r(self.annotation);
+        out.hover_point = (self.hover_point.0 * z, self.hover_point.1 * z);
+        out.hover_x_badge = r(self.hover_x_badge);
+        out.hover_y_badge = r(self.hover_y_badge);
+        out.hover_readout = r(self.hover_readout);
+        out.x_label = r(self.x_label);
+        out.y_label = r(self.y_label);
+        out
+    }
+
     pub fn map(&self, x: f64, y: f64) -> (f32, f32) {
         let tx = if (self.x_range[1] - self.x_range[0]).abs() < f64::EPSILON {
             0.5
@@ -353,6 +374,19 @@ mod tests {
         let values: Vec<f64> = layout.x_ticks.iter().map(|(v, _)| *v).collect();
         assert!(values.iter().all(|v| *v >= 2.5 && *v <= 7.5));
         assert!(values.len() >= 4);
+    }
+
+    #[test]
+    fn scaled_layout_scales_hit_rects_and_mapping() {
+        let snap = gm_bridge::demo_snapshot();
+        let layout = FigureLayout::compute(&snap.figure);
+        let double = layout.scaled(2.0);
+        assert_eq!(double.paper, Rect::new(0.0, 0.0, 1320.0, 880.0));
+        assert_eq!(double.plot, Rect::new(152.0, 142.0, 1076.0, 616.0));
+        let (x1, y1) = layout.map(10.0, -1.0);
+        let (x2, y2) = double.map(10.0, -1.0);
+        assert!(((x2 - x1 * 2.0).abs() < 1e-3) && ((y2 - y1 * 2.0).abs() < 1e-3));
+        assert!(double.annotation.x > layout.annotation.x);
     }
 
     #[test]

@@ -369,7 +369,7 @@ impl GraphMatrixApp {
                     .font_family(FONT_MONO)
                     .text_size(px(10.5))
                     .text_color(th.text_primary())
-                    .child(format!("{}%", self.zoom)),
+                    .child(format!("{}%", self.display_zoom_percent())),
             )
             .child(
                 div()
@@ -1428,7 +1428,7 @@ impl GraphMatrixApp {
                         .font_family(FONT_MONO)
                         .text_size(px(10.0))
                         .text_color(th.text_tertiary())
-                        .child(format!("Zoom {}%", self.zoom)),
+                        .child(format!("Zoom {}%", self.display_zoom_percent())),
                 );
         } else {
             right = right.child(one_line(info, 10.5, 400.0, th.text_tertiary()));

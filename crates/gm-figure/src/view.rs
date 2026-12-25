@@ -17,6 +17,7 @@ pub struct FigureRenderOptions {
     pub editing: bool,
     pub edit_text: Option<String>,
     pub handle_labels: bool,
+    pub page_scale: f32,
 }
 
 impl Default for FigureRenderOptions {
@@ -27,6 +28,7 @@ impl Default for FigureRenderOptions {
             editing: false,
             edit_text: None,
             handle_labels: false,
+            page_scale: 1.0,
         }
     }
 }
@@ -109,8 +111,10 @@ fn paint_plot(
     fig: &Figure,
     layout: &FigureLayout,
     opts: &FigureRenderOptions,
+    scale: f32,
     window: &mut Window,
 ) {
+    let z = scale.clamp(0.1, 8.0);
     let plot = layout.plot;
     let grid = rgb(0xE7ECF1);
     let spine = rgb(0x273447);
@@ -129,11 +133,25 @@ fn paint_plot(
             // Grid lines follow the active axis ticks so zoom/pan stays readable.
             for (value, _) in &layout.x_ticks {
                 let x = layout.map(*value, 0.0).0;
-                stroke_line(window, origin, (x, plot.y), (x, plot.bottom()), 1.0, grid);
+                stroke_line(
+                    window,
+                    origin,
+                    (x, plot.y),
+                    (x, plot.bottom()),
+                    1.0 * z,
+                    grid,
+                );
             }
             for (value, _) in &layout.y_ticks {
                 let y = layout.map(0.0, *value).1;
-                stroke_line(window, origin, (plot.x, y), (plot.right(), y), 1.0, grid);
+                stroke_line(
+                    window,
+                    origin,
+                    (plot.x, y),
+                    (plot.right(), y),
+                    1.0 * z,
+                    grid,
+                );
             }
 
             // Signal area: soft wash between the curve and the zero baseline.
@@ -175,7 +193,7 @@ fn paint_plot(
                     window,
                     origin,
                     &pts,
-                    if index == 0 { 2.5 } else { 2.1 },
+                    if index == 0 { 2.5 } else { 2.1 } * z,
                     rgb(color),
                 );
             }
@@ -186,7 +204,7 @@ fn paint_plot(
                     .iter()
                     .map(|p| layout.map(p[0], p[1]))
                     .collect();
-                stroke_polyline(window, origin, &pts, 2.5, rgb(color));
+                stroke_polyline(window, origin, &pts, 2.5 * z, rgb(color));
             }
 
             // Threshold / reference lines.
@@ -198,8 +216,8 @@ fn paint_plot(
                         origin,
                         (plot.x, y),
                         (plot.right(), y),
-                        1.1,
-                        &[px(4.0), px(4.0)],
+                        1.1 * z,
+                        &[px(4.0 * z), px(4.0 * z)],
                         hover_line,
                     );
                 } else {
@@ -209,8 +227,8 @@ fn paint_plot(
                         origin,
                         (x, plot.y),
                         (x, plot.bottom()),
-                        1.1,
-                        &[px(4.0), px(4.0)],
+                        1.1 * z,
+                        &[px(4.0 * z), px(4.0 * z)],
                         hover_line,
                     );
                 }
@@ -224,8 +242,8 @@ fn paint_plot(
                     origin,
                     (hx, plot.y),
                     (hx, plot.bottom()),
-                    0.9,
-                    &[px(3.0), px(3.0)],
+                    0.9 * z,
+                    &[px(3.0 * z), px(3.0 * z)],
                     alpha(0x4C5B6D, 0x99),
                 );
                 stroke_dashed(
@@ -233,8 +251,8 @@ fn paint_plot(
                     origin,
                     (plot.x, hy),
                     (plot.right(), hy),
-                    0.9,
-                    &[px(3.0), px(3.0)],
+                    0.9 * z,
+                    &[px(3.0 * z), px(3.0 * z)],
                     alpha(0x4C5B6D, 0x99),
                 );
             }
@@ -247,7 +265,7 @@ fn paint_plot(
         origin,
         (plot.x, plot.y),
         (plot.x, plot.bottom()),
-        1.4,
+        1.4 * z,
         spine,
     );
     stroke_line(
@@ -255,7 +273,7 @@ fn paint_plot(
         origin,
         (plot.x, plot.bottom()),
         (plot.right(), plot.bottom()),
-        1.4,
+        1.4 * z,
         spine,
     );
     let pale = rgb(0xD5DEE7);
@@ -264,7 +282,7 @@ fn paint_plot(
         origin,
         (plot.x, plot.y),
         (plot.right(), plot.y),
-        1.0,
+        1.0 * z,
         pale,
     );
     stroke_line(
@@ -272,7 +290,7 @@ fn paint_plot(
         origin,
         (plot.right(), plot.y),
         (plot.right(), plot.bottom()),
-        1.0,
+        1.0 * z,
         pale,
     );
 
@@ -287,8 +305,8 @@ fn paint_plot(
                 window,
                 origin,
                 (x, plot.bottom()),
-                (x, plot.bottom() + 2.5),
-                0.8,
+                (x, plot.bottom() + 2.5 * z),
+                0.8 * z,
                 minor,
             );
         }
@@ -299,8 +317,8 @@ fn paint_plot(
             window,
             origin,
             (x, plot.bottom()),
-            (x, plot.bottom() + 4.5),
-            1.1,
+            (x, plot.bottom() + 4.5 * z),
+            1.1 * z,
             minor,
         );
     }
@@ -309,27 +327,42 @@ fn paint_plot(
         for k in 1..5 {
             let value = a + (b - a) * k as f64 / 5.0;
             let y = layout.map(0.0, value).1;
-            stroke_line(window, origin, (plot.x - 2.5, y), (plot.x, y), 0.8, minor);
+            stroke_line(
+                window,
+                origin,
+                (plot.x - 2.5 * z, y),
+                (plot.x, y),
+                0.8 * z,
+                minor,
+            );
         }
     }
     for (value, _) in &layout.y_ticks {
         let y = layout.map(0.0, *value).1;
-        stroke_line(window, origin, (plot.x - 4.5, y), (plot.x, y), 1.1, minor);
+        stroke_line(
+            window,
+            origin,
+            (plot.x - 4.5 * z, y),
+            (plot.x, y),
+            1.1 * z,
+            minor,
+        );
     }
 
     // Annotation leader line painted under overlay elements.
     if fig.annotation.leader {
         let peak = layout.map(fig.annotation.leader_x, fig.annotation.leader_y);
         let target = (
-            layout.annotation.x + 3.0,
-            layout.annotation.y + layout.annotation.h - 3.0,
+            layout.annotation.x + 3.0 * z,
+            layout.annotation.y + layout.annotation.h - 3.0 * z,
         );
-        stroke_line(window, origin, peak, target, 1.0, hover_line);
+        stroke_line(window, origin, peak, target, 1.0 * z, hover_line);
     }
 }
 
 pub fn render_paper(fig: &Figure, theme: Theme, opts: &FigureRenderOptions) -> gpui::Div {
-    let layout = FigureLayout::compute(fig);
+    let z = opts.page_scale.clamp(0.1, 8.0);
+    let layout = FigureLayout::compute(fig).scaled(z);
     let paint_fig = fig.clone();
     let paint_layout = layout.clone();
     let paint_opts = opts.clone();
@@ -342,6 +375,7 @@ pub fn render_paper(fig: &Figure, theme: Theme, opts: &FigureRenderOptions) -> g
                 &paint_fig,
                 &paint_layout,
                 &paint_opts,
+                z,
                 window,
             );
         },
@@ -349,15 +383,15 @@ pub fn render_paper(fig: &Figure, theme: Theme, opts: &FigureRenderOptions) -> g
     .absolute()
     .left(px(0.0))
     .top(px(0.0))
-    .w(px(PAPER_W))
-    .h(px(PAPER_H));
+    .w(px(PAPER_W * z))
+    .h(px(PAPER_H * z));
 
     let mut paper = div()
         .relative()
-        .w(px(PAPER_W))
-        .h(px(PAPER_H))
+        .w(px(PAPER_W * z))
+        .h(px(PAPER_H * z))
         .bg(rgb(theme.p().paper))
-        .rounded(px(3.0))
+        .rounded(px(3.0 * z))
         .shadow_lg()
         .child(canvas_el);
 
@@ -366,31 +400,33 @@ pub fn render_paper(fig: &Figure, theme: Theme, opts: &FigureRenderOptions) -> g
         .child(
             div()
                 .absolute()
-                .left(px(0.0))
-                .top(px(20.0))
-                .w(px(PAPER_W))
+                .left(px(layout.title.x))
+                .top(px(layout.title.y))
+                .w(px(layout.title.w))
                 .flex()
                 .justify_center()
                 .font_family(FONT_SANS)
-                .text_size(px(17.0))
+                .text_size(px(17.0 * z))
                 .font_weight(FontWeight(700.0))
-                .line_height(px(21.0))
+                .line_height(px(21.0 * z))
                 .text_color(rgb(0x18222F))
+                .whitespace_nowrap()
                 .child(fig.title.clone()),
         )
         .child(
             div()
                 .absolute()
-                .left(px(0.0))
-                .top(px(45.0))
-                .w(px(PAPER_W))
+                .left(px(layout.subtitle.x))
+                .top(px(layout.subtitle.y))
+                .w(px(layout.subtitle.w))
                 .flex()
                 .justify_center()
                 .font_family(FONT_SANS)
-                .text_size(px(9.5))
+                .text_size(px(9.5 * z))
                 .font_weight(FontWeight(400.0))
-                .line_height(px(12.0))
+                .line_height(px(12.0 * z))
                 .text_color(rgb(0x7A8898))
+                .whitespace_nowrap()
                 .child(fig.subtitle.clone()),
         );
 
@@ -400,16 +436,17 @@ pub fn render_paper(fig: &Figure, theme: Theme, opts: &FigureRenderOptions) -> g
         paper = paper.child(
             div()
                 .absolute()
-                .left(px(x - 22.0))
-                .top(px(388.0))
-                .w(px(44.0))
+                .left(px(x - 22.0 * z))
+                .top(px(388.0 * z))
+                .w(px(44.0 * z))
                 .flex()
                 .justify_center()
                 .font_family(FONT_SANS)
-                .text_size(px(10.0))
+                .text_size(px(10.0 * z))
                 .font_weight(FontWeight(400.0))
-                .line_height(px(12.0))
+                .line_height(px(12.0 * z))
                 .text_color(rgb(0x4C5B6D))
+                .whitespace_nowrap()
                 .child(label.clone()),
         );
     }
@@ -420,16 +457,17 @@ pub fn render_paper(fig: &Figure, theme: Theme, opts: &FigureRenderOptions) -> g
         paper = paper.child(
             div()
                 .absolute()
-                .left(px(22.0))
-                .top(px(y - 6.5))
-                .w(px(42.0))
+                .left(px(22.0 * z))
+                .top(px(y - 6.5 * z))
+                .w(px(42.0 * z))
                 .flex()
                 .justify_end()
                 .font_family(FONT_SANS)
-                .text_size(px(10.0))
+                .text_size(px(10.0 * z))
                 .font_weight(FontWeight(400.0))
-                .line_height(px(12.0))
+                .line_height(px(12.0 * z))
                 .text_color(rgb(0x4C5B6D))
+                .whitespace_nowrap()
                 .child(label.clone()),
         );
     }
@@ -439,28 +477,29 @@ pub fn render_paper(fig: &Figure, theme: Theme, opts: &FigureRenderOptions) -> g
         div()
             .absolute()
             .left(px(layout.x_label.x))
-            .top(px(404.0))
+            .top(px(layout.x_label.y))
             .w(px(layout.x_label.w))
             .flex()
             .justify_center()
             .font_family(FONT_SANS)
-            .text_size(px(11.5))
+            .text_size(px(11.5 * z))
             .font_weight(FontWeight(600.0))
-            .line_height(px(14.0))
+            .line_height(px(14.0 * z))
             .text_color(rgb(0x18222F))
+            .whitespace_nowrap()
             .child(fig.x_label.clone()),
     );
 
     // Y axis label: glyph outlines in a rotated SVG asset, tinted ink.
-    let y_label_w = gm_ui::text_outline::measure_text_width(&fig.y_label, 11.5, 600);
+    let y_label_w = gm_ui::text_outline::measure_text_width(&fig.y_label, 11.5, 600) * z;
     let y_label_path = gm_ui::text_outline::rotated_text_path(&fig.y_label, 11.5, 600);
     paper = paper.child(
         svg()
             .path(y_label_path)
             .absolute()
-            .left(px(9.0))
+            .left(px(9.0 * z))
             .top(px(layout.plot.y + (layout.plot.h - y_label_w) * 0.5))
-            .w(px(16.0))
+            .w(px(16.0 * z))
             .h(px(y_label_w))
             .text_color(rgb(0x18222F)),
     );
@@ -476,16 +515,17 @@ pub fn render_paper(fig: &Figure, theme: Theme, opts: &FigureRenderOptions) -> g
             paper = paper.child(
                 div()
                     .absolute()
-                    .left(px(layout.plot.right() - 118.0))
-                    .top(px(y - 15.0))
-                    .w(px(110.0))
+                    .left(px(layout.plot.right() - 118.0 * z))
+                    .top(px(y - 15.0 * z))
+                    .w(px(110.0 * z))
                     .flex()
                     .justify_end()
                     .font_family(FONT_MONO)
-                    .text_size(px(9.5))
+                    .text_size(px(9.5 * z))
                     .font_weight(FontWeight(400.0))
-                    .line_height(px(12.0))
+                    .line_height(px(12.0 * z))
                     .text_color(rgb(0x4C5B6D))
+                    .whitespace_nowrap()
                     .child(refline.label.clone()),
             );
         }
@@ -512,12 +552,12 @@ pub fn render_paper(fig: &Figure, theme: Theme, opts: &FigureRenderOptions) -> g
                     paper = paper.child(
                         div()
                             .absolute()
-                            .left(px(px_x - 3.2))
-                            .top(px(px_y - 3.2))
-                            .size(px(6.4))
+                            .left(px(px_x - 3.2 * z))
+                            .top(px(px_y - 3.2 * z))
+                            .size(px(6.4 * z))
                             .rounded_full()
                             .bg(rgb(0xFCFCF8))
-                            .border_1()
+                            .border(px((1.0 * z).max(0.5)))
                             .border_color(color),
                     );
                 }
@@ -537,52 +577,53 @@ pub fn render_paper(fig: &Figure, theme: Theme, opts: &FigureRenderOptions) -> g
             .w(px(legend.w))
             .h(px(legend.h))
             .bg(rgb(0xFCFCF8))
-            .border_1()
+            .border(px((1.0 * z).max(0.5)))
             .border_color(rgb(0xDCE3EA))
-            .rounded(px(2.0))
+            .rounded(px(2.0 * z))
             .flex()
             .flex_col()
-            .px(px(10.0))
-            .pt(px(7.0));
+            .px(px(10.0 * z))
+            .pt(px(7.0 * z));
         for entry in &fig.legend {
             let color = rgb(hex(&entry.color, 0x0C8C93));
             let mut row = div()
-                .h(px(18.0))
+                .h(px(18.0 * z))
                 .flex()
                 .flex_row()
                 .items_center()
-                .gap(px(8.0));
+                .gap(px(8.0 * z));
             if entry.symbol {
                 row = row.child(
                     div()
                         .relative()
-                        .w(px(20.0))
-                        .h(px(8.0))
+                        .w(px(20.0 * z))
+                        .h(px(8.0 * z))
                         .flex()
                         .items_center()
-                        .child(div().w(px(20.0)).h(px(2.0)).bg(color))
+                        .child(div().w(px(20.0 * z)).h(px(2.0 * z)).bg(color))
                         .child(
                             div()
                                 .absolute()
-                                .left(px(7.0))
-                                .top(px(1.0))
-                                .size(px(6.0))
+                                .left(px(7.0 * z))
+                                .top(px(1.0 * z))
+                                .size(px(6.0 * z))
                                 .rounded_full()
                                 .bg(rgb(0xFCFCF8))
-                                .border_1()
+                                .border(px((1.0 * z).max(0.5)))
                                 .border_color(color),
                         ),
                 );
             } else {
-                row = row.child(div().w(px(20.0)).h(px(2.0)).bg(color));
+                row = row.child(div().w(px(20.0 * z)).h(px(2.0 * z)).bg(color));
             }
             row = row.child(
                 div()
                     .font_family(FONT_SANS)
-                    .text_size(px(10.0))
+                    .text_size(px(10.0 * z))
                     .font_weight(FontWeight(600.0))
-                    .line_height(px(12.0))
+                    .line_height(px(12.0 * z))
                     .text_color(rgb(0x18222F))
+                    .whitespace_nowrap()
                     .child(entry.name.clone()),
             );
             legend_el = legend_el.child(row);
@@ -609,37 +650,37 @@ pub fn render_paper(fig: &Figure, theme: Theme, opts: &FigureRenderOptions) -> g
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(2.0))
+        .rounded(px(2.0 * z))
         .font_family(FONT_SANS)
-        .text_size(px(fig.annotation.size as f32))
+        .text_size(px(fig.annotation.size as f32 * z))
         .font_weight(FontWeight(if fig.annotation.bold { 700.0 } else { 600.0 }))
-        .line_height(px(14.0))
+        .line_height(px(14.0 * z))
         .text_color(rgb(ann_color))
+        .whitespace_nowrap()
         .child(editing_text);
     if opts.selected || opts.editing {
         ann_el = ann_el
             .bg(rgba(0x25AC9A14))
-            .border(px(if opts.editing { 1.5 } else { 1.25 }))
+            .border(px((if opts.editing { 1.5 } else { 1.25 }) * z))
             .border_color(rgb(if opts.editing { 0x46DCC7 } else { 0x0E9C8C }));
     }
     if opts.editing {
-        // Blinking-looking caret represented as a trailing glyph; real input
-        // handling lives in the shell keyboard handler.
         ann_el = ann_el.child("");
     }
     paper = paper.child(ann_el);
 
     if opts.selected && !opts.editing {
         // Eight resize handles.
+        let hs = 3.5 * z;
         let handle_positions = [
-            (ann.x - 3.5, ann.y - 3.5),
-            (ann.x + ann.w * 0.5 - 3.5, ann.y - 3.5),
-            (ann.right() - 3.5, ann.y - 3.5),
-            (ann.x - 3.5, ann.y + ann.h * 0.5 - 3.5),
-            (ann.right() - 3.5, ann.y + ann.h * 0.5 - 3.5),
-            (ann.x - 3.5, ann.bottom() - 3.5),
-            (ann.x + ann.w * 0.5 - 3.5, ann.bottom() - 3.5),
-            (ann.right() - 3.5, ann.bottom() - 3.5),
+            (ann.x - hs, ann.y - hs),
+            (ann.x + ann.w * 0.5 - hs, ann.y - hs),
+            (ann.right() - hs, ann.y - hs),
+            (ann.x - hs, ann.y + ann.h * 0.5 - hs),
+            (ann.right() - hs, ann.y + ann.h * 0.5 - hs),
+            (ann.x - hs, ann.bottom() - hs),
+            (ann.x + ann.w * 0.5 - hs, ann.bottom() - hs),
+            (ann.right() - hs, ann.bottom() - hs),
         ];
         for (hx, hy) in handle_positions {
             paper = paper.child(
@@ -647,10 +688,10 @@ pub fn render_paper(fig: &Figure, theme: Theme, opts: &FigureRenderOptions) -> g
                     .absolute()
                     .left(px(hx))
                     .top(px(hy))
-                    .size(px(7.0))
-                    .rounded(px(2.0))
+                    .size(px(7.0 * z))
+                    .rounded(px(2.0 * z))
                     .bg(rgb(0xFCFCF8))
-                    .border(px(1.5))
+                    .border(px(1.5 * z))
                     .border_color(rgb(0x0E9C8C)),
             );
         }
@@ -661,9 +702,9 @@ pub fn render_paper(fig: &Figure, theme: Theme, opts: &FigureRenderOptions) -> g
         paper = paper.child(
             div()
                 .absolute()
-                .left(px(px_x - 3.0))
-                .top(px(px_y - 3.0))
-                .size(px(6.0))
+                .left(px(px_x - 3.0 * z))
+                .top(px(px_y - 3.0 * z))
+                .size(px(6.0 * z))
                 .rounded_full()
                 .bg(rgb(0x18222F)),
         );
@@ -675,20 +716,20 @@ pub fn render_paper(fig: &Figure, theme: Theme, opts: &FigureRenderOptions) -> g
         paper = paper.child(
             div()
                 .absolute()
-                .left(px(hx - 7.0))
-                .top(px(hy - 7.0))
-                .size(px(14.0))
+                .left(px(hx - 7.0 * z))
+                .top(px(hy - 7.0 * z))
+                .size(px(14.0 * z))
                 .rounded_full()
                 .bg(rgba(0xFFFFFFCC))
-                .border_2()
+                .border(px(2.0 * z))
                 .border_color(rgb(0x0C8C93)),
         );
         paper = paper.child(
             div()
                 .absolute()
-                .left(px(hx - 2.5))
-                .top(px(hy - 2.5))
-                .size(px(5.0))
+                .left(px(hx - 2.5 * z))
+                .top(px(hy - 2.5 * z))
+                .size(px(5.0 * z))
                 .rounded_full()
                 .bg(rgb(0x0C8C93)),
         );
@@ -709,15 +750,16 @@ pub fn render_paper(fig: &Figure, theme: Theme, opts: &FigureRenderOptions) -> g
                     .top(px(xb.y))
                     .w(px(xb.w))
                     .h(px(xb.h))
-                    .rounded(px(4.0))
+                    .rounded(px(4.0 * z))
                     .bg(rgb(0x182433))
                     .flex()
                     .items_center()
                     .justify_center()
                     .font_family(FONT_MONO)
-                    .text_size(px(9.5))
+                    .text_size(px(9.5 * z))
                     .font_weight(FontWeight(600.0))
                     .text_color(rgb(0xF2F6FA))
+                    .whitespace_nowrap()
                     .child(x_short),
             )
             .child(
@@ -727,15 +769,16 @@ pub fn render_paper(fig: &Figure, theme: Theme, opts: &FigureRenderOptions) -> g
                     .top(px(yb.y))
                     .w(px(yb.w))
                     .h(px(yb.h))
-                    .rounded(px(4.0))
+                    .rounded(px(4.0 * z))
                     .bg(rgb(0x182433))
                     .flex()
                     .items_center()
                     .justify_center()
                     .font_family(FONT_MONO)
-                    .text_size(px(9.5))
+                    .text_size(px(9.5 * z))
                     .font_weight(FontWeight(600.0))
                     .text_color(rgb(0xF2F6FA))
+                    .whitespace_nowrap()
                     .child(format!("{:+.2}", fig.hover.y)),
             );
 
@@ -752,54 +795,58 @@ pub fn render_paper(fig: &Figure, theme: Theme, opts: &FigureRenderOptions) -> g
                 .top(px(tip.y))
                 .w(px(tip.w))
                 .h(px(tip.h))
-                .rounded(px(8.0))
+                .rounded(px(8.0 * z))
                 .bg(rgb(0x101925))
-                .border_1()
+                .border(px((1.0 * z).max(0.5)))
                 .border_color(rgb(0x2C3D52))
                 .shadow_lg()
-                .px(px(9.0))
-                .pt(px(8.0))
+                .px(px(9.0 * z))
+                .pt(px(8.0 * z))
                 .flex()
                 .flex_col()
-                .gap(px(3.0))
+                .gap(px(3.0 * z))
                 .child(
                     div()
                         .flex()
                         .flex_row()
                         .items_center()
-                        .gap(px(6.0))
-                        .child(div().size(px(6.0)).rounded_full().bg(rgb(series_color)))
+                        .gap(px(6.0 * z))
+                        .child(div().size(px(6.0 * z)).rounded_full().bg(rgb(series_color)))
                         .child(
                             div()
                                 .flex_1()
                                 .font_family(FONT_SANS)
-                                .text_size(px(11.0))
+                                .text_size(px(11.0 * z))
                                 .font_weight(FontWeight(600.0))
                                 .text_color(rgb(0xEAF0F7))
+                                .whitespace_nowrap()
                                 .child(fig.hover.series.clone()),
                         )
                         .child(
                             div()
                                 .font_family(FONT_MONO)
-                                .text_size(px(9.0))
+                                .text_size(px(9.0 * z))
                                 .text_color(rgb(0x6E8198))
+                                .whitespace_nowrap()
                                 .child(fig.hover.x_text.clone()),
                         ),
                 )
                 .child(
                     div()
                         .font_family(FONT_MONO)
-                        .text_size(px(10.5))
-                        .line_height(px(14.0))
+                        .text_size(px(10.5 * z))
+                        .line_height(px(14.0 * z))
                         .text_color(rgb(0xA4B4C8))
+                        .whitespace_nowrap()
                         .child(fig.hover.y_text.clone()),
                 )
                 .child(
                     div()
                         .font_family(FONT_MONO)
-                        .text_size(px(9.5))
-                        .line_height(px(13.0))
+                        .text_size(px(9.5 * z))
+                        .line_height(px(13.0 * z))
                         .text_color(rgb(0x6E8198))
+                        .whitespace_nowrap()
                         .child(fig.hover.delta_text.clone()),
                 ),
         );

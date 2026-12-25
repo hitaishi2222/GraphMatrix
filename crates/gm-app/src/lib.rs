@@ -168,6 +168,8 @@ pub struct AppOptions {
     pub workspace_name: Option<String>,
     pub zoom: Option<u32>,
     pub pan: Option<(f32, f32)>,
+    pub page_zoom: Option<f32>,
+    pub page_pan: Option<(f32, f32)>,
 }
 
 #[derive(Clone, Debug)]
@@ -175,6 +177,27 @@ pub struct DragState {
     pub start_win: (f32, f32),
     pub start_ann: (f64, f64),
     pub moved: bool,
+}
+
+/// Page pan needed to keep the point under `cursor` fixed while the whole
+/// page scales from `old_zoom` to `new_zoom`.
+fn anchored_page_zoom(
+    paper_origin: (f32, f32),
+    old_zoom: f32,
+    old_pan: (f32, f32),
+    cursor: (f32, f32),
+    new_zoom: f32,
+) -> (f32, f32) {
+    let w = gm_figure::PAPER_W * old_zoom;
+    let h = gm_figure::PAPER_H * old_zoom;
+    let old_center = (paper_origin.0 + w * 0.5, paper_origin.1 + h * 0.5);
+    let q = new_zoom / old_zoom;
+    let new_center = (
+        cursor.0 - (cursor.0 - old_center.0) * q,
+        cursor.1 - (cursor.1 - old_center.1) * q,
+    );
+    let anchor = (old_center.0 - old_pan.0, old_center.1 - old_pan.1);
+    (new_center.0 - anchor.0, new_center.1 - anchor.1)
 }
 
 pub struct GraphMatrixApp {
@@ -197,8 +220,12 @@ pub struct GraphMatrixApp {
     pub dragging: Option<DragState>,
     pub zoom: u32,
     pub pan: (f32, f32),
+    pub page_zoom: f32,
+    pub page_pan: (f32, f32),
     pub space_held: bool,
     pub pan_drag: Option<((f32, f32), (f64, f64))>,
+    pub page_pan_drag: Option<((f32, f32), (f32, f32))>,
+    pub canvas_width: f32,
     pub focus_handle: FocusHandle,
 }
 
@@ -323,8 +350,12 @@ impl GraphMatrixApp {
             dragging: None,
             zoom: options.zoom.unwrap_or(100).clamp(25, 800),
             pan: options.pan.unwrap_or((0.0, 0.0)),
+            page_zoom: options.page_zoom.unwrap_or(1.0).clamp(0.25, 4.0),
+            page_pan: options.page_pan.unwrap_or((0.0, 0.0)),
             space_held: false,
             pan_drag: None,
+            page_pan_drag: None,
+            canvas_width: 916.0,
             focus_handle,
         }
     }
@@ -355,6 +386,26 @@ impl GraphMatrixApp {
         gm_figure::view_figure(self.active_figure(), self.zoom as f64 / 100.0, self.pan)
     }
 
+    /// Combined effective zoom shown in the toolbar/status bar.
+    pub fn display_zoom_percent(&self) -> u32 {
+        ((self.zoom as f32 / 100.0) * self.page_zoom * 100.0).round() as u32
+    }
+
+    fn pointer_over_paper(&self, x: f32, y: f32) -> bool {
+        let w = gm_figure::PAPER_W * self.page_zoom;
+        let h = gm_figure::PAPER_H * self.page_zoom;
+        x >= self.paper_origin.0
+            && x <= self.paper_origin.0 + w
+            && y >= self.paper_origin.1
+            && y <= self.paper_origin.1 + h
+    }
+
+    fn reset_page_view(&mut self) {
+        self.page_zoom = 1.0;
+        self.page_pan = (0.0, 0.0);
+        self.page_pan_drag = None;
+    }
+
     pub fn apply(&mut self, act: Act, cx: &mut Context<Self>) {
         match act {
             Act::ToggleMenu(menu) => {
@@ -376,6 +427,7 @@ impl GraphMatrixApp {
                 self.open_menu = None;
                 self.status_message = None;
                 self.pan_drag = None;
+                self.page_pan_drag = None;
                 self.dragging = None;
                 self.space_held = false;
             }
@@ -480,6 +532,7 @@ impl GraphMatrixApp {
                 self.pan = (0.0, 0.0);
                 self.dragging = None;
                 self.pan_drag = None;
+                self.reset_page_view();
             }
             Act::OpenSheet(index) => {
                 if let Some(sheet) = self.snapshot.project.sheets.get(index) {
@@ -499,6 +552,7 @@ impl GraphMatrixApp {
                 self.zoom = 100;
                 self.pan = (0.0, 0.0);
                 self.pan_drag = None;
+                self.reset_page_view();
                 self.status_message = Some("Figure fitted to window".into());
             }
             Act::ClearConsole => {
@@ -575,6 +629,7 @@ impl GraphMatrixApp {
             self.annotation_editing = None;
             self.dragging = None;
             self.pan_drag = None;
+            self.page_pan_drag = None;
             self.space_held = false;
             cx.notify();
             return;
@@ -602,6 +657,7 @@ impl GraphMatrixApp {
                         self.zoom = 100;
                         self.pan = (0.0, 0.0);
                         self.pan_drag = None;
+                        self.reset_page_view();
                         self.status_message = Some("Figure fitted to window".into());
                     }
                     "=" | "+" => {
@@ -617,6 +673,7 @@ impl GraphMatrixApp {
                 match key {
                     "left" | "right" | "up" | "down" => {
                         let zoom = self.zoom as f64 / 100.0;
+                        let page_zoom = self.page_zoom as f64;
                         let fig = self.active_figure_mut();
                         let dx = if key == "left" {
                             -step
@@ -634,8 +691,8 @@ impl GraphMatrixApp {
                         };
                         let x_span = (fig.x_range[1] - fig.x_range[0]) / zoom;
                         let y_span = (fig.y_range[1] - fig.y_range[0]) / zoom;
-                        fig.annotation.x += dx as f64 * x_span / 538.0;
-                        fig.annotation.y -= dy_screen as f64 * y_span / 308.0;
+                        fig.annotation.x += dx as f64 / page_zoom * x_span / 538.0;
+                        fig.annotation.y -= dy_screen as f64 / page_zoom * y_span / 308.0;
                         self.status_message = Some(format!("Nudged annotation ({key})"));
                     }
                     "f2" | "enter" => {
@@ -682,7 +739,6 @@ impl GraphMatrixApp {
         if delta.abs() < 1e-6 {
             return;
         }
-        // Ctrl+wheel (and plain wheel over the figure canvas) zooms the figure.
         let step = if continuous {
             (delta.abs() * 0.08).clamp(1.0, 25.0)
         } else {
@@ -690,10 +746,30 @@ impl GraphMatrixApp {
         }
         .round() as u32;
         let step = step.max(1);
-        if delta > 0.0 {
-            self.zoom = (self.zoom + step).min(800);
+        let pos = (
+            event.position.x.to_f64() as f32,
+            event.position.y.to_f64() as f32,
+        );
+        if self.pointer_over_paper(pos.0, pos.1) {
+            // Pointer over the white figure: zoom the data view inside the plot.
+            if delta > 0.0 {
+                self.zoom = (self.zoom + step).min(800);
+            } else {
+                self.zoom = self.zoom.saturating_sub(step).max(25);
+            }
         } else {
-            self.zoom = self.zoom.saturating_sub(step).max(25);
+            // Pointer over the black grid: zoom the entire page around the cursor.
+            let old = self.page_zoom;
+            let factor = 1.0 + step as f32 / 100.0;
+            let new = if delta > 0.0 {
+                (old * factor).min(4.0)
+            } else {
+                (old / factor).max(0.25)
+            };
+            if (new - old).abs() > 1e-4 {
+                self.page_pan = anchored_page_zoom(self.paper_origin, old, self.page_pan, pos, new);
+                self.page_zoom = new;
+            }
         }
         cx.notify();
     }
@@ -713,16 +789,29 @@ impl GraphMatrixApp {
             event.position.x.to_f64() as f32,
             event.position.y.to_f64() as f32,
         );
+        let over_paper = self.pointer_over_paper(start_win.0, start_win.1);
         if self.space_held || self.active_tool == Tool::Pan {
-            self.pan_drag = Some((start_win, (self.pan.0 as f64, self.pan.1 as f64)));
+            if over_paper {
+                self.pan_drag = Some((start_win, (self.pan.0 as f64, self.pan.1 as f64)));
+            } else {
+                self.page_pan_drag = Some((start_win, self.page_pan));
+            }
             self.dragging = None;
             self.annotation_editing = None;
             self.selected_annotation = false;
             cx.notify();
             return;
         }
-        let local_x = start_win.0 - self.paper_origin.0;
-        let local_y = start_win.1 - self.paper_origin.1;
+        if !over_paper {
+            self.selected_annotation = false;
+            self.annotation_editing = None;
+            self.dragging = None;
+            cx.notify();
+            return;
+        }
+        let z = self.page_zoom;
+        let local_x = (start_win.0 - self.paper_origin.0) / z;
+        let local_y = (start_win.1 - self.paper_origin.1) / z;
         let display = self.display_figure();
         let layout = gm_figure::FigureLayout::compute(&display);
         if layout.annotation.contains(local_x, local_y) {
@@ -731,10 +820,7 @@ impl GraphMatrixApp {
                 self.annotation_editing = Some(self.active_figure().annotation.text.clone());
             } else {
                 self.dragging = Some(DragState {
-                    start_win: (
-                        event.position.x.to_f64() as f32,
-                        event.position.y.to_f64() as f32,
-                    ),
+                    start_win,
                     start_ann: (
                         self.active_figure().annotation.x,
                         self.active_figure().annotation.y,
@@ -755,9 +841,16 @@ impl GraphMatrixApp {
         }
         let win_x = event.position.x.to_f64() as f32;
         let win_y = event.position.y.to_f64() as f32;
-        if let Some((start, start_pan)) = self.pan_drag {
+        if let Some((start, start_pan)) = self.page_pan_drag {
             let dx = win_x - start.0;
             let dy = win_y - start.1;
+            self.page_pan = (start_pan.0 + dx, start_pan.1 + dy);
+            cx.notify();
+            return;
+        }
+        if let Some((start, start_pan)) = self.pan_drag {
+            let dx = (win_x - start.0) / self.page_zoom;
+            let dy = (win_y - start.1) / self.page_zoom;
             self.pan = (start_pan.0 as f32 + dx, start_pan.1 as f32 + dy);
             cx.notify();
             return;
@@ -766,18 +859,27 @@ impl GraphMatrixApp {
             let dx = win_x - drag.start_win.0;
             let dy = win_y - drag.start_win.1;
             let zoom = self.zoom as f64 / 100.0;
+            let page_zoom = self.page_zoom as f64;
             let fig = self.active_figure_mut();
             let (x0, x1) = (fig.x_range[0], fig.x_range[1]);
             let (y0, y1) = (fig.y_range[0], fig.y_range[1]);
-            fig.annotation.x = drag.start_ann.0 + dx as f64 * ((x1 - x0) / zoom) / 538.0;
-            fig.annotation.y = drag.start_ann.1 - dy as f64 * ((y1 - y0) / zoom) / 308.0;
+            fig.annotation.x =
+                drag.start_ann.0 + dx as f64 / page_zoom * ((x1 - x0) / zoom) / 538.0;
+            fig.annotation.y =
+                drag.start_ann.1 - dy as f64 / page_zoom * ((y1 - y0) / zoom) / 308.0;
             self.dragging = Some(DragState {
                 moved: drag.moved || dx.abs() > 0.5 || dy.abs() > 0.5,
                 ..drag
             });
         } else if self.show_readout && self.active_tab == 0 {
-            let local_x = win_x - self.paper_origin.0;
-            let local_y = win_y - self.paper_origin.1;
+            if !self.pointer_over_paper(win_x, win_y) {
+                self.snapshot.figure.hover.active = false;
+                cx.notify();
+                return;
+            }
+            let z = self.page_zoom;
+            let local_x = (win_x - self.paper_origin.0) / z;
+            let local_y = (win_y - self.paper_origin.1) / z;
             let display = self.display_figure();
             let plot = gm_figure::FigureLayout::compute(&display).plot;
             if local_x >= plot.x
@@ -810,8 +912,11 @@ impl GraphMatrixApp {
     }
 
     pub fn paper_mouse_up(&mut self, _event: &MouseUpEvent, cx: &mut Context<Self>) {
+        if self.page_pan_drag.take().is_some() {
+            self.status_message = Some("Figure page panned — Fit (⌘0) resets view".into());
+        }
         if self.pan_drag.take().is_some() {
-            self.status_message = Some("Figure panned — Fit (⌘0) resets view".into());
+            self.status_message = Some("Figure view panned — Fit (⌘0) resets view".into());
         }
         if let Some(drag) = self.dragging.take() {
             if drag.moved {
@@ -832,12 +937,17 @@ impl Render for GraphMatrixApp {
             gm_ui::tokens::INSPECTOR
         };
         let workspace_w = vp.width.to_f64() as f32 - NAV - inspector_w;
+        self.canvas_width = workspace_w;
+        let page_w = gm_figure::PAPER_W * self.page_zoom;
+        let page_h = gm_figure::PAPER_H * self.page_zoom;
+        let page_left = (workspace_w - page_w) * 0.5 + self.page_pan.0;
+        let page_top = 362.0 - page_h * 0.5 + self.page_pan.1;
         self.paper_origin = (
-            NAV + (workspace_w - gm_figure::PAPER_W) * 0.5,
+            NAV + page_left,
             gm_ui::tokens::MENU_BAR
                 + gm_ui::tokens::TOOLBAR
                 + gm_ui::tokens::CANVAS_TAB_BAR
-                + 142.0,
+                + page_top,
         );
 
         let mut root = div()
@@ -864,5 +974,52 @@ impl Render for GraphMatrixApp {
             root = root.child(self.render_export_overlay(cx));
         }
         root
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn page_zoom_keeps_cursor_anchor_fixed() {
+        let origin = (344.0, 264.0);
+        let old_zoom = 1.0;
+        let old_pan = (0.0, 0.0);
+        let cursor = (1200.0, 700.0);
+        let new_zoom = 1.1;
+        let new_pan = anchored_page_zoom(origin, old_zoom, old_pan, cursor, new_zoom);
+        // Page center before and after must scale about the cursor.
+        let old_center = (
+            origin.0 + gm_figure::PAPER_W * 0.5,
+            origin.1 + gm_figure::PAPER_H * 0.5,
+        );
+        let new_left = (344.0 - gm_figure::PAPER_W * old_zoom * 0.5) + new_pan.0 + 660.0 - 344.0;
+        let _ = new_left;
+        // A base-page point under the cursor before zoom stays under it after.
+        let base = (
+            (cursor.0 - origin.0) / old_zoom,
+            (cursor.1 - origin.1) / old_zoom,
+        );
+        let anchor = (old_center.0 - old_pan.0, old_center.1 - old_pan.1);
+        let new_center = (anchor.0 + new_pan.0, anchor.1 + new_pan.1);
+        let new_origin = (
+            new_center.0 - gm_figure::PAPER_W * new_zoom * 0.5,
+            new_center.1 - gm_figure::PAPER_H * new_zoom * 0.5,
+        );
+        let projected = (
+            new_origin.0 + base.0 * new_zoom,
+            new_origin.1 + base.1 * new_zoom,
+        );
+        assert!((projected.0 - cursor.0).abs() < 1e-3);
+        assert!((projected.1 - cursor.1).abs() < 1e-3);
+    }
+
+    #[test]
+    fn combined_zoom_percent_multiplies_page_and_data_view() {
+        // Mirrors display_zoom_percent without constructing a window context.
+        let zoom = 200u32;
+        let page = 1.5f32;
+        assert_eq!(((zoom as f32 / 100.0) * page * 100.0).round() as u32, 300);
     }
 }

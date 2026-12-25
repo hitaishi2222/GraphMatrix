@@ -193,7 +193,13 @@ impl GraphMatrixApp {
             editing: self.annotation_editing.is_some(),
             edit_text: self.annotation_editing.clone(),
             handle_labels: false,
+            page_scale: self.page_zoom,
         };
+        let page_z = self.page_zoom;
+        let page_w = PAPER_W * page_z;
+        let page_h = PAPER_H * page_z;
+        let page_left = (self.canvas_width - page_w) * 0.5 + self.page_pan.0;
+        let page_top = 362.0 - page_h * 0.5 + self.page_pan.1;
 
         // Graph tabs.
         let mut tabs = div()
@@ -360,43 +366,39 @@ impl GraphMatrixApp {
         }
 
         let paper = div()
-            .relative()
-            .mt(px(13.0))
-            .w(px(PAPER_W))
-            .h(px(PAPER_H))
+            .absolute()
+            .left(px(page_left))
+            .top(px(page_top))
+            .w(px(page_w))
+            .h(px(page_h))
             .overflow_hidden()
             .child(render_paper(&fig, th, &opts));
 
         canvas_area = canvas_area.child(
             div()
                 .absolute()
-                .left(px(0.0))
-                .right(px(0.0))
-                .top(px(116.0))
+                .left(px(page_left))
+                .top(px(page_top - 26.0 * page_z))
+                .w(px(page_w))
                 .flex()
-                .flex_col()
+                .flex_row()
                 .items_center()
-                .child(
-                    div()
-                        .w(px(PAPER_W))
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .justify_between()
-                        .font_family(FONT_MONO)
-                        .text_size(px(9.5))
-                        .text_color(th.text_tertiary())
-                        .child(format!(
-                            "FIGURE {} · PAPER",
-                            if self.active_tab == 0 { 1 } else { 2 }
-                        ))
-                        .child(format!(
-                            "{} × {} mm · {} DPI",
-                            fig.width_mm as i32, fig.height_mm as i32, fig.dpi
-                        )),
-                )
-                .child(paper),
+                .justify_between()
+                .font_family(FONT_MONO)
+                .text_size(px(9.5 * page_z))
+                .line_height(px(12.0 * page_z))
+                .text_color(th.text_tertiary())
+                .whitespace_nowrap()
+                .child(format!(
+                    "FIGURE {} · PAPER",
+                    if self.active_tab == 0 { 1 } else { 2 }
+                ))
+                .child(format!(
+                    "{} × {} mm · {} DPI",
+                    fig.width_mm as i32, fig.height_mm as i32, fig.dpi
+                )),
         );
+        canvas_area = canvas_area.child(paper);
 
         let hints = div()
             .absolute()

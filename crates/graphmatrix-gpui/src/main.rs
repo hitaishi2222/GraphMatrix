@@ -79,6 +79,20 @@ fn parse_args() -> AppOptions {
                     }
                 }
             }
+            "--page-zoom" => {
+                if let Some(v) = args.next() {
+                    options.page_zoom = v.parse::<f32>().ok();
+                }
+            }
+            "--page-pan" => {
+                if let Some(v) = args.next() {
+                    if let Some((x, y)) = v.split_once(',') {
+                        if let (Ok(x), Ok(y)) = (x.parse::<f32>(), y.parse::<f32>()) {
+                            options.page_pan = Some((x, y));
+                        }
+                    }
+                }
+            }
             _ => {}
         }
     }
