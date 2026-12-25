@@ -35,7 +35,7 @@ impl Rect {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct FigureLayout {
     pub paper: Rect,
     pub plot: Rect,
@@ -51,6 +51,8 @@ pub struct FigureLayout {
     pub y_label: Rect,
     pub x_range: [f64; 2],
     pub y_range: [f64; 2],
+    pub x_ticks: Vec<(f64, String)>,
+    pub y_ticks: Vec<(f64, String)>,
 }
 
 pub fn annotation_box_size(fig: &Figure) -> (f32, f32) {
@@ -66,6 +68,8 @@ impl FigureLayout {
         let (ax, ay) = map_data(fig, &plot, fig.annotation.x, fig.annotation.y);
         let annotation = Rect::new(ax - aw * 0.5, ay - ah * 0.5, aw, ah);
         let (hx, hy) = map_data(fig, &plot, fig.hover.x, fig.hover.y);
+        let x_ticks = nice_ticks(fig.x_range[0], fig.x_range[1], 5);
+        let y_ticks = nice_ticks(fig.y_range[0], fig.y_range[1], 4);
         Self {
             paper: Rect::new(0.0, 0.0, PAPER_W, PAPER_H),
             plot,
@@ -91,6 +95,8 @@ impl FigureLayout {
             y_label: Rect::new(8.0, PLOT_Y + 62.0, 18.0, PLOT_H - 124.0),
             x_range: fig.x_range,
             y_range: fig.y_range,
+            x_ticks,
+            y_ticks,
         }
     }
 
@@ -115,6 +121,86 @@ impl FigureLayout {
     pub fn hit_annotation(&self, x: f32, y: f32) -> bool {
         self.annotation.contains(x, y)
     }
+}
+
+/// Apply the interactive view transform (zoom factor + pixel pan) to a copy
+/// of the figure's axis domains. The model keeps its base ranges; rendering
+/// maps series, annotations, hover and reference lines through this view.
+pub fn view_figure(base: &Figure, zoom: f64, pan: (f32, f32)) -> Figure {
+    let mut fig = base.clone();
+    let zoom = zoom.clamp(0.05, 32.0);
+    if (zoom - 1.0).abs() < 1e-9 && pan.0.abs() < 1e-6 && pan.1.abs() < 1e-6 {
+        return fig;
+    }
+    let (x0, x1) = (base.x_range[0], base.x_range[1]);
+    let (y0, y1) = (base.y_range[0], base.y_range[1]);
+    let x_span = (x1 - x0) / zoom;
+    let y_span = (y1 - y0) / zoom;
+    let cx = (x0 + x1) * 0.5 - (pan.0 as f64 / PLOT_W as f64) * x_span;
+    let cy = (y0 + y1) * 0.5 + (pan.1 as f64 / PLOT_H as f64) * y_span;
+    fig.x_range = [cx - x_span * 0.5, cx + x_span * 0.5];
+    fig.y_range = [cy - y_span * 0.5, cy + y_span * 0.5];
+    fig
+}
+
+/// Generate nice, evenly spaced ticks and labels for a linear axis.
+pub fn nice_ticks(min: f64, max: f64, target: usize) -> Vec<(f64, String)> {
+    if !min.is_finite() || !max.is_finite() || max <= min {
+        return Vec::new();
+    }
+    let span = max - min;
+    let raw = span / target.max(1) as f64;
+    if raw <= 0.0 || !raw.is_finite() {
+        return Vec::new();
+    }
+    let magnitude = 10.0f64.powf(raw.log10().floor());
+    let normalized = raw / magnitude;
+    let nice = if normalized <= 1.0 {
+        1.0
+    } else if normalized <= 2.0 {
+        2.0
+    } else if normalized <= 2.5 {
+        2.5
+    } else if normalized <= 5.0 {
+        5.0
+    } else {
+        10.0
+    };
+    let step = nice * magnitude;
+    let decimals = decimals_for_step(step);
+    let eps = step * 1e-9;
+    let mut values = Vec::new();
+    let first = (min / step).ceil() * step;
+    let mut value = first;
+    for _ in 0..200 {
+        if value > max + eps {
+            break;
+        }
+        let v = if value.abs() < eps { 0.0 } else { value };
+        values.push((v, format_tick_value(v, decimals)));
+        value += step;
+    }
+    values
+}
+
+fn decimals_for_step(step: f64) -> usize {
+    for p in 0..=5 {
+        let scaled = step * 10f64.powi(p);
+        if (scaled - scaled.round()).abs() < 1e-6 {
+            return p as usize;
+        }
+    }
+    4
+}
+
+fn format_tick_value(value: f64, decimals: usize) -> String {
+    let text = format!("{value:.decimals$}");
+    let text = if text.starts_with('-') && text[1..].chars().all(|c| c == '0' || c == '.') {
+        format!("0{}", &text[text.find('.').unwrap_or(text.len())..])
+    } else {
+        text
+    };
+    text.replace('-', "−")
 }
 
 /// Map normalized data coordinates: x in [0, 1] corresponds to `x_range`,
@@ -222,6 +308,51 @@ mod tests {
         let layout = FigureLayout::compute(&snap.figure);
         assert!((layout.hover_point.0 - 471.4).abs() < 1.0);
         assert!(layout.hit_annotation(layout.annotation.x + 4.0, layout.annotation.y + 4.0));
+    }
+
+    #[test]
+    fn ticks_adapt_to_visible_domain() {
+        let ticks = nice_ticks(0.0, 10.0, 5);
+        let values: Vec<f64> = ticks.iter().map(|(v, _)| *v).collect();
+        assert_eq!(values, vec![0.0, 2.0, 4.0, 6.0, 8.0, 10.0]);
+        assert_eq!(ticks[0].1, "0");
+        let y = nice_ticks(-1.0, 1.0, 4);
+        assert_eq!(y[0].1, "−1.0");
+        assert_eq!(y[2].1, "0.0");
+        let zoomed = nice_ticks(2.0, 6.0, 5);
+        assert!(zoomed.len() >= 4);
+        assert!(zoomed.iter().all(|(v, _)| *v >= 2.0 && *v <= 6.0));
+    }
+
+    #[test]
+    fn view_transform_zooms_and_pans_domains() {
+        let snap = gm_bridge::demo_snapshot();
+        let same = view_figure(&snap.figure, 1.0, (0.0, 0.0));
+        assert_eq!(same.x_range, snap.figure.x_range);
+        assert_eq!(same.y_range, snap.figure.y_range);
+
+        let zoomed = view_figure(&snap.figure, 2.0, (0.0, 0.0));
+        assert!((zoomed.x_range[1] - zoomed.x_range[0] - 5.0).abs() < 1e-9);
+        assert!((zoomed.x_range[0] - 2.5).abs() < 1e-9);
+        assert!((zoomed.y_range[1] - zoomed.y_range[0] - 1.0).abs() < 1e-9);
+        assert!((zoomed.y_range[0] + 0.5).abs() < 1e-9);
+        // The base figure is untouched.
+        assert_eq!(snap.figure.x_range, [0.0, 10.0]);
+
+        let panned = view_figure(&snap.figure, 2.0, (PLOT_W * 0.5, 0.0));
+        // Dragging the content right by half the plot shifts the domain left.
+        assert!((panned.x_range[0] - 0.0).abs() < 1e-9);
+        assert!((panned.x_range[1] - 5.0).abs() < 1e-9);
+        let panned_down = view_figure(&snap.figure, 2.0, (0.0, PLOT_H * 0.5));
+        // Dragging down moves the visible domain up.
+        assert!(panned_down.y_range[0].abs() < 1e-9);
+        assert!((panned_down.y_range[1] - 1.0).abs() < 1e-9);
+
+        let layout = FigureLayout::compute(&zoomed);
+        assert_eq!(layout.x_range, zoomed.x_range);
+        let values: Vec<f64> = layout.x_ticks.iter().map(|(v, _)| *v).collect();
+        assert!(values.iter().all(|v| *v >= 2.5 && *v <= 7.5));
+        assert!(values.len() >= 4);
     }
 
     #[test]

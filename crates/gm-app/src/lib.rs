@@ -7,9 +7,9 @@ mod figure_ws;
 mod overlays;
 
 use gpui::{
-    App, Context, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, ParentElement, Render, Styled, Window, WindowBounds,
-    WindowOptions, div, prelude::*, px, size,
+    App, Context, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent, KeyUpEvent,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Render, ScrollDelta,
+    ScrollWheelEvent, Styled, Window, WindowBounds, WindowOptions, div, prelude::*, px, size,
 };
 
 use gm_bridge::{AppSnapshot, Figure, demo_snapshot};
@@ -166,6 +166,8 @@ pub struct AppOptions {
     pub format: Option<usize>,
     pub graph_tab: Option<usize>,
     pub workspace_name: Option<String>,
+    pub zoom: Option<u32>,
+    pub pan: Option<(f32, f32)>,
 }
 
 #[derive(Clone, Debug)]
@@ -194,6 +196,9 @@ pub struct GraphMatrixApp {
     pub paper_origin: (f32, f32),
     pub dragging: Option<DragState>,
     pub zoom: u32,
+    pub pan: (f32, f32),
+    pub space_held: bool,
+    pub pan_drag: Option<((f32, f32), (f64, f64))>,
     pub focus_handle: FocusHandle,
 }
 
@@ -316,7 +321,10 @@ impl GraphMatrixApp {
             status_message: None,
             paper_origin: (344.0, 264.0),
             dragging: None,
-            zoom: 100,
+            zoom: options.zoom.unwrap_or(100).clamp(25, 800),
+            pan: options.pan.unwrap_or((0.0, 0.0)),
+            space_held: false,
+            pan_drag: None,
             focus_handle,
         }
     }
@@ -341,6 +349,12 @@ impl GraphMatrixApp {
         }
     }
 
+    /// The figure as currently displayed, with the view zoom and pixel pan
+    /// applied to its axis domains (the model keeps its base ranges).
+    pub fn display_figure(&self) -> Figure {
+        gm_figure::view_figure(self.active_figure(), self.zoom as f64 / 100.0, self.pan)
+    }
+
     pub fn apply(&mut self, act: Act, cx: &mut Context<Self>) {
         match act {
             Act::ToggleMenu(menu) => {
@@ -361,6 +375,9 @@ impl GraphMatrixApp {
                 self.workspace = ws;
                 self.open_menu = None;
                 self.status_message = None;
+                self.pan_drag = None;
+                self.dragging = None;
+                self.space_held = false;
             }
             Act::Tool(tool) => self.active_tool = tool,
             Act::ToggleInspector => self.inspector_open = !self.inspector_open,
@@ -372,6 +389,10 @@ impl GraphMatrixApp {
                 self.active_tab = tab.min(1);
                 self.selected_annotation = true;
                 self.annotation_editing = None;
+                self.zoom = 100;
+                self.pan = (0.0, 0.0);
+                self.dragging = None;
+                self.pan_drag = None;
             }
             Act::GraphType(idx) => {
                 let names = [
@@ -455,6 +476,10 @@ impl GraphMatrixApp {
                 self.active_tab = index.min(1);
                 self.workspace = Workspace::Figure;
                 self.open_menu = None;
+                self.zoom = 100;
+                self.pan = (0.0, 0.0);
+                self.dragging = None;
+                self.pan_drag = None;
             }
             Act::OpenSheet(index) => {
                 if let Some(sheet) = self.snapshot.project.sheets.get(index) {
@@ -465,13 +490,15 @@ impl GraphMatrixApp {
                 self.open_menu = None;
             }
             Act::ZoomIn => {
-                self.zoom = (self.zoom + 25).min(400);
+                self.zoom = (self.zoom + 25).min(800);
             }
             Act::ZoomOut => {
                 self.zoom = self.zoom.saturating_sub(25).max(25);
             }
             Act::ZoomFit => {
                 self.zoom = 100;
+                self.pan = (0.0, 0.0);
+                self.pan_drag = None;
                 self.status_message = Some("Figure fitted to window".into());
             }
             Act::ClearConsole => {
@@ -547,6 +574,8 @@ impl GraphMatrixApp {
             self.export_open = false;
             self.annotation_editing = None;
             self.dragging = None;
+            self.pan_drag = None;
+            self.space_held = false;
             cx.notify();
             return;
         }
@@ -561,15 +590,22 @@ impl GraphMatrixApp {
         if self.open_menu.is_some() {
             return;
         }
+        if key == "space" && self.workspace == Workspace::Figure && !self.export_open {
+            self.space_held = true;
+            cx.notify();
+            return;
+        }
         if self.workspace == Workspace::Figure {
             if mods.platform || mods.control {
                 match key {
                     "0" => {
                         self.zoom = 100;
+                        self.pan = (0.0, 0.0);
+                        self.pan_drag = None;
                         self.status_message = Some("Figure fitted to window".into());
                     }
                     "=" | "+" => {
-                        self.zoom = (self.zoom + 10).min(400);
+                        self.zoom = (self.zoom + 10).min(800);
                     }
                     "-" => {
                         self.zoom = self.zoom.saturating_sub(10).max(25);
@@ -580,6 +616,7 @@ impl GraphMatrixApp {
                 let step = if mods.shift { 10.0 } else { 1.0 };
                 match key {
                     "left" | "right" | "up" | "down" => {
+                        let zoom = self.zoom as f64 / 100.0;
                         let fig = self.active_figure_mut();
                         let dx = if key == "left" {
                             -step
@@ -595,8 +632,10 @@ impl GraphMatrixApp {
                         } else {
                             0.0
                         };
-                        fig.annotation.x += dx as f64 * 10.0 / 538.0;
-                        fig.annotation.y -= dy_screen as f64 * 2.0 / 308.0;
+                        let x_span = (fig.x_range[1] - fig.x_range[0]) / zoom;
+                        let y_span = (fig.y_range[1] - fig.y_range[0]) / zoom;
+                        fig.annotation.x += dx as f64 * x_span / 538.0;
+                        fig.annotation.y -= dy_screen as f64 * y_span / 308.0;
                         self.status_message = Some(format!("Nudged annotation ({key})"));
                     }
                     "f2" | "enter" => {
@@ -615,6 +654,50 @@ impl GraphMatrixApp {
         cx.notify();
     }
 
+    pub fn handle_key_up(
+        &mut self,
+        event: &KeyUpEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if event.keystroke.key == "space" {
+            self.space_held = false;
+            cx.notify();
+        }
+    }
+
+    pub fn handle_scroll(
+        &mut self,
+        event: &ScrollWheelEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.workspace != Workspace::Figure || self.export_open {
+            return;
+        }
+        let (delta, continuous) = match event.delta {
+            ScrollDelta::Pixels(point) => (point.y.to_f64(), true),
+            ScrollDelta::Lines(point) => (point.y as f64, false),
+        };
+        if delta.abs() < 1e-6 {
+            return;
+        }
+        // Ctrl+wheel (and plain wheel over the figure canvas) zooms the figure.
+        let step = if continuous {
+            (delta.abs() * 0.08).clamp(1.0, 25.0)
+        } else {
+            (delta.abs() * 5.0).clamp(5.0, 50.0)
+        }
+        .round() as u32;
+        let step = step.max(1);
+        if delta > 0.0 {
+            self.zoom = (self.zoom + step).min(800);
+        } else {
+            self.zoom = self.zoom.saturating_sub(step).max(25);
+        }
+        cx.notify();
+    }
+
     pub fn paper_mouse_down(
         &mut self,
         event: &MouseDownEvent,
@@ -626,9 +709,22 @@ impl GraphMatrixApp {
             return;
         }
         self.open_menu = None;
-        let local_x = event.position.x.to_f64() as f32 - self.paper_origin.0;
-        let local_y = event.position.y.to_f64() as f32 - self.paper_origin.1;
-        let layout = gm_figure::FigureLayout::compute(self.active_figure());
+        let start_win = (
+            event.position.x.to_f64() as f32,
+            event.position.y.to_f64() as f32,
+        );
+        if self.space_held || self.active_tool == Tool::Pan {
+            self.pan_drag = Some((start_win, (self.pan.0 as f64, self.pan.1 as f64)));
+            self.dragging = None;
+            self.annotation_editing = None;
+            self.selected_annotation = false;
+            cx.notify();
+            return;
+        }
+        let local_x = start_win.0 - self.paper_origin.0;
+        let local_y = start_win.1 - self.paper_origin.1;
+        let display = self.display_figure();
+        let layout = gm_figure::FigureLayout::compute(&display);
         if layout.annotation.contains(local_x, local_y) {
             self.selected_annotation = true;
             if event.click_count >= 2 {
@@ -657,23 +753,33 @@ impl GraphMatrixApp {
         if self.export_open {
             return;
         }
+        let win_x = event.position.x.to_f64() as f32;
+        let win_y = event.position.y.to_f64() as f32;
+        if let Some((start, start_pan)) = self.pan_drag {
+            let dx = win_x - start.0;
+            let dy = win_y - start.1;
+            self.pan = (start_pan.0 as f32 + dx, start_pan.1 as f32 + dy);
+            cx.notify();
+            return;
+        }
         if let Some(drag) = self.dragging.clone() {
-            let dx = event.position.x.to_f64() as f32 - drag.start_win.0;
-            let dy = event.position.y.to_f64() as f32 - drag.start_win.1;
+            let dx = win_x - drag.start_win.0;
+            let dy = win_y - drag.start_win.1;
+            let zoom = self.zoom as f64 / 100.0;
             let fig = self.active_figure_mut();
             let (x0, x1) = (fig.x_range[0], fig.x_range[1]);
             let (y0, y1) = (fig.y_range[0], fig.y_range[1]);
-            fig.annotation.x = drag.start_ann.0 + dx as f64 * (x1 - x0) / 538.0;
-            fig.annotation.y = drag.start_ann.1 - dy as f64 * (y1 - y0) / 308.0;
+            fig.annotation.x = drag.start_ann.0 + dx as f64 * ((x1 - x0) / zoom) / 538.0;
+            fig.annotation.y = drag.start_ann.1 - dy as f64 * ((y1 - y0) / zoom) / 308.0;
             self.dragging = Some(DragState {
                 moved: drag.moved || dx.abs() > 0.5 || dy.abs() > 0.5,
                 ..drag
             });
         } else if self.show_readout && self.active_tab == 0 {
-            let local_x = event.position.x.to_f64() as f32 - self.paper_origin.0;
-            let local_y = event.position.y.to_f64() as f32 - self.paper_origin.1;
-            let layout = gm_figure::FigureLayout::compute(self.active_figure());
-            let plot = layout.plot;
+            let local_x = win_x - self.paper_origin.0;
+            let local_y = win_y - self.paper_origin.1;
+            let display = self.display_figure();
+            let plot = gm_figure::FigureLayout::compute(&display).plot;
             if local_x >= plot.x
                 && local_x <= plot.right()
                 && local_y >= plot.y
@@ -681,14 +787,14 @@ impl GraphMatrixApp {
             {
                 let tx = ((local_x - plot.x) / plot.w) as f64;
                 let ty = ((plot.bottom() - local_y) / plot.h) as f64;
-                let fig = &mut self.snapshot.figure;
-                let x = fig.x_range[0] + tx * (fig.x_range[1] - fig.x_range[0]);
-                let mut y = fig.y_range[0] + ty * (fig.y_range[1] - fig.y_range[0]);
-                if let Some(signal) = fig.plots.first() {
+                let x = display.x_range[0] + tx * (display.x_range[1] - display.x_range[0]);
+                let mut y = display.y_range[0] + ty * (display.y_range[1] - display.y_range[0]);
+                if let Some(signal) = display.plots.first() {
                     if let Some(sampled) = gm_figure::sample_series(&signal.points, x) {
                         y = sampled;
                     }
                 }
+                let fig = &mut self.snapshot.figure;
                 fig.hover.active = true;
                 fig.hover.x = x;
                 fig.hover.y = y;
@@ -696,12 +802,17 @@ impl GraphMatrixApp {
                 fig.hover.y_text = format!("y = {y:.3} a.u.");
                 fig.hover.delta = y;
                 fig.hover.delta_text = format!("Δ from baseline {:+0.3}", y);
+            } else {
+                self.snapshot.figure.hover.active = false;
             }
         }
         cx.notify();
     }
 
     pub fn paper_mouse_up(&mut self, _event: &MouseUpEvent, cx: &mut Context<Self>) {
+        if self.pan_drag.take().is_some() {
+            self.status_message = Some("Figure panned — Fit (⌘0) resets view".into());
+        }
         if let Some(drag) = self.dragging.take() {
             if drag.moved {
                 self.status_message = Some("Annotation moved — layout override committed".into());
@@ -740,6 +851,7 @@ impl Render for GraphMatrixApp {
             .font_family(FONT_SANS)
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::handle_key_down))
+            .on_key_up(cx.listener(Self::handle_key_up))
             .child(self.render_menu_bar(cx))
             .child(self.render_toolbar(cx))
             .child(self.render_workspace(window, cx))

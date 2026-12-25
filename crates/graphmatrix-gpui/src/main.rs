@@ -65,6 +65,20 @@ fn parse_args() -> AppOptions {
                 }
             }
             "--no-readout" => options.show_readout = Some(false),
+            "--zoom" => {
+                if let Some(v) = args.next() {
+                    options.zoom = v.parse::<u32>().ok();
+                }
+            }
+            "--pan" => {
+                if let Some(v) = args.next() {
+                    if let Some((x, y)) = v.split_once(',') {
+                        if let (Ok(x), Ok(y)) = (x.parse::<f32>(), y.parse::<f32>()) {
+                            options.pan = Some((x, y));
+                        }
+                    }
+                }
+            }
             _ => {}
         }
     }

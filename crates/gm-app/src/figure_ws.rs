@@ -186,8 +186,7 @@ fn inspector_section_fields() -> Div {
 impl GraphMatrixApp {
     pub(crate) fn render_figure_workspace(&mut self, cx: &mut gpui::Context<Self>) -> AnyElement {
         let th = self.theme();
-        let fig = self.active_figure().clone();
-        let layout = FigureLayout::compute(&fig);
+        let fig = self.display_figure();
         let opts = FigureRenderOptions {
             selected: self.selected_annotation,
             show_readout: self.show_readout && self.active_tab == 0,
@@ -323,12 +322,31 @@ impl GraphMatrixApp {
 
         // Canvas.
         let mut canvas_area = div()
+            .id("figure-canvas")
             .flex_1()
             .min_h(px(0.0))
             .w_full()
             .relative()
             .overflow_hidden()
-            .bg(th.canvas_bg());
+            .bg(th.canvas_bg())
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, event, window, cx| {
+                    this.paper_mouse_down(event, window, cx);
+                }),
+            )
+            .on_mouse_move(cx.listener(|this, event, _window, cx| {
+                this.paper_mouse_move(event, cx);
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, event, _window, cx| {
+                    this.paper_mouse_up(event, cx);
+                }),
+            )
+            .on_scroll_wheel(cx.listener(|this, event, window, cx| {
+                this.handle_scroll(event, window, cx);
+            }));
 
         if self.show_grid {
             canvas_area = canvas_area.child(
@@ -346,34 +364,9 @@ impl GraphMatrixApp {
             .mt(px(13.0))
             .w(px(PAPER_W))
             .h(px(PAPER_H))
-            .child(render_paper(&fig, th, &opts))
-            .child(
-                div()
-                    .id("figure-paper-overlay")
-                    .absolute()
-                    .left(px(0.0))
-                    .top(px(0.0))
-                    .w(px(PAPER_W))
-                    .h(px(PAPER_H))
-                    .cursor_default()
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, event, window, cx| {
-                            this.paper_mouse_down(event, window, cx);
-                        }),
-                    )
-                    .on_mouse_move(cx.listener(|this, event, _window, cx| {
-                        this.paper_mouse_move(event, cx);
-                    }))
-                    .on_mouse_up(
-                        MouseButton::Left,
-                        cx.listener(|this, event, _window, cx| {
-                            this.paper_mouse_up(event, cx);
-                        }),
-                    ),
-            );
+            .overflow_hidden()
+            .child(render_paper(&fig, th, &opts));
 
-        let _ = layout;
         canvas_area = canvas_area.child(
             div()
                 .absolute()

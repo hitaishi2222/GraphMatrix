@@ -1,8 +1,8 @@
 //! Publication-paper figure scene renderer.
 
 use gpui::{
-    Background, Bounds, FontWeight, Hsla, IntoElement, ParentElement, PathBuilder, Pixels, Point,
-    Styled, Window, canvas, div, point, px, rgb, rgba, svg,
+    Background, Bounds, ContentMask, FontWeight, Hsla, IntoElement, ParentElement, PathBuilder,
+    Pixels, Point, Styled, Window, canvas, div, point, px, rgb, rgba, size, svg,
 };
 
 use gm_bridge::{Figure, Plot};
@@ -96,13 +96,12 @@ fn stroke_polyline(
     }
 }
 
-fn format_tick(value: f64) -> String {
-    if value.abs() < 1e-9 {
-        "0.0".into()
-    } else {
-        let s = format!("{value:.1}");
-        s.replace('-', "−")
-    }
+fn hover_in_view(fig: &Figure) -> bool {
+    fig.hover.active
+        && fig.hover.x >= fig.x_range[0]
+        && fig.hover.x <= fig.x_range[1]
+        && fig.hover.y >= fig.y_range[0]
+        && fig.hover.y <= fig.y_range[1]
 }
 
 fn paint_plot(
@@ -114,100 +113,133 @@ fn paint_plot(
 ) {
     let plot = layout.plot;
     let grid = rgb(0xE7ECF1);
-    let grid_soft = rgb(0xEDF1F5);
     let spine = rgb(0x273447);
     let hover_line = rgb(0x4C5B6D);
+    let hover_visible = opts.show_readout && hover_in_view(fig);
 
-    // Grid lines: 2 x-units vertically, 0.5 y-units horizontally.
-    let _ = grid_soft;
-    for i in 0..=5 {
-        let x = plot.x + plot.w * i as f32 / 5.0;
-        stroke_line(window, origin, (x, plot.y), (x, plot.bottom()), 1.0, grid);
-    }
-    for i in 0..=4 {
-        let y = plot.y + plot.h * i as f32 / 4.0;
-        stroke_line(window, origin, (plot.x, y), (plot.right(), y), 1.0, grid);
-    }
-
-    // Signal area: soft wash between the curve and the zero baseline.
-    if let Some(signal) = fig.plots.first() {
-        let fill_hex = hex(&signal.color, 0x0C8C93);
-        let baseline = layout.map(0.0, 0.0).1;
-        if signal.points.len() > 1 {
-            let mut builder = PathBuilder::fill();
-            let first = layout.map(signal.points[0][0], signal.points[0][1]);
-            builder.move_to(point_at(origin, first.0, baseline));
-            for p in &signal.points {
-                let (x, y) = layout.map(p[0], p[1]);
-                builder.line_to(point_at(origin, x, y));
+    let plot_bounds = Bounds {
+        origin: point_at(origin, plot.x, plot.y),
+        size: size(px(plot.w), px(plot.h)),
+    };
+    window.with_content_mask(
+        Some(ContentMask {
+            bounds: plot_bounds,
+        }),
+        |window| {
+            // Grid lines follow the active axis ticks so zoom/pan stays readable.
+            for (value, _) in &layout.x_ticks {
+                let x = layout.map(*value, 0.0).0;
+                stroke_line(window, origin, (x, plot.y), (x, plot.bottom()), 1.0, grid);
             }
-            let last = layout.map(
-                signal.points[signal.points.len() - 1][0],
-                signal.points[signal.points.len() - 1][1],
-            );
-            builder.line_to(point_at(origin, last.0, baseline));
-            builder.close();
-            if let Ok(path) = builder.build() {
-                window.paint_path(path, alpha(fill_hex, 0x12));
+            for (value, _) in &layout.y_ticks {
+                let y = layout.map(0.0, *value).1;
+                stroke_line(window, origin, (plot.x, y), (plot.right(), y), 1.0, grid);
             }
-        }
-    }
 
-    // Reference (line) plots first, then marker plots on top.
-    for (index, plot_spec) in fig.plots.iter().enumerate() {
-        if index == 0 && plot_spec.style_kind == "line+symbol" {
-            continue;
-        }
-        let color = hex(&plot_spec.color, 0xD8524F);
-        let pts: Vec<(f32, f32)> = plot_spec
-            .points
-            .iter()
-            .map(|p| layout.map(p[0], p[1]))
-            .collect();
-        stroke_polyline(
-            window,
-            origin,
-            &pts,
-            if index == 0 { 2.5 } else { 2.1 },
-            rgb(color),
-        );
-    }
-    if let Some(signal) = fig.plots.first() {
-        let color = hex(&signal.color, 0x0C8C93);
-        let pts: Vec<(f32, f32)> = signal
-            .points
-            .iter()
-            .map(|p| layout.map(p[0], p[1]))
-            .collect();
-        stroke_polyline(window, origin, &pts, 2.5, rgb(color));
-    }
+            // Signal area: soft wash between the curve and the zero baseline.
+            if let Some(signal) = fig.plots.first() {
+                let fill_hex = hex(&signal.color, 0x0C8C93);
+                let baseline = layout.map(0.0, 0.0).1;
+                if signal.points.len() > 1 {
+                    let mut builder = PathBuilder::fill();
+                    let first = layout.map(signal.points[0][0], signal.points[0][1]);
+                    builder.move_to(point_at(origin, first.0, baseline));
+                    for p in &signal.points {
+                        let (x, y) = layout.map(p[0], p[1]);
+                        builder.line_to(point_at(origin, x, y));
+                    }
+                    let last = layout.map(
+                        signal.points[signal.points.len() - 1][0],
+                        signal.points[signal.points.len() - 1][1],
+                    );
+                    builder.line_to(point_at(origin, last.0, baseline));
+                    builder.close();
+                    if let Ok(path) = builder.build() {
+                        window.paint_path(path, alpha(fill_hex, 0x12));
+                    }
+                }
+            }
 
-    // Threshold / reference lines.
-    for refline in &fig.reflines {
-        if refline.axis == "h" {
-            let y = layout.map(0.0, refline.value).1;
-            stroke_dashed(
-                window,
-                origin,
-                (plot.x, y),
-                (plot.right(), y),
-                1.1,
-                &[px(4.0), px(4.0)],
-                hover_line,
-            );
-        } else {
-            let x = layout.map(refline.value, 0.0).0;
-            stroke_dashed(
-                window,
-                origin,
-                (x, plot.y),
-                (x, plot.bottom()),
-                1.1,
-                &[px(4.0), px(4.0)],
-                hover_line,
-            );
-        }
-    }
+            // Reference (line) plots first, then the primary signal on top.
+            for (index, plot_spec) in fig.plots.iter().enumerate() {
+                if index == 0 && plot_spec.style_kind == "line+symbol" {
+                    continue;
+                }
+                let color = hex(&plot_spec.color, 0xD8524F);
+                let pts: Vec<(f32, f32)> = plot_spec
+                    .points
+                    .iter()
+                    .map(|p| layout.map(p[0], p[1]))
+                    .collect();
+                stroke_polyline(
+                    window,
+                    origin,
+                    &pts,
+                    if index == 0 { 2.5 } else { 2.1 },
+                    rgb(color),
+                );
+            }
+            if let Some(signal) = fig.plots.first() {
+                let color = hex(&signal.color, 0x0C8C93);
+                let pts: Vec<(f32, f32)> = signal
+                    .points
+                    .iter()
+                    .map(|p| layout.map(p[0], p[1]))
+                    .collect();
+                stroke_polyline(window, origin, &pts, 2.5, rgb(color));
+            }
+
+            // Threshold / reference lines.
+            for refline in &fig.reflines {
+                if refline.axis == "h" {
+                    let y = layout.map(0.0, refline.value).1;
+                    stroke_dashed(
+                        window,
+                        origin,
+                        (plot.x, y),
+                        (plot.right(), y),
+                        1.1,
+                        &[px(4.0), px(4.0)],
+                        hover_line,
+                    );
+                } else {
+                    let x = layout.map(refline.value, 0.0).0;
+                    stroke_dashed(
+                        window,
+                        origin,
+                        (x, plot.y),
+                        (x, plot.bottom()),
+                        1.1,
+                        &[px(4.0), px(4.0)],
+                        hover_line,
+                    );
+                }
+            }
+
+            // Hover guides.
+            if hover_visible {
+                let (hx, hy) = layout.hover_point;
+                stroke_dashed(
+                    window,
+                    origin,
+                    (hx, plot.y),
+                    (hx, plot.bottom()),
+                    0.9,
+                    &[px(3.0), px(3.0)],
+                    alpha(0x4C5B6D, 0x99),
+                );
+                stroke_dashed(
+                    window,
+                    origin,
+                    (plot.x, hy),
+                    (plot.right(), hy),
+                    0.9,
+                    &[px(3.0), px(3.0)],
+                    alpha(0x4C5B6D, 0x99),
+                );
+            }
+        },
+    );
 
     // Axes spines: dark left/bottom, pale top/right.
     stroke_line(
@@ -244,57 +276,48 @@ fn paint_plot(
         pale,
     );
 
-    // Minor ticks along the bottom and left edges.
+    // Ticks along the bottom and left edges, following the active domains.
     let minor = alpha(0x273447, 0x8C);
-    for i in 0..=50 {
-        let x = plot.x + plot.w * i as f32 / 50.0;
-        let (length, width) = if i % 5 == 0 { (4.5, 1.1) } else { (2.5, 0.8) };
+    for pair in layout.x_ticks.windows(2) {
+        let (a, b) = (pair[0].0, pair[1].0);
+        for k in 1..5 {
+            let value = a + (b - a) * k as f64 / 5.0;
+            let x = layout.map(value, 0.0).0;
+            stroke_line(
+                window,
+                origin,
+                (x, plot.bottom()),
+                (x, plot.bottom() + 2.5),
+                0.8,
+                minor,
+            );
+        }
+    }
+    for (value, _) in &layout.x_ticks {
+        let x = layout.map(*value, 0.0).0;
         stroke_line(
             window,
             origin,
             (x, plot.bottom()),
-            (x, plot.bottom() + length),
-            width,
+            (x, plot.bottom() + 4.5),
+            1.1,
             minor,
         );
     }
-    for i in 0..=20 {
-        let y = plot.y + plot.h * i as f32 / 20.0;
-        let (length, width) = if i % 2 == 0 { (4.5, 1.1) } else { (2.5, 0.8) };
-        stroke_line(
-            window,
-            origin,
-            (plot.x - length, y),
-            (plot.x, y),
-            width,
-            minor,
-        );
+    for pair in layout.y_ticks.windows(2) {
+        let (a, b) = (pair[0].0, pair[1].0);
+        for k in 1..5 {
+            let value = a + (b - a) * k as f64 / 5.0;
+            let y = layout.map(0.0, value).1;
+            stroke_line(window, origin, (plot.x - 2.5, y), (plot.x, y), 0.8, minor);
+        }
+    }
+    for (value, _) in &layout.y_ticks {
+        let y = layout.map(0.0, *value).1;
+        stroke_line(window, origin, (plot.x - 4.5, y), (plot.x, y), 1.1, minor);
     }
 
-    // Hover guides.
-    if opts.show_readout && fig.hover.active {
-        let (hx, hy) = layout.hover_point;
-        stroke_dashed(
-            window,
-            origin,
-            (hx, plot.y),
-            (hx, plot.bottom()),
-            0.9,
-            &[px(3.0), px(3.0)],
-            alpha(0x4C5B6D, 0x99),
-        );
-        stroke_dashed(
-            window,
-            origin,
-            (plot.x, hy),
-            (plot.right(), hy),
-            0.9,
-            &[px(3.0), px(3.0)],
-            alpha(0x4C5B6D, 0x99),
-        );
-    }
-
-    // Annotation leader line and peak dot are painted under overlay elements.
+    // Annotation leader line painted under overlay elements.
     if fig.annotation.leader {
         let peak = layout.map(fig.annotation.leader_x, fig.annotation.leader_y);
         let target = (
@@ -308,7 +331,7 @@ fn paint_plot(
 pub fn render_paper(fig: &Figure, theme: Theme, opts: &FigureRenderOptions) -> gpui::Div {
     let layout = FigureLayout::compute(fig);
     let paint_fig = fig.clone();
-    let paint_layout = layout;
+    let paint_layout = layout.clone();
     let paint_opts = opts.clone();
 
     let canvas_el = canvas(
@@ -372,21 +395,14 @@ pub fn render_paper(fig: &Figure, theme: Theme, opts: &FigureRenderOptions) -> g
         );
 
     // X ticks.
-    for (value, label) in [
-        (0.0, "0"),
-        (2.0, "2"),
-        (4.0, "4"),
-        (6.0, "6"),
-        (8.0, "8"),
-        (10.0, "10"),
-    ] {
-        let x = layout.map(value, 0.0).0;
+    for (value, label) in &layout.x_ticks {
+        let x = layout.map(*value, 0.0).0;
         paper = paper.child(
             div()
                 .absolute()
-                .left(px(x - 18.0))
+                .left(px(x - 22.0))
                 .top(px(388.0))
-                .w(px(36.0))
+                .w(px(44.0))
                 .flex()
                 .justify_center()
                 .font_family(FONT_SANS)
@@ -394,13 +410,13 @@ pub fn render_paper(fig: &Figure, theme: Theme, opts: &FigureRenderOptions) -> g
                 .font_weight(FontWeight(400.0))
                 .line_height(px(12.0))
                 .text_color(rgb(0x4C5B6D))
-                .child(label),
+                .child(label.clone()),
         );
     }
 
     // Y ticks.
-    for value in [1.0_f64, 0.5, 0.0, -0.5, -1.0] {
-        let y = layout.map(0.0, value).1;
+    for (value, label) in &layout.y_ticks {
+        let y = layout.map(0.0, *value).1;
         paper = paper.child(
             div()
                 .absolute()
@@ -414,7 +430,7 @@ pub fn render_paper(fig: &Figure, theme: Theme, opts: &FigureRenderOptions) -> g
                 .font_weight(FontWeight(400.0))
                 .line_height(px(12.0))
                 .text_color(rgb(0x4C5B6D))
-                .child(format_tick(value)),
+                .child(label.clone()),
         );
     }
 
@@ -451,7 +467,11 @@ pub fn render_paper(fig: &Figure, theme: Theme, opts: &FigureRenderOptions) -> g
 
     // Threshold label.
     for refline in &fig.reflines {
-        if refline.axis == "h" && !refline.label.is_empty() {
+        if refline.axis == "h"
+            && !refline.label.is_empty()
+            && refline.value >= fig.y_range[0]
+            && refline.value <= fig.y_range[1]
+        {
             let y = layout.map(0.0, refline.value).1;
             paper = paper.child(
                 div()
@@ -471,25 +491,39 @@ pub fn render_paper(fig: &Figure, theme: Theme, opts: &FigureRenderOptions) -> g
         }
     }
 
-    // Data markers (one every integer x on the primary signal series).
+    // Data markers on the primary signal series at readable x positions.
     if let Some(signal) = fig.plots.first() {
         let color = rgb(hex(&signal.color, 0x0C8C93));
-        for step in 0..=10 {
-            let x = step as f64;
-            if let Some(y) = sample_series(&signal.points, x) {
-                let (px_x, px_y) = layout.map(x, y);
-                paper = paper.child(
-                    div()
-                        .absolute()
-                        .left(px(px_x - 3.2))
-                        .top(px(px_y - 3.2))
-                        .size(px(6.4))
-                        .rounded_full()
-                        .bg(rgb(0xFCFCF8))
-                        .border_1()
-                        .border_color(color),
-                );
+        let x_span = (fig.x_range[1] - fig.x_range[0]).max(1e-9);
+        let step = if x_span <= 24.0 {
+            1.0
+        } else if x_span <= 60.0 {
+            2.0
+        } else {
+            5.0
+        };
+        let start = (fig.x_range[0] / step).ceil() * step;
+        let mut value = start;
+        let mut count = 0;
+        while value <= fig.x_range[1] + 1e-9 && count < 80 {
+            if let Some(y) = sample_series(&signal.points, value) {
+                if y >= fig.y_range[0] && y <= fig.y_range[1] {
+                    let (px_x, px_y) = layout.map(value, y);
+                    paper = paper.child(
+                        div()
+                            .absolute()
+                            .left(px(px_x - 3.2))
+                            .top(px(px_y - 3.2))
+                            .size(px(6.4))
+                            .rounded_full()
+                            .bg(rgb(0xFCFCF8))
+                            .border_1()
+                            .border_color(color),
+                    );
+                }
             }
+            value += step;
+            count += 1;
         }
     }
 
@@ -636,7 +670,7 @@ pub fn render_paper(fig: &Figure, theme: Theme, opts: &FigureRenderOptions) -> g
     }
 
     // Hover crosshair ring, value badges and data readout popover.
-    if opts.show_readout && fig.hover.active {
+    if opts.show_readout && hover_in_view(fig) {
         let (hx, hy) = layout.hover_point;
         paper = paper.child(
             div()
@@ -702,7 +736,7 @@ pub fn render_paper(fig: &Figure, theme: Theme, opts: &FigureRenderOptions) -> g
                     .text_size(px(9.5))
                     .font_weight(FontWeight(600.0))
                     .text_color(rgb(0xF2F6FA))
-                    .child("+0.05".to_string()),
+                    .child(format!("{:+.2}", fig.hover.y)),
             );
 
         let tip = layout.hover_readout;
