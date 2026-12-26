@@ -128,6 +128,177 @@ pub fn next_marker_token(symbol: &str) -> &'static str {
     MARKER_TOKENS[(index + 1) % MARKER_TOKENS.len()]
 }
 
+fn regular_polygon(cx: f32, cy: f32, r: f32, sides: usize, start_deg: f32) -> Vec<(f32, f32)> {
+    (0..sides)
+        .map(|i| {
+            let a = (start_deg + i as f32 * 360.0 / sides as f32).to_radians();
+            (cx + r * a.cos(), cy + r * a.sin())
+        })
+        .collect()
+}
+
+pub fn marker_polygon(shape: MarkerShape, cx: f32, cy: f32, r: f32) -> Vec<(f32, f32)> {
+    match shape {
+        MarkerShape::Circle => regular_polygon(cx, cy, r, 24, 0.0),
+        MarkerShape::Point => regular_polygon(cx, cy, r * 0.55, 16, 0.0),
+        MarkerShape::Square => {
+            let s = r * 0.82;
+            vec![
+                (cx - s, cy - s),
+                (cx + s, cy - s),
+                (cx + s, cy + s),
+                (cx - s, cy + s),
+            ]
+        }
+        MarkerShape::Pixel => {
+            let s = r * 0.45;
+            vec![
+                (cx - s, cy - s),
+                (cx + s, cy - s),
+                (cx + s, cy + s),
+                (cx - s, cy + s),
+            ]
+        }
+        MarkerShape::TriangleUp => vec![
+            (cx, cy - r),
+            (cx + r * 0.95, cy + r * 0.78),
+            (cx - r * 0.95, cy + r * 0.78),
+        ],
+        MarkerShape::TriangleDown => vec![
+            (cx, cy + r),
+            (cx + r * 0.95, cy - r * 0.78),
+            (cx - r * 0.95, cy - r * 0.78),
+        ],
+        MarkerShape::TriangleLeft => vec![
+            (cx - r, cy),
+            (cx + r * 0.78, cy - r * 0.95),
+            (cx + r * 0.78, cy + r * 0.95),
+        ],
+        MarkerShape::TriangleRight => vec![
+            (cx + r, cy),
+            (cx - r * 0.78, cy - r * 0.95),
+            (cx - r * 0.78, cy + r * 0.95),
+        ],
+        MarkerShape::Diamond => vec![
+            (cx, cy - r),
+            (cx + r * 0.85, cy),
+            (cx, cy + r),
+            (cx - r * 0.85, cy),
+        ],
+        MarkerShape::ThinDiamond => vec![
+            (cx, cy - r),
+            (cx + r * 0.5, cy),
+            (cx, cy + r),
+            (cx - r * 0.5, cy),
+        ],
+        MarkerShape::Pentagon => regular_polygon(cx, cy, r * 0.95, 5, -90.0),
+        MarkerShape::Hexagon => regular_polygon(cx, cy, r * 0.95, 6, -90.0),
+        MarkerShape::HexagonRotated => regular_polygon(cx, cy, r * 0.95, 6, 0.0),
+        MarkerShape::Octagon => regular_polygon(cx, cy, r * 0.92, 8, 22.5),
+        MarkerShape::Star => (0..10)
+            .map(|i| {
+                let a = -std::f32::consts::FRAC_PI_2
+                    + i as f32 * std::f32::consts::TAU / 10.0;
+                let radius = if i % 2 == 0 { r } else { r * 0.42 };
+                (cx + radius * a.cos(), cy + radius * a.sin())
+            })
+            .collect(),
+        MarkerShape::FilledPlus => {
+            let a = r * 0.33;
+            vec![
+                (cx - a, cy - r),
+                (cx + a, cy - r),
+                (cx + a, cy - a),
+                (cx + r, cy - a),
+                (cx + r, cy + a),
+                (cx + a, cy + a),
+                (cx + a, cy + r),
+                (cx - a, cy + r),
+                (cx - a, cy + a),
+                (cx - r, cy + a),
+                (cx - r, cy - a),
+                (cx - a, cy - a),
+            ]
+        }
+        MarkerShape::FilledCross => vec![
+            (cx - r * 0.5, cy - r),
+            (cx, cy - r * 0.5),
+            (cx + r * 0.5, cy - r),
+            (cx + r, cy - r * 0.5),
+            (cx + r * 0.5, cy),
+            (cx + r, cy + r * 0.5),
+            (cx + r * 0.5, cy + r),
+            (cx, cy + r * 0.5),
+            (cx - r * 0.5, cy + r),
+            (cx - r, cy + r * 0.5),
+            (cx - r * 0.5, cy),
+            (cx - r, cy - r * 0.5),
+        ],
+        MarkerShape::Plus
+        | MarkerShape::Cross
+        | MarkerShape::VLine
+        | MarkerShape::HLine
+        | MarkerShape::TriDownLine
+        | MarkerShape::TriUpLine
+        | MarkerShape::TriLeftLine
+        | MarkerShape::TriRightLine => Vec::new(),
+    }
+}
+
+pub fn marker_segments(
+    shape: MarkerShape,
+    cx: f32,
+    cy: f32,
+    r: f32,
+) -> Option<Vec<((f32, f32), (f32, f32))>> {
+    Some(match shape {
+        MarkerShape::Plus => vec![
+            ((cx - r, cy), (cx + r, cy)),
+            ((cx, cy - r), (cx, cy + r)),
+        ],
+        MarkerShape::Cross => {
+            let d = r * 0.8;
+            vec![
+                ((cx - d, cy - d), (cx + d, cy + d)),
+                ((cx - d, cy + d), (cx + d, cy - d)),
+            ]
+        }
+        MarkerShape::VLine => vec![((cx, cy - r), (cx, cy + r))],
+        MarkerShape::HLine => vec![((cx - r, cy), (cx + r, cy))],
+        MarkerShape::TriUpLine => vec![
+            ((cx, cy), (cx, cy - r)),
+            ((cx, cy), (cx - r * 0.8, cy + r * 0.5)),
+            ((cx, cy), (cx + r * 0.8, cy + r * 0.5)),
+        ],
+        MarkerShape::TriDownLine => vec![
+            ((cx, cy), (cx, cy + r)),
+            ((cx, cy), (cx - r * 0.8, cy - r * 0.5)),
+            ((cx, cy), (cx + r * 0.8, cy - r * 0.5)),
+        ],
+        MarkerShape::TriLeftLine => vec![
+            ((cx, cy), (cx - r, cy)),
+            ((cx, cy), (cx + r * 0.5, cy - r * 0.8)),
+            ((cx, cy), (cx + r * 0.5, cy + r * 0.8)),
+        ],
+        MarkerShape::TriRightLine => vec![
+            ((cx, cy), (cx + r, cy)),
+            ((cx, cy), (cx - r * 0.5, cy - r * 0.8)),
+            ((cx, cy), (cx - r * 0.5, cy + r * 0.8)),
+        ],
+        _ => return None,
+    })
+}
+
+pub fn marker_is_solid(shape: MarkerShape) -> bool {
+    matches!(
+        shape,
+        MarkerShape::Point
+            | MarkerShape::Pixel
+            | MarkerShape::FilledPlus
+            | MarkerShape::FilledCross
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

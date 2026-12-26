@@ -44,6 +44,7 @@ _LINESTYLES = {
     "solid": "-",
     "dash": "--",
     "dot": ":",
+    "double-dash": (0, (7, 3, 7, 7)),
     "dashdot": "-.",
     "longdash": (0, (8, 3)),
 }

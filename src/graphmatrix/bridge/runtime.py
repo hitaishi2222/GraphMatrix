@@ -613,6 +613,11 @@ class BridgeRuntime:
                         "legend": spec.legend or spec.y,
                         "color": color.upper(),
                         "symbol": spec.symbol,
+                        "line_width": float(getattr(spec, "line_width", 2.0) or 2.0),
+                        "symbol_size": float(getattr(spec, "symbol_size", 7.0) or 7.0),
+                        "line_style": str(
+                            getattr(spec, "line_style", "solid") or "solid"
+                        ),
                         "points": [
                             [float(x), float(y)]
                             for x, y in zip(xs[::step], ys[::step], strict=False)
@@ -1289,6 +1294,20 @@ class BridgeRuntime:
             fields["color"] = str(params.get("color") or "")
         if "symbol" in params:
             fields["symbol"] = str(params.get("symbol") or "")
+        if "line_width" in params:
+            with contextlib.suppress(TypeError, ValueError):
+                fields["line_width"] = max(0.1, min(50.0, float(params["line_width"])))
+        if "symbol_size" in params:
+            with contextlib.suppress(TypeError, ValueError):
+                fields["symbol_size"] = max(
+                    1.0, min(80.0, float(params["symbol_size"]))
+                )
+        if "line_style" in params:
+            from graphmatrix.core.model import LINE_STYLES
+
+            style_name = str(params.get("line_style") or "solid")
+            if style_name in LINE_STYLES:
+                fields["line_style"] = style_name
         graph = self.state.active_graph
         if graph is not None:
             try:
@@ -1311,6 +1330,12 @@ class BridgeRuntime:
                     plots[index]["color"] = fields["color"]
                 if "symbol" in fields:
                     plots[index]["symbol"] = fields["symbol"]
+                if "line_width" in fields:
+                    plots[index]["line_width"] = fields["line_width"]
+                if "symbol_size" in fields:
+                    plots[index]["symbol_size"] = fields["symbol_size"]
+                if "line_style" in fields:
+                    plots[index]["line_style"] = fields["line_style"]
             legend = self.demo["figure"]["legend"]
             if 0 <= index < len(legend):
                 if "legend" in fields:

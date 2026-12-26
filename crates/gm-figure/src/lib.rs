@@ -4,12 +4,15 @@
 pub mod layout;
 pub mod marker;
 pub mod math;
+pub mod svg;
 pub mod view;
 
 pub use layout::{
-    FigureLayout, FigureStyle, PAPER_H, PAPER_W, PLOT_H, PLOT_W, PLOT_X, PLOT_Y, Rect,
-    figure_style, map_data, nearest_point, paper_size, sample_series, unmap_data, view_figure,
+    FigureLayout, FigureStyle, LINE_STYLE_OPTIONS, PAPER_H, PAPER_W, PLOT_H, PLOT_W, PLOT_X,
+    PLOT_Y, Rect, figure_font_name, figure_style, line_style_dashes, line_style_label, map_data,
+    nearest_point, paper_size, sample_series, unmap_data, view_figure,
 };
+pub use svg::{SvgOptions, figure_svg};
 pub use marker::{MARKER_TOKENS, MarkerShape, marker_shape, marker_token, next_marker_token};
 pub use math::render_math;
 pub use view::{

@@ -9,8 +9,12 @@ use gm_ui::px;
 use gm_bridge::{Figure, Plot};
 use gm_ui::{FONT_MONO, FONT_SANS, Theme};
 
-use crate::layout::{FigureLayout, Rect, figure_style, sample_series};
-use crate::marker::{MarkerShape, marker_shape};
+use crate::layout::{
+    FigureLayout, Rect, figure_font_name, figure_style, line_style_dashes, sample_series,
+};
+use crate::marker::{
+    MarkerShape, marker_is_solid, marker_polygon, marker_segments, marker_shape,
+};
 use crate::math::render_math;
 
 #[derive(Clone, Debug)]
@@ -21,6 +25,7 @@ pub struct FigureRenderOptions {
     pub edit_text: Option<String>,
     pub handle_labels: bool,
     pub page_scale: f32,
+    pub transparent: bool,
 }
 
 impl Default for FigureRenderOptions {
@@ -32,6 +37,7 @@ impl Default for FigureRenderOptions {
             edit_text: None,
             handle_labels: false,
             page_scale: 1.0,
+            transparent: false,
         }
     }
 }
@@ -40,16 +46,8 @@ fn hex(value: &str, fallback: u32) -> u32 {
     u32::from_str_radix(value.trim_start_matches('#'), 16).unwrap_or(fallback)
 }
 
-fn is_mono_font(font: &str) -> bool {
-    font.to_ascii_lowercase().contains("mono")
-}
-
-fn figure_font(font: &str) -> &'static str {
-    if is_mono_font(font) {
-        FONT_MONO
-    } else {
-        FONT_SANS
-    }
+fn figure_font(font: &str) -> String {
+    figure_font_name(font)
 }
 
 fn alpha(hex_color: u32, a: u8) -> gpui::Rgba {
@@ -100,10 +98,25 @@ fn stroke_polyline(
     width: f32,
     color: impl Into<Background>,
 ) {
+    stroke_polyline_styled(window, origin, points, width, None, color);
+}
+
+fn stroke_polyline_styled(
+    window: &mut Window,
+    origin: Point<Pixels>,
+    points: &[(f32, f32)],
+    width: f32,
+    dashes: Option<&[f32]>,
+    color: impl Into<Background>,
+) {
     if points.len() < 2 {
         return;
     }
     let mut builder = PathBuilder::stroke(px(width));
+    if let Some(dash) = dashes {
+        let pattern: Vec<Pixels> = dash.iter().map(|v| px(*v)).collect();
+        builder = builder.dash_array(&pattern);
+    }
     builder.move_to(point_at(origin, points[0].0, points[0].1));
     for p in &points[1..] {
         builder.line_to(point_at(origin, p.0, p.1));
@@ -127,42 +140,7 @@ pub fn paint_marker_at(
     let cx = center.x.to_f64() as f32;
     let cy = center.y.to_f64() as f32;
     let r = radius.to_f64().max(1.0) as f32;
-    let line_segments: Option<Vec<((f32, f32), (f32, f32))>> = match shape {
-        MarkerShape::Plus => Some(vec![
-            ((cx - r, cy), (cx + r, cy)),
-            ((cx, cy - r), (cx, cy + r)),
-        ]),
-        MarkerShape::Cross => {
-            let d = r * 0.8;
-            Some(vec![
-                ((cx - d, cy - d), (cx + d, cy + d)),
-                ((cx - d, cy + d), (cx + d, cy - d)),
-            ])
-        }
-        MarkerShape::VLine => Some(vec![((cx, cy - r), (cx, cy + r))]),
-        MarkerShape::HLine => Some(vec![((cx - r, cy), (cx + r, cy))]),
-        MarkerShape::TriUpLine => Some(vec![
-            ((cx, cy), (cx, cy - r)),
-            ((cx, cy), (cx - r * 0.8, cy + r * 0.5)),
-            ((cx, cy), (cx + r * 0.8, cy + r * 0.5)),
-        ]),
-        MarkerShape::TriDownLine => Some(vec![
-            ((cx, cy), (cx, cy + r)),
-            ((cx, cy), (cx - r * 0.8, cy - r * 0.5)),
-            ((cx, cy), (cx + r * 0.8, cy - r * 0.5)),
-        ]),
-        MarkerShape::TriLeftLine => Some(vec![
-            ((cx, cy), (cx - r, cy)),
-            ((cx, cy), (cx + r * 0.5, cy - r * 0.8)),
-            ((cx, cy), (cx + r * 0.5, cy + r * 0.8)),
-        ]),
-        MarkerShape::TriRightLine => Some(vec![
-            ((cx, cy), (cx + r, cy)),
-            ((cx, cy), (cx - r * 0.5, cy - r * 0.8)),
-            ((cx, cy), (cx - r * 0.5, cy + r * 0.8)),
-        ]),
-        _ => None,
-    };
+    let line_segments = marker_segments(shape, cx, cy, r);
     if let Some(segments) = line_segments {
         for (a, b) in segments {
             let mut builder = PathBuilder::stroke(stroke_w);
@@ -175,14 +153,7 @@ pub fn paint_marker_at(
         return;
     }
     let pts = marker_polygon(shape, cx, cy, r);
-    let solid = matches!(
-        shape,
-        MarkerShape::Point
-            | MarkerShape::Pixel
-            | MarkerShape::FilledPlus
-            | MarkerShape::FilledCross
-    );
-    let poly_fill = if solid { color } else { fill };
+    let poly_fill = if marker_is_solid(shape) { color } else { fill };
     let mut fill_builder = PathBuilder::fill();
     for (i, (x, y)) in pts.iter().enumerate() {
         if i == 0 {
@@ -227,123 +198,6 @@ pub fn paint_marker_in_bounds(
     );
     let radius = px(w.min(h) * 0.34);
     paint_marker_at(window, center, radius, shape, color, fill, px(width));
-}
-
-fn regular_polygon(cx: f32, cy: f32, r: f32, sides: usize, start_deg: f32) -> Vec<(f32, f32)> {
-    (0..sides)
-        .map(|i| {
-            let a = (start_deg + i as f32 * 360.0 / sides as f32).to_radians();
-            (cx + r * a.cos(), cy + r * a.sin())
-        })
-        .collect()
-}
-
-fn marker_polygon(shape: MarkerShape, cx: f32, cy: f32, r: f32) -> Vec<(f32, f32)> {
-    match shape {
-        MarkerShape::Circle => regular_polygon(cx, cy, r, 24, 0.0),
-        MarkerShape::Point => regular_polygon(cx, cy, r * 0.55, 16, 0.0),
-        MarkerShape::Square => {
-            let s = r * 0.82;
-            vec![
-                (cx - s, cy - s),
-                (cx + s, cy - s),
-                (cx + s, cy + s),
-                (cx - s, cy + s),
-            ]
-        }
-        MarkerShape::Pixel => {
-            let s = r * 0.45;
-            vec![
-                (cx - s, cy - s),
-                (cx + s, cy - s),
-                (cx + s, cy + s),
-                (cx - s, cy + s),
-            ]
-        }
-        MarkerShape::TriangleUp => vec![
-            (cx, cy - r),
-            (cx + r * 0.95, cy + r * 0.78),
-            (cx - r * 0.95, cy + r * 0.78),
-        ],
-        MarkerShape::TriangleDown => vec![
-            (cx, cy + r),
-            (cx + r * 0.95, cy - r * 0.78),
-            (cx - r * 0.95, cy - r * 0.78),
-        ],
-        MarkerShape::TriangleLeft => vec![
-            (cx - r, cy),
-            (cx + r * 0.78, cy - r * 0.95),
-            (cx + r * 0.78, cy + r * 0.95),
-        ],
-        MarkerShape::TriangleRight => vec![
-            (cx + r, cy),
-            (cx - r * 0.78, cy - r * 0.95),
-            (cx - r * 0.78, cy + r * 0.95),
-        ],
-        MarkerShape::Diamond => vec![
-            (cx, cy - r),
-            (cx + r * 0.85, cy),
-            (cx, cy + r),
-            (cx - r * 0.85, cy),
-        ],
-        MarkerShape::ThinDiamond => vec![
-            (cx, cy - r),
-            (cx + r * 0.5, cy),
-            (cx, cy + r),
-            (cx - r * 0.5, cy),
-        ],
-        MarkerShape::Pentagon => regular_polygon(cx, cy, r * 0.95, 5, -90.0),
-        MarkerShape::Hexagon => regular_polygon(cx, cy, r * 0.95, 6, -90.0),
-        MarkerShape::HexagonRotated => regular_polygon(cx, cy, r * 0.95, 6, 0.0),
-        MarkerShape::Octagon => regular_polygon(cx, cy, r * 0.92, 8, 22.5),
-        MarkerShape::Star => (0..10)
-            .map(|i| {
-                let a = -std::f32::consts::FRAC_PI_2
-                    + i as f32 * std::f32::consts::TAU / 10.0;
-                let radius = if i % 2 == 0 { r } else { r * 0.42 };
-                (cx + radius * a.cos(), cy + radius * a.sin())
-            })
-            .collect(),
-        MarkerShape::FilledPlus => {
-            let a = r * 0.33;
-            vec![
-                (cx - a, cy - r),
-                (cx + a, cy - r),
-                (cx + a, cy - a),
-                (cx + r, cy - a),
-                (cx + r, cy + a),
-                (cx + a, cy + a),
-                (cx + a, cy + r),
-                (cx - a, cy + r),
-                (cx - a, cy + a),
-                (cx - r, cy + a),
-                (cx - r, cy - a),
-                (cx - a, cy - a),
-            ]
-        }
-        MarkerShape::FilledCross => vec![
-            (cx - r * 0.5, cy - r),
-            (cx, cy - r * 0.5),
-            (cx + r * 0.5, cy - r),
-            (cx + r, cy - r * 0.5),
-            (cx + r * 0.5, cy),
-            (cx + r, cy + r * 0.5),
-            (cx + r * 0.5, cy + r),
-            (cx, cy + r * 0.5),
-            (cx - r * 0.5, cy + r),
-            (cx - r, cy + r * 0.5),
-            (cx - r * 0.5, cy),
-            (cx - r, cy - r * 0.5),
-        ],
-        MarkerShape::Plus
-        | MarkerShape::Cross
-        | MarkerShape::VLine
-        | MarkerShape::HLine
-        | MarkerShape::TriDownLine
-        | MarkerShape::TriUpLine
-        | MarkerShape::TriLeftLine
-        | MarkerShape::TriRightLine => Vec::new(),
-    }
 }
 
 fn plot_marker_shape(entry_symbol: bool, plot: Option<&Plot>) -> Option<MarkerShape> {
@@ -461,7 +315,17 @@ fn paint_plot(
                     .iter()
                     .map(|p| layout.map(p[0], p[1]))
                     .collect();
-                stroke_polyline(window, origin, &pts, 2.1 * line_scale * z, rgb(color));
+                let width = plot_spec.line_width.clamp(0.25, 30.0) as f32 * line_scale * z;
+                let dashes: Option<Vec<f32>> = line_style_dashes(&plot_spec.line_style)
+                    .map(|pattern| pattern.iter().map(|v| v * z).collect());
+                stroke_polyline_styled(
+                    window,
+                    origin,
+                    &pts,
+                    width,
+                    dashes.as_deref(),
+                    rgb(color),
+                );
             }
             if let Some(signal) = fig.plots.first().filter(|p| !p.hidden) {
                 let color = hex(&signal.color, 0x0C8C93);
@@ -470,7 +334,17 @@ fn paint_plot(
                     .iter()
                     .map(|p| layout.map(p[0], p[1]))
                     .collect();
-                stroke_polyline(window, origin, &pts, 2.5 * line_scale * z, rgb(color));
+                let width = signal.line_width.clamp(0.25, 30.0) as f32 * line_scale * z;
+                let dashes: Option<Vec<f32>> = line_style_dashes(&signal.line_style)
+                    .map(|pattern| pattern.iter().map(|v| v * z).collect());
+                stroke_polyline_styled(
+                    window,
+                    origin,
+                    &pts,
+                    width,
+                    dashes.as_deref(),
+                    rgb(color),
+                );
             }
 
             // Data markers: one species per visible plot, sampled at readable x.
@@ -495,10 +369,14 @@ fn paint_plot(
                     if let Some(y) = sample_series(&plot_spec.points, value) {
                         if y >= fig.y_range[0] && y <= fig.y_range[1] {
                             let (px_x, px_y) = layout.map(value, y);
+                            let radius = (plot_spec.symbol_size.clamp(1.0, 80.0) as f32
+                                * 0.46
+                                * z)
+                                .max(1.2 * z);
                             paint_marker_at(
                                 window,
                                 point_at(origin, px_x, px_y),
-                                px(3.2 * z),
+                                px(radius),
                                 shape,
                                 color,
                                 fill,
@@ -706,10 +584,12 @@ pub fn render_paper(fig: &Figure, _theme: Theme, opts: &FigureRenderOptions) -> 
         .relative()
         .w(px(paper_w))
         .h(px(paper_h))
-        .bg(rgb(style.paper_bg))
         .rounded(px(3.0 * z))
         .shadow_lg()
         .child(canvas_el);
+    if !opts.transparent {
+        paper = paper.bg(rgb(style.paper_bg));
+    }
 
     // Title + subtitle (optional).
     if fig.show_title && !fig.title.trim().is_empty() {
@@ -815,18 +695,18 @@ pub fn render_paper(fig: &Figure, _theme: Theme, opts: &FigureRenderOptions) -> 
     if fig.show_y_axis {
         let y_label_pt = style.label_pt;
         let y_label_text = render_math(&fig.y_label);
-        let y_label_mono = is_mono_font(&fig.label_font);
-        let y_label_w = gm_ui::text_outline::measure_text_width_styled(
+        let y_label_family = figure_font_name(&fig.label_font);
+        let y_label_w = gm_ui::text_outline::measure_text_width_for_family(
             &y_label_text,
             y_label_pt,
             600,
-            y_label_mono,
+            &y_label_family,
         ) * z;
-        let y_label_path = gm_ui::text_outline::rotated_text_path_styled(
+        let y_label_path = gm_ui::text_outline::rotated_text_path_for_family(
             &y_label_text,
             y_label_pt,
             600,
-            y_label_mono,
+            &y_label_family,
         );
         paper = paper.child(
             svg()

@@ -124,6 +124,18 @@ fn default_legend_opacity() -> f64 {
     0.8
 }
 
+fn default_plot_line_width() -> f64 {
+    2.0
+}
+
+fn default_plot_symbol_size() -> f64 {
+    7.0
+}
+
+fn default_plot_line_style() -> String {
+    "solid".into()
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Figure {
     #[serde(default)]
@@ -234,7 +246,7 @@ pub struct Annotation {
     pub leader_y: f64,
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Plot {
     #[serde(default)]
     pub name: String,
@@ -254,6 +266,31 @@ pub struct Plot {
     pub hidden: bool,
     #[serde(default)]
     pub fill: bool,
+    #[serde(default = "default_plot_line_width")]
+    pub line_width: f64,
+    #[serde(default = "default_plot_symbol_size")]
+    pub symbol_size: f64,
+    #[serde(default = "default_plot_line_style")]
+    pub line_style: String,
+}
+
+impl Default for Plot {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            style: String::new(),
+            style_kind: String::new(),
+            legend: String::new(),
+            color: String::new(),
+            symbol: String::new(),
+            points: Vec::new(),
+            hidden: false,
+            fill: false,
+            line_width: default_plot_line_width(),
+            symbol_size: default_plot_symbol_size(),
+            line_style: default_plot_line_style(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]

@@ -34,7 +34,14 @@ def test_plot_spec_line_style_roundtrip():
 
 
 def test_line_styles_cover_the_presets():
-    assert set(LINE_STYLES) == {"solid", "dash", "dot", "dashdot", "longdash"}
+    assert set(LINE_STYLES) == {
+        "solid",
+        "dash",
+        "dot",
+        "double-dash",
+        "dashdot",
+        "longdash",
+    }
 
 
 def test_layer_reference_lines_roundtrip():

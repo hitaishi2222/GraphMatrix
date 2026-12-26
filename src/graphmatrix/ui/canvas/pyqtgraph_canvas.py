@@ -27,6 +27,7 @@ _PEN_STYLES = {
     "solid": Qt.PenStyle.SolidLine,
     "dash": Qt.PenStyle.DashLine,
     "dot": Qt.PenStyle.DotLine,
+    "double-dash": Qt.PenStyle.DashDotDotLine,
     "dashdot": Qt.PenStyle.DashDotLine,
     "longdash": Qt.PenStyle.DashDotDotLine,
 }

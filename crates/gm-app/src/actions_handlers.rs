@@ -5,9 +5,9 @@ use gm_bridge::Plot;
 use serde_json::{Value, json};
 
 use crate::{
-    Act, COLOR_PRESETS, ColorPickerState, ColorTarget, EditTarget, FormAction, FormField,
-    GraphMatrixApp, InfoModal, MarkerPickerState, Modal, ModalForm, PickerAction, PickerModal,
-    Workspace,
+    Act, COLOR_PRESETS, ColorPickerState, ColorTarget, EditTarget, FontPickerState, FormAction,
+    FormField, GraphMatrixApp, InfoModal, MarkerPickerState, Modal, ModalForm, PickerAction,
+    PickerModal, Workspace,
 };
 use crate::actions::{normalize_hex_color, palette_items};
 
@@ -669,6 +669,9 @@ impl GraphMatrixApp {
                                         color: "6B5BE0".into(),
                                         symbol: "circle".into(),
                                         points: pts.clone(),
+line_width: 2.0,
+                                        symbol_size: 7.0,
+                                        line_style: "solid".into(),
                                         hidden: false,
                                         fill: false,
                                     });
@@ -1153,6 +1156,9 @@ impl GraphMatrixApp {
                 _ => None,
             };
         }
+        if let Some(picker) = &self.font_picker {
+            return Some(("font.query".into(), picker.query.clone()));
+        }
         if let Some(picker) = &self.color_picker {
             return Some(("color.hex".into(), picker.hex.clone()));
         }
@@ -1235,6 +1241,11 @@ impl GraphMatrixApp {
                         }
                         _ => {}
                     }
+                } else if let Some(picker) = self.font_picker.as_mut() {
+                    if picker.query != value {
+                        picker.query = value;
+                        picker.scroll = 0;
+                    }
                 } else if let Some(picker) = self.color_picker.as_mut() {
                     if picker.hex != value {
                         picker.hex = value;
@@ -1257,6 +1268,9 @@ impl GraphMatrixApp {
             gm_ui::TextInputEvent::PressEnter { .. } => {
                 if self.modal.is_some() {
                     self.submit_current_modal(cx);
+                } else if self.font_picker.is_some() {
+                    self.pick_first_font();
+                    cx.notify();
                 } else if self.color_picker.is_some() {
                     self.commit_color_picker(cx);
                 } else if self.annotation_editing.is_some() {
@@ -1439,6 +1453,16 @@ impl GraphMatrixApp {
         }
         if id.starts_with("color.") {
             self.handle_color_action(id, cx);
+            cx.notify();
+            return;
+        }
+        if id == "font.close" {
+            self.font_picker = None;
+            cx.notify();
+            return;
+        }
+        if id.starts_with("font.") {
+            self.handle_font_action(id, cx);
             cx.notify();
             return;
         }
@@ -2522,6 +2546,84 @@ impl GraphMatrixApp {
         }
     }
 
+    pub(crate) fn open_font_picker(&mut self, target: crate::QuickTarget, position: Option<(f32, f32)>) {
+        self.editing = None;
+        self.annotation_editing = None;
+        self.quick_settings = None;
+        self.context_menu = None;
+        self.color_picker = None;
+        self.marker_picker = None;
+        self.font_picker = Some(FontPickerState {
+            position,
+            target,
+            query: String::new(),
+            scroll: 0,
+        });
+        self.status_message = Some("Pick a font".into());
+    }
+
+    pub(crate) fn apply_font(&mut self, target: &crate::QuickTarget, family: &str) {
+        let key = match target {
+            crate::QuickTarget::Title => "title_font",
+            crate::QuickTarget::Subtitle => "subtitle_font",
+            crate::QuickTarget::XTicks | crate::QuickTarget::YTicks => "tick_font",
+            crate::QuickTarget::XLabel | crate::QuickTarget::YLabel => "label_font",
+            _ => return,
+        };
+        {
+            let fig = self.active_figure_mut();
+            match target {
+                crate::QuickTarget::Title => fig.title_font = family.to_string(),
+                crate::QuickTarget::Subtitle => fig.subtitle_font = family.to_string(),
+                crate::QuickTarget::XTicks | crate::QuickTarget::YTicks => {
+                    fig.tick_font = family.to_string()
+                }
+                crate::QuickTarget::XLabel | crate::QuickTarget::YLabel => {
+                    fig.label_font = family.to_string()
+                }
+                _ => return,
+            }
+        }
+        self.bridge_best_effort("graph.apply", json!({"fields": {key: family}}));
+        self.mark_dirty();
+        self.status_message = Some(format!("Font → {family}"));
+    }
+
+    pub(crate) fn handle_font_action(&mut self, id: &str, cx: &mut Context<Self>) {
+        if let Some(rest) = id.strip_prefix("font.pick:") {
+            let Ok(index) = rest.parse::<usize>() else {
+                return;
+            };
+            let Some(family) = self.available_fonts.get(index).cloned() else {
+                return;
+            };
+            let Some(target) = self.font_picker.as_ref().map(|p| p.target.clone()) else {
+                return;
+            };
+            self.apply_font(&target, &family);
+            self.font_picker = None;
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn pick_first_font(&mut self) {
+        let Some(picker) = self.font_picker.clone() else {
+            return;
+        };
+        let query = picker.query.trim().to_lowercase();
+        let Some(index) = self
+            .available_fonts
+            .iter()
+            .position(|name| query.is_empty() || name.to_lowercase().contains(&query))
+        else {
+            return;
+        };
+        if let Some(family) = self.available_fonts.get(index).cloned() {
+            self.apply_font(&picker.target, &family);
+            self.font_picker = None;
+        }
+    }
+
     pub(crate) fn open_color_picker(
         &mut self,
         target: ColorTarget,
@@ -2548,6 +2650,7 @@ impl GraphMatrixApp {
         self.quick_settings = None;
         self.context_menu = None;
         self.marker_picker = None;
+        self.font_picker = None;
         self.color_picker = Some(ColorPickerState {
             position,
             target,
@@ -2681,6 +2784,7 @@ impl GraphMatrixApp {
         self.quick_settings = None;
         self.context_menu = None;
         self.color_picker = None;
+        self.font_picker = None;
         self.marker_picker = Some(MarkerPickerState {
             position,
             plot_index,
@@ -2718,6 +2822,25 @@ impl GraphMatrixApp {
         ));
     }
 
+    pub(crate) fn apply_plot_line_style(&mut self, idx: usize, style: &str) {
+        let Some((token, label)) = gm_figure::LINE_STYLE_OPTIONS
+            .iter()
+            .find(|(token, _)| *token == style)
+            .copied()
+        else {
+            return;
+        };
+        if let Some(plot) = self.active_figure_mut().plots.get_mut(idx) {
+            plot.line_style = token.to_string();
+        }
+        self.bridge_best_effort(
+            "graph.update_plot",
+            json!({"index": idx, "line_style": token}),
+        );
+        self.mark_dirty();
+        self.status_message = Some(format!("Line style → {label}"));
+    }
+
     pub(crate) fn handle_marker_action(&mut self, id: &str, _cx: &mut Context<Self>) {
         let Some(picker) = self.marker_picker.clone() else {
             return;
@@ -2737,37 +2860,26 @@ impl GraphMatrixApp {
             return;
         };
         let target = qs.target;
+        if action == "quick.series_line_menu" {
+            if matches!(target, crate::QuickTarget::PlotSeries(_)) {
+                if let Some(open) = self.quick_settings.as_mut() {
+                    open.line_menu_open = !open.line_menu_open;
+                }
+            }
+            return;
+        }
+        if let Some(token) = action.strip_prefix("quick.series_line:") {
+            if let crate::QuickTarget::PlotSeries(idx) = target {
+                self.apply_plot_line_style(idx, token);
+                if let Some(open) = self.quick_settings.as_mut() {
+                    open.line_menu_open = false;
+                }
+            }
+            return;
+        }
         match action {
-            "quick.font_toggle" => {
-                let key = match target {
-                    crate::QuickTarget::Title => "title_font",
-                    crate::QuickTarget::Subtitle => "subtitle_font",
-                    crate::QuickTarget::XTicks | crate::QuickTarget::YTicks => "tick_font",
-                    crate::QuickTarget::XLabel | crate::QuickTarget::YLabel => "label_font",
-                    _ => return,
-                };
-                let value = {
-                    let fig = self.active_figure_mut();
-                    let font = match target {
-                        crate::QuickTarget::Title => &mut fig.title_font,
-                        crate::QuickTarget::Subtitle => &mut fig.subtitle_font,
-                        crate::QuickTarget::XTicks | crate::QuickTarget::YTicks => {
-                            &mut fig.tick_font
-                        }
-                        crate::QuickTarget::XLabel | crate::QuickTarget::YLabel => {
-                            &mut fig.label_font
-                        }
-                        _ => return,
-                    };
-                    *font = if font.to_ascii_lowercase().contains("mono") {
-                        "Inter".into()
-                    } else {
-                        "JetBrains Mono".into()
-                    };
-                    font.clone()
-                };
-                self.bridge_best_effort("graph.apply", json!({"fields": {key: value}}));
-                self.mark_dirty();
+            "quick.font_picker" => {
+                self.open_font_picker(target, Some((qs.x + 258.0, qs.y + 34.0)));
             }
             "quick.size_down" | "quick.size_up" => {
                 let style = gm_figure::figure_style(self.active_figure());
@@ -2840,6 +2952,50 @@ impl GraphMatrixApp {
             "quick.series_symbol" => {
                 if let crate::QuickTarget::PlotSeries(idx) = target {
                     self.open_marker_picker(idx, Some((qs.x + 258.0, qs.y + 34.0)));
+                }
+            }
+            "quick.series_size_down" | "quick.series_size_up" => {
+                if let crate::QuickTarget::PlotSeries(idx) = target {
+                    let delta = if action == "quick.series_size_up" { 1.0 } else { -1.0 };
+                    let Some(value) = self
+                        .active_figure_mut()
+                        .plots
+                        .get_mut(idx)
+                        .map(|plot| {
+                            plot.symbol_size = (plot.symbol_size + delta).clamp(1.0, 40.0);
+                            plot.symbol_size
+                        })
+                    else {
+                        return;
+                    };
+                    self.bridge_best_effort(
+                        "graph.update_plot",
+                        json!({"index": idx, "symbol_size": value}),
+                    );
+                    self.mark_dirty();
+                    self.status_message = Some(format!("Marker size → {value:.1}"));
+                }
+            }
+            "quick.series_width_down" | "quick.series_width_up" => {
+                if let crate::QuickTarget::PlotSeries(idx) = target {
+                    let delta = if action == "quick.series_width_up" { 0.5 } else { -0.5 };
+                    let Some(value) = self
+                        .active_figure_mut()
+                        .plots
+                        .get_mut(idx)
+                        .map(|plot| {
+                            plot.line_width = (plot.line_width + delta).clamp(0.5, 20.0);
+                            plot.line_width
+                        })
+                    else {
+                        return;
+                    };
+                    self.bridge_best_effort(
+                        "graph.update_plot",
+                        json!({"index": idx, "line_width": value}),
+                    );
+                    self.mark_dirty();
+                    self.status_message = Some(format!("Line width → {value:.1}"));
                 }
             }
             "quick.series_toggle" => {

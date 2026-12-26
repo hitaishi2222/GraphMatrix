@@ -2,6 +2,48 @@
 
 use gm_bridge::{Figure, Plot};
 
+/// Resolve a stored font setting to a CSS / GPUI family name.
+pub fn figure_font_name(font: &str) -> String {
+    let trimmed = font.trim();
+    if trimmed.is_empty() {
+        "Inter".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+/// Line dash presets offered by the plot quick settings dropdown.
+pub const LINE_STYLE_OPTIONS: [(&str, &str); 6] = [
+    ("solid", "Solid"),
+    ("dash", "Dashed"),
+    ("dot", "Dotted"),
+    ("double-dash", "Double dashed"),
+    ("dashdot", "Dot-dash"),
+    ("longdash", "Long dashed"),
+];
+
+/// Dash/gap lengths in paper pixels for a line-style token (`None` = solid).
+pub fn line_style_dashes(style: &str) -> Option<&'static [f32]> {
+    match style.trim().to_ascii_lowercase().as_str() {
+        "solid" | "" => None,
+        "dash" | "dashed" => Some(&[9.0, 5.0]),
+        "dot" | "dotted" => Some(&[2.0, 4.0]),
+        "double-dash" | "double_dash" | "doubledash" => Some(&[7.0, 3.0, 7.0, 7.0]),
+        "dashdot" | "dot-dash" | "dot_dash" => Some(&[9.0, 4.0, 2.0, 4.0]),
+        "longdash" | "long-dash" => Some(&[16.0, 6.0]),
+        _ => None,
+    }
+}
+
+pub fn line_style_label(style: &str) -> &'static str {
+    let key = style.trim().to_ascii_lowercase();
+    LINE_STYLE_OPTIONS
+        .iter()
+        .find(|(token, _)| *token == key)
+        .map(|(_, label)| *label)
+        .unwrap_or("Solid")
+}
+
 pub const PAPER_W: f32 = 660.0;
 pub const PAPER_H: f32 = 440.0;
 pub const PLOT_X: f32 = 76.0;
@@ -697,5 +739,21 @@ mod tests {
         fig.show_subtitle = true;
         let back = FigureLayout::compute(&fig);
         assert_eq!(back.plot, base.plot);
+    }
+
+    #[test]
+    fn line_style_presets_have_visual_dash_patterns() {
+        assert_eq!(LINE_STYLE_OPTIONS.len(), 6);
+        assert_eq!(line_style_dashes("solid"), None);
+        assert_eq!(line_style_label("double-dash"), "Double dashed");
+        for (token, _) in LINE_STYLE_OPTIONS {
+            if token != "solid" {
+                assert!(line_style_dashes(token).is_some(), "{token} needs a pattern");
+            }
+        }
+        assert_ne!(
+            line_style_dashes("dash"),
+            line_style_dashes("double-dash")
+        );
     }
 }

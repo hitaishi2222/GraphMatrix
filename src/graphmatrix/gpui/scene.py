@@ -32,11 +32,12 @@ from .layout import (
 
 _SELECTION_KINDS = {"title", "label", "annotation", "legend"}
 _HANDLE_NAMES = ("nw", "n", "ne", "e", "se", "s", "sw", "w")
-_LINE_STYLES = ("solid", "dash", "dot", "dashdot", "longdash")
+_LINE_STYLES = ("solid", "dash", "dot", "double-dash", "dashdot", "longdash")
 _DASH_PATTERNS = {
     "solid": None,
     "dash": (9.0, 5.0),
     "dot": (2.0, 4.0),
+    "double-dash": (7.0, 3.0, 7.0, 7.0),
     "dashdot": (9.0, 4.0, 2.0, 4.0),
     "longdash": (16.0, 6.0),
 }

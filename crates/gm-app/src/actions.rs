@@ -484,51 +484,37 @@ impl GraphMatrixApp {
             .get(self.export_format)
             .map(|f| f.id.clone())
             .unwrap_or_else(|| "png".into());
-        let mut path = self.snapshot.export.save_to.clone();
-        if !path.contains('.') {
-            path = format!("{path}.{fmt_id}");
+        let save_to = expand_home(self.snapshot.export.save_to.trim());
+        let mut path = std::path::PathBuf::from(if save_to.is_empty() {
+            format!("figure.{fmt_id}")
         } else {
-            let stem = path.rsplit_once('.').map(|(a, _)| a).unwrap_or(&path);
-            path = format!("{stem}.{fmt_id}");
-        }
-        let width: f64 = self.snapshot.export.width_mm.parse().unwrap_or(180.0);
-        let height: f64 = self.snapshot.export.height_mm.parse().unwrap_or(120.0);
-        let dpi: i64 = self.snapshot.export.resolution.parse().unwrap_or(300);
-        let params = json!({
-            "path": path,
-            "graph": self.active_figure().title,
-            "width_mm": width,
-            "height_mm": height,
-            "dpi": dpi,
-            "transparent": self.snapshot.export.transparent,
-            "white_background": self.snapshot.export.white_print,
-            "show_grid": self.snapshot.export.include_grid,
-            "theme": if self.snapshot.export.white_print { "light" } else { "dark" },
+            save_to
         });
-        match self.rpc("export.graph", params) {
-            Ok(result) => {
-                let written = result
-                    .get("path")
-                    .and_then(Value::as_str)
-                    .unwrap_or(&path)
-                    .to_string();
-                let bytes = result.get("bytes").and_then(Value::as_u64).unwrap_or(0);
-                self.status_message =
-                    Some(format!("Exported figure · {fmt_id} · {written} ({bytes} bytes)"));
-                self.snapshot.project.dirty = false;
+        path.set_extension(&fmt_id);
+        let width_mm: f64 = self.snapshot.export.width_mm.parse().unwrap_or(180.0);
+        let height_mm: f64 = self.snapshot.export.height_mm.parse().unwrap_or(120.0);
+        let dpi: f64 = self.snapshot.export.resolution.parse().unwrap_or(300.0);
+        if width_mm <= 0.0 || height_mm <= 0.0 || dpi <= 0.0 {
+            self.notify_error("Export size and resolution must be positive", cx);
+            return;
+        }
+        let fig = self.export_ready_figure();
+        let options = crate::export::FigureExportOptions {
+            width_mm,
+            height_mm,
+            dpi,
+            transparent: self.snapshot.export.transparent,
+            format: fmt_id.clone(),
+        };
+        match crate::export::export_figure_file(&fig, &path, &options) {
+            Ok(bytes) => {
+                self.status_message = Some(format!(
+                    "Exported figure · {fmt_id} · {} ({bytes} bytes)",
+                    path.display()
+                ));
             }
             Err(err) => {
-                // Fallback: write a small text summary so the export is still observable.
-                let fallback = std::fs::File::create(&path);
-                match fallback {
-                    Ok(_) => {
-                        self.status_message =
-                            Some(format!("Exported (bridge fallback) {path} · {err}"));
-                    }
-                    Err(io_err) => {
-                        self.notify_error(format!("Export failed: {err} ({io_err})"), cx);
-                    }
-                }
+                self.notify_error(format!("Export failed: {err}"), cx);
             }
         }
         cx.notify();
@@ -536,11 +522,9 @@ impl GraphMatrixApp {
 
     pub(crate) fn export_all_graphs(&mut self, cx: &mut Context<Self>) {
         let dir = if !self.prefs.export_dir.trim().is_empty() {
-            self.prefs.export_dir.clone()
+            expand_home(&self.prefs.export_dir)
         } else {
-            self.snapshot
-                .export
-                .save_to
+            expand_home(&self.snapshot.export.save_to)
                 .rsplit_once('/')
                 .map(|(d, _)| d.to_string())
                 .unwrap_or_else(|| "export".into())
@@ -552,26 +536,60 @@ impl GraphMatrixApp {
             .get(self.export_format)
             .map(|f| f.id.clone())
             .unwrap_or_else(|| "png".into());
-        match self.rpc("export.all", json!({ "directory": dir, "format": fmt })) {
-            Ok(result) => {
-                let count = result.get("count").and_then(Value::as_u64).unwrap_or(0);
-                let paths: Vec<String> = result
-                    .get("paths")
-                    .and_then(Value::as_array)
-                    .map(|a| {
-                        a.iter()
-                            .filter_map(|v| v.as_str().map(str::to_string))
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                if count > 0 {
-                    self.status_message =
-                        Some(format!("Exported {count} graphs to {dir} ({})", paths.join(", ")));
-                } else {
-                    self.notify_error("No graphs exported", cx);
-                }
+        let width_mm: f64 = self.snapshot.export.width_mm.parse().unwrap_or(180.0);
+        let height_mm: f64 = self.snapshot.export.height_mm.parse().unwrap_or(120.0);
+        let dpi: f64 = self.snapshot.export.resolution.parse().unwrap_or(300.0);
+        let options = crate::export::FigureExportOptions {
+            width_mm,
+            height_mm,
+            dpi,
+            transparent: self.snapshot.export.transparent,
+            format: fmt.clone(),
+        };
+        let dir_path = std::path::PathBuf::from(&dir);
+        let mut exported = Vec::new();
+        let mut failures = Vec::new();
+        for (index, fig) in self.figures.iter().enumerate() {
+            let mut out_fig = fig.clone();
+            out_fig.width_mm = width_mm;
+            out_fig.height_mm = height_mm;
+            out_fig.dpi = dpi.round().max(1.0) as u32;
+            out_fig.show_grid = self.snapshot.export.include_grid;
+            if self.snapshot.export.white_print {
+                out_fig.paper_label = format!("White · {width_mm:.0} × {height_mm:.0} mm");
             }
-            Err(err) => self.notify_error(format!("Export all failed: {err}"), cx),
+            let stem = if out_fig.name.trim().is_empty() {
+                format!("graph_{}", index + 1)
+            } else {
+                out_fig
+                    .name
+                    .chars()
+                    .map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+                    .collect()
+            };
+            let path = dir_path.join(format!("{stem}.{fmt}"));
+            match crate::export::export_figure_file(&out_fig, &path, &options) {
+                Ok(_) => exported.push(path.display().to_string()),
+                Err(err) => failures.push(format!("{}: {err}", out_fig.name)),
+            }
+        }
+        if exported.is_empty() {
+            self.notify_error(
+                format!("Export all failed: {}", failures.join("; ")),
+                cx,
+            );
+        } else if failures.is_empty() {
+            self.status_message = Some(format!(
+                "Exported {} graphs to {dir}",
+                exported.len()
+            ));
+        } else {
+            self.status_message = Some(format!(
+                "Exported {} graphs; failed {}: {}",
+                exported.len(),
+                failures.len(),
+                failures.join("; ")
+            ));
         }
         cx.notify();
     }
@@ -2420,6 +2438,9 @@ impl GraphMatrixApp {
                     color: color.clone(),
                     symbol: "circle".into(),
                     points,
+line_width: 2.0,
+                    symbol_size: 7.0,
+                    line_style: "solid".into(),
                     hidden: false,
                     fill: false,
                 });
@@ -2874,6 +2895,9 @@ impl GraphMatrixApp {
                     color: color.clone(),
                     symbol: "circle".into(),
                     points: points.clone(),
+line_width: 2.0,
+                    symbol_size: 7.0,
+                    line_style: "solid".into(),
                     hidden: false,
                     fill: false,
                 });

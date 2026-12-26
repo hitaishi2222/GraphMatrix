@@ -8,3 +8,4 @@ license.workspace = true
 gpui.workspace = true
 gpui-component.workspace = true
 ttf-parser = "0.20"
+fontdb = "=0.23.0"

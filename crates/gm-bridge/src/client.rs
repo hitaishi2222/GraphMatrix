@@ -20,11 +20,66 @@ pub struct BridgeClient {
     events: VecDeque<Value>,
 }
 
+fn python_candidates() -> Vec<String> {
+    let mut candidates = Vec::new();
+    if let Ok(explicit) = std::env::var("GRAPHMATRIX_PYTHON") {
+        if !explicit.trim().is_empty() {
+            candidates.push(explicit);
+        }
+    }
+    candidates.push("python3".into());
+    if let Some(home) = std::env::var_os("HOME") {
+        let home = PathBuf::from(home);
+        let shim = home.join(".pyenv/shims/python3");
+        if shim.exists() {
+            candidates.push(shim.to_string_lossy().into_owned());
+        }
+        if let Ok(entries) = std::fs::read_dir(home.join(".pyenv/versions")) {
+            let mut versions: Vec<PathBuf> = entries
+                .filter_map(|entry| entry.ok().map(|e| e.path()))
+                .filter(|path| path.is_dir())
+                .collect();
+            versions.sort();
+            versions.reverse();
+            for version in versions {
+                let python = version.join("bin/python3");
+                if python.exists() {
+                    candidates.push(python.to_string_lossy().into_owned());
+                }
+            }
+        }
+        let venv = home.join(".venv/bin/python3");
+        if venv.exists() {
+            candidates.push(venv.to_string_lossy().into_owned());
+        }
+    }
+    candidates.push("python".into());
+    candidates
+}
+
+/// Prefer an interpreter that has the scientific stack (matplotlib/numpy);
+/// a minimal PATH in a desktop launcher can otherwise land on a bare system
+/// python that cannot export figures.
+fn pick_python() -> String {
+    for candidate in python_candidates() {
+        let test = Command::new(&candidate)
+            .args(["-c", "import numpy, matplotlib"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+        if matches!(test, Ok(status) if status.success()) {
+            return candidate;
+        }
+    }
+    "python3".into()
+}
+
 impl BridgeClient {
     /// Start the Python sidecar, resolving `graphmatrix.bridge` from the
     /// in-tree `src/` directory when running from a checkout.
     pub fn spawn() -> Result<Self, String> {
-        let python = std::env::var("GRAPHMATRIX_PYTHON").unwrap_or_else(|_| "python3".into());
+        let python = pick_python();
         let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let src_dir = manifest_dir.join("../../src");
         let existing = std::env::var("PYTHONPATH").unwrap_or_default();

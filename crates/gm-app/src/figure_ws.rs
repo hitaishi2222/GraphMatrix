@@ -95,6 +95,9 @@ pub(crate) fn calibration_figure(base: &Figure) -> Figure {
                     [x, f(x)]
                 })
                 .collect(),
+line_width: 2.0,
+            symbol_size: 7.0,
+            line_style: "solid".into(),
             hidden: false,
             fill: false,
         };
@@ -360,6 +363,7 @@ impl GraphMatrixApp {
             edit_text: self.annotation_editing.clone(),
             handle_labels: false,
             page_scale: page_z,
+            transparent: false,
         };
         let (paper_px_w, paper_px_h) = gm_figure::paper_size(&fig);
         let page_w = paper_px_w * page_z;

@@ -3,7 +3,7 @@
 use gpui::prelude::*;
 use gpui::{
     AnyElement, Bounds, Div, Entity, FontWeight, IntoElement, MouseButton, MouseDownEvent,
-    ParentElement, PathBuilder, Pixels, Point, SharedString, Stateful, Styled, Window, canvas, div,
+    ParentElement, PathBuilder, Pixels, Point, SharedString, Stateful, Styled, Window, div,
     point, rgb, rgba,
 };
 use gm_ui::px;
@@ -739,7 +739,19 @@ impl GraphMatrixApp {
                     .gap(px(2.0))
                     .child(one_line("Export figure", 16.0, 700.0, th.text_primary()))
                     .child(one_line(
-                        "Damped response · Layer 1 · Figure 1",
+                        {
+                            let fig = self.active_figure();
+                            let name = if fig.name.trim().is_empty() {
+                                fig.title.clone()
+                            } else {
+                                fig.name.clone()
+                            };
+                            if fig.layer_name.trim().is_empty() {
+                                name
+                            } else {
+                                format!("{} · {}", name, fig.layer_name)
+                            }
+                        },
                         11.5,
                         400.0,
                         th.text_secondary(),
@@ -782,7 +794,7 @@ impl GraphMatrixApp {
             .flex()
             .flex_row()
             .gap(px(14.0))
-            .child(render_mini_preview(th))
+            .child(render_export_preview(&self.export_ready_figure(), &self.snapshot.export, th))
             .child(
                 div()
                     .flex_1()
@@ -1321,103 +1333,61 @@ fn checkbox(
         )
 }
 
-fn render_mini_preview(th: Theme) -> Div {
-    let canvas_el = canvas(
-        |_bounds, _window, _cx| (),
-        |bounds, _state, window, _cx| {
-            let origin = bounds.origin;
-            let scale = gm_ui::ui_scale();
-            let w = bounds.size.width.to_f64() as f32 / scale;
-            let h = bounds.size.height.to_f64() as f32 / scale;
-            let left = 14.0;
-            let right = w - 12.0;
-            let top = 16.0;
-            let bottom = h - 12.0;
-            let cp = |x: f32, y: f32| point(origin.x + px(x), origin.y + px(y));
-            // Grid.
-            for i in 0..=4 {
-                let y = top + (bottom - top) * i as f32 / 4.0;
-                let mut b = PathBuilder::stroke(px(1.0));
-                b.move_to(cp(left, y));
-                b.line_to(cp(right, y));
-                if let Ok(p) = b.build() {
-                    window.paint_path(p, rgb(0xE7ECF1));
-                }
-            }
-            for i in 0..=5 {
-                let x = left + (right - left) * i as f32 / 5.0;
-                let mut b = PathBuilder::stroke(px(1.0));
-                b.move_to(cp(x, top));
-                b.line_to(cp(x, bottom));
-                if let Ok(p) = b.build() {
-                    window.paint_path(p, rgb(0xE7ECF1));
-                }
-            }
-            // Axes.
-            let mut axes = PathBuilder::stroke(px(1.2));
-            axes.move_to(cp(left, top));
-            axes.line_to(cp(left, bottom));
-            axes.line_to(cp(right, bottom));
-            if let Ok(p) = axes.build() {
-                window.paint_path(p, rgb(0x273447));
-            }
-            // Two reference-like curves.
-            for (color, phase, amp) in [
-                (0x0C8C93u32, 0.3f32, 0.82f32),
-                (0xD8524Fu32, 0.2f32, 0.62f32),
-            ] {
-                let mut b = PathBuilder::stroke(px(1.6));
-                for i in 0..=64 {
-                    let t = i as f32 / 64.0;
-                    let x = left + (right - left) * t;
-                    let y = if color == 0x0C8C93 {
-                        let v = amp * (-1.9 * t).exp() * (2.2 * 6.0 * t + phase * 3.0).sin();
-                        (top + bottom) * 0.5 - v * (bottom - top) * 0.42
-                    } else {
-                        let v = amp * (-0.7 * t).exp() * (1.76 * 6.0 * (t - 0.02)).cos();
-                        (top + bottom) * 0.5 - v * (bottom - top) * 0.42
-                    };
-                    if i == 0 {
-                        b.move_to(cp(x, y));
-                    } else {
-                        b.line_to(cp(x, y));
-                    }
-                }
-                if let Ok(p) = b.build() {
-                    window.paint_path(p, rgb(color));
-                }
-            }
-            let _ = th;
-        },
-    )
-    .absolute()
-    .left(px(0.0))
-    .top(px(0.0))
-    .size_full();
-
+fn render_export_preview(
+    fig: &gm_bridge::Figure,
+    ex: &gm_bridge::ExportDialog,
+    th: Theme,
+) -> Div {
+    let mut preview_fig = fig.clone();
+    if let Ok(width) = ex.width_mm.parse::<f64>() {
+        if width > 0.0 {
+            preview_fig.width_mm = width;
+        }
+    }
+    if let Ok(height) = ex.height_mm.parse::<f64>() {
+        if height > 0.0 {
+            preview_fig.height_mm = height;
+        }
+    }
+    preview_fig.show_grid = ex.include_grid;
+    if ex.white_print {
+        preview_fig.paper_label = format!(
+            "White · {:.0} × {:.0} mm",
+            preview_fig.width_mm, preview_fig.height_mm
+        );
+    }
+    let (paper_w, paper_h) = gm_figure::paper_size(&preview_fig);
+    let scale = (156.0 / paper_w.max(1.0))
+        .min(92.0 / paper_h.max(1.0))
+        .clamp(0.05, 4.0);
+    let opts = gm_figure::FigureRenderOptions {
+        selected: false,
+        show_readout: false,
+        editing: false,
+        edit_text: None,
+        handle_labels: false,
+        page_scale: scale,
+        transparent: ex.transparent,
+    };
+    let paper = gm_figure::render_paper(&preview_fig, th, &opts);
     div()
         .w(px(172.0))
         .h(px(104.0))
         .flex_none()
-        .rounded(px(2.0))
-        .bg(rgb(0xFCFCF8))
+        .rounded(px(4.0))
+        .border_1()
+        .border_color(th.border_subtle())
+        .bg(if ex.transparent {
+            th.bg_input()
+        } else {
+            rgb(if ex.white_print { 0xFFFFFF } else { 0xFCFCF8 })
+        })
         .relative()
         .overflow_hidden()
-        .child(canvas_el)
-        .child(
-            div()
-                .absolute()
-                .left(px(0.0))
-                .right(px(0.0))
-                .top(px(4.0))
-                .flex()
-                .justify_center()
-                .font_family(FONT_SANS)
-                .text_size(px(6.5))
-                .font_weight(FontWeight(700.0))
-                .text_color(rgb(0x18222F))
-                .child("Damped response"),
-        )
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(paper)
 }
 
 #[allow(dead_code)]
@@ -2251,7 +2221,7 @@ impl GraphMatrixApp {
         let vh = vp.height.to_f64() as f32 / scale;
         let width = 248.0;
         let x = qs.x.min(vw - width - 8.0).max(8.0);
-        let y = qs.y.min((vh - 252.0).max(48.0)).max(48.0);
+        let y = qs.y.min((vh - 360.0).max(48.0)).max(48.0);
 
         let title = match &qs.target {
             crate::QuickTarget::Title => "QUICK SETTINGS · TITLE".to_string(),
@@ -2313,7 +2283,7 @@ impl GraphMatrixApp {
                             cx,
                             "quick-font-toggle",
                             font_display(&font_value),
-                            "quick.font_toggle",
+                            "quick.font_picker",
                             false,
                             th,
                         ),
@@ -2341,7 +2311,7 @@ impl GraphMatrixApp {
                             cx,
                             "quick-font-toggle",
                             font_display(&fig.tick_font),
-                            "quick.font_toggle",
+                            "quick.font_picker",
                             false,
                             th,
                         ),
@@ -2480,6 +2450,27 @@ impl GraphMatrixApp {
                             false,
                             th,
                         ));
+                    let line_sample = line_style_preview(
+                        &plot.line_style,
+                        color,
+                        52.0,
+                        14.0,
+                        2.0,
+                    );
+                    let line_control = div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(5.0))
+                        .child(line_sample)
+                        .child(qs_button(
+                            cx,
+                            "quick-series-line",
+                            gm_figure::line_style_label(&plot.line_style),
+                            "quick.series_line_menu",
+                            qs.line_menu_open,
+                            th,
+                        ));
                     panel = panel
                         .child(qs_row("Color", color_control, th))
                         .child(qs_row(
@@ -2494,6 +2485,76 @@ impl GraphMatrixApp {
                             ),
                             th,
                         ))
+                        .child(qs_row(
+                            "Size",
+                            qs_float_control(
+                                cx,
+                                "series-size",
+                                plot.symbol_size as f32,
+                                "quick.series_size_down",
+                                "quick.series_size_up",
+                                th,
+                            ),
+                            th,
+                        ))
+                        .child(qs_row(
+                            "Line width",
+                            qs_float_control(
+                                cx,
+                                "series-width",
+                                plot.line_width as f32,
+                                "quick.series_width_down",
+                                "quick.series_width_up",
+                                th,
+                            ),
+                            th,
+                        ))
+                        .child(qs_row("Line", line_control, th));
+                    if qs.line_menu_open {
+                        let mut menu = div()
+                            .flex()
+                            .flex_col()
+                            .mx(px(10.0))
+                            .mb(px(4.0))
+                            .rounded(px(6.0))
+                            .border_1()
+                            .border_color(th.border_subtle())
+                            .bg(th.bg_input())
+                            .py(px(2.0));
+                        for (token, label) in gm_figure::LINE_STYLE_OPTIONS {
+                            let active = plot.line_style == token;
+                            menu = menu.child(
+                                div()
+                                    .id(SharedString::from(format!("quick-line-{token}")))
+                                    .h(px(26.0))
+                                    .w_full()
+                                    .px(px(6.0))
+                                    .rounded(px(4.0))
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(px(8.0))
+                                    .cursor_pointer()
+                                    .when(active, |d| d.bg(th.accent_soft()))
+                                    .on_click(on_ui(cx, format!("quick.series_line:{token}")))
+                                    .child(line_style_preview(token, color, 72.0, 14.0, 2.0))
+                                    .child(
+                                        div()
+                                            .font_family(FONT_SANS)
+                                            .text_size(px(10.5))
+                                            .text_color(if active {
+                                                th.accent_text()
+                                            } else {
+                                                th.text_primary()
+                                            })
+                                            .child(label),
+                                    ),
+                            );
+                        }
+                        panel = panel.child(menu);
+                    }
+                    panel = panel
                         .child(qs_toggle_row(
                             cx,
                             "quick-series-fill",
@@ -2812,6 +2873,183 @@ impl GraphMatrixApp {
             .into_any_element()
     }
 
+    pub(crate) fn render_font_picker_overlay(
+        &mut self,
+        window: &Window,
+        cx: &mut gpui::Context<Self>,
+    ) -> AnyElement {
+        let th = self.theme();
+        let Some(picker) = self.font_picker.clone() else {
+            return div().into_any_element();
+        };
+        let fig = self.active_figure().clone();
+        let vp = window.viewport_size();
+        let scale = gm_ui::ui_scale();
+        let vw = vp.width.to_f64() as f32 / scale;
+        let vh = vp.height.to_f64() as f32 / scale;
+        let width = 272.0;
+        let list_rows = 10usize;
+        let row_h = 24.0;
+        let height = 24.0 + 34.0 + list_rows as f32 * row_h + 28.0;
+        let (raw_x, raw_y) = picker
+            .position
+            .map(|(x, y)| (x + 12.0, y + 12.0))
+            .unwrap_or((vw - width - 24.0, 150.0));
+        let x = raw_x.min(vw - width - 8.0).max(8.0);
+        let y = raw_y.min((vh - height).max(48.0)).max(48.0);
+        let current = match picker.target {
+            crate::QuickTarget::Title => fig.title_font.clone(),
+            crate::QuickTarget::Subtitle => fig.subtitle_font.clone(),
+            crate::QuickTarget::XTicks | crate::QuickTarget::YTicks => fig.tick_font.clone(),
+            _ => fig.label_font.clone(),
+        };
+        let current = if current.trim().is_empty() {
+            "Inter".to_string()
+        } else {
+            current
+        };
+        let target_label = match picker.target {
+            crate::QuickTarget::Title => "TITLE",
+            crate::QuickTarget::Subtitle => "SUBTITLE",
+            crate::QuickTarget::XTicks | crate::QuickTarget::YTicks => "TICKS",
+            _ => "AXIS LABEL",
+        };
+        let query = picker.query.trim().to_lowercase();
+        let matches: Vec<usize> = self
+            .available_fonts
+            .iter()
+            .enumerate()
+            .filter(|(_, name)| query.is_empty() || name.to_lowercase().contains(&query))
+            .map(|(index, _)| index)
+            .collect();
+        let max_scroll = matches.len().saturating_sub(list_rows);
+        let scroll = picker.scroll.min(max_scroll);
+
+        let mut panel = div()
+            .id("font-picker-panel")
+            .occlude()
+            .absolute()
+            .left(px(x))
+            .top(px(y))
+            .w(px(width))
+            .rounded(px(8.0))
+            .border_1()
+            .border_color(th.border_strong())
+            .bg(th.bg_popover())
+            .shadow_lg()
+            .py(px(6.0))
+            .flex()
+            .flex_col();
+        panel = panel.child(
+            div()
+                .h(px(24.0))
+                .px(px(10.0))
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .child(micro_small(
+                    &format!("FONT · {target_label}"),
+                    th.text_tertiary(),
+                ))
+                .child(
+                    div()
+                        .id("font-close-btn")
+                        .cursor_pointer()
+                        .on_click(on_ui(cx, "font.close"))
+                        .child(icon("x", 12.0, th.text_tertiary())),
+                ),
+        );
+        panel = panel.child(
+            div().px(px(10.0)).pb(px(4.0)).child(
+                gm_ui::input_box_with_state(
+                    picker.query.clone(),
+                    th,
+                    true,
+                    false,
+                    Some(&self.text_input),
+                ),
+            ),
+        );
+        let mut list = div()
+            .id("font-picker-list")
+            .h(px(list_rows as f32 * row_h))
+            .w_full()
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .on_scroll_wheel(cx.listener(|                this,                event: &gpui::ScrollWheelEvent,                _window,                cx| {                let Some(picker) = this.font_picker.as_ref() else {                    return;                };                let query = picker.query.trim().to_lowercase();                let count = this                    .available_fonts                    .iter()                    .filter(|name| query.is_empty() || name.to_lowercase().contains(&query))                    .count();                let max_scroll = count.saturating_sub(10);                let delta = match event.delta {                    gpui::ScrollDelta::Pixels(point) => point.y.to_f64() as f32 / 24.0,                    gpui::ScrollDelta::Lines(point) => point.y,                };                let next = (picker.scroll as f32 - delta).round() as i32;                if let Some(picker) = this.font_picker.as_mut() {                    picker.scroll = next.clamp(0, max_scroll as i32) as usize;                }                cx.notify();            }));
+        if matches.is_empty() {
+            list = list.child(
+                div()
+                    .h(px(30.0))
+                    .px(px(10.0))
+                    .flex()
+                    .items_center()
+                    .font_family(FONT_SANS)
+                    .text_size(px(10.5))
+                    .text_color(th.text_tertiary())
+                    .child("No installed fonts match this search."),
+            );
+        }
+        for index in matches.iter().skip(scroll).take(list_rows) {
+            let name = self.available_fonts[*index].clone();
+            let selected = name.eq_ignore_ascii_case(&current);
+            list = list.child(
+                div()
+                    .id(SharedString::from(format!("font-choice-{index}")))
+                    .h(px(row_h))
+                    .w_full()
+                    .px(px(10.0))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .cursor_pointer()
+                    .when(selected, |d| d.bg(th.accent_soft()))
+                    .on_click(on_ui(cx, format!("font.pick:{index}")))
+                    .child(
+                        div()
+                            .font_family(name.clone())
+                            .text_size(px(11.5))
+                            .text_color(if selected {
+                                th.accent_text()
+                            } else {
+                                th.text_primary()
+                            })
+                            .child(name.clone()),
+                    )
+                    .when(selected, |d| {
+                        d.child(icon("check", 12.0, th.accent_text()))
+                    }),
+            );
+        }
+        panel = panel.child(list);
+        panel = panel.child(qs_hint(
+            &format!(
+                "{} installed fonts · type to filter · Enter picks first",
+                self.available_fonts.len()
+            ),
+            th,
+        ));
+
+        let backdrop = div()
+            .id("font-backdrop")
+            .occlude()
+            .absolute()
+            .left(px(0.0))
+            .top(px(0.0))
+            .size_full()
+            .on_click(on_ui(cx, "font.close"));
+        div()
+            .absolute()
+            .left(px(0.0))
+            .top(px(0.0))
+            .size_full()
+            .child(backdrop)
+            .child(panel)
+            .into_any_element()
+    }
+
     pub(crate) fn render_marker_picker_overlay(
         &mut self,
         window: &Window,
@@ -2963,11 +3201,14 @@ fn parse_hex_color(value: &str, fallback: u32) -> u32 {
     u32::from_str_radix(value.trim_start_matches('#'), 16).unwrap_or(fallback)
 }
 
-fn font_display(font: &str) -> &'static str {
-    if font.to_ascii_lowercase().contains("mono") {
-        "JetBrains Mono"
+fn font_display(font: &str) -> String {
+    let trimmed = font.trim();
+    let name = if trimmed.is_empty() { "Inter" } else { trimmed };
+    if name.chars().count() > 20 {
+        let short: String = name.chars().take(19).collect();
+        format!("{short}…")
     } else {
-        "Inter"
+        name.to_string()
     }
 }
 
@@ -3129,6 +3370,78 @@ fn qs_step_control(
                 .child(format!("{:.0}", value)),
         )
         .child(qs_button(cx, "step-up", "+", up_action, false, th))
+}
+
+fn qs_float_control(
+    cx: &mut gpui::Context<GraphMatrixApp>,
+    id: &str,
+    value: f32,
+    down_action: &str,
+    up_action: &str,
+    th: Theme,
+) -> Div {
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(4.0))
+        .child(qs_button(
+            cx,
+            &format!("{id}-down"),
+            "−",
+            down_action,
+            false,
+            th,
+        ))
+        .child(
+            div()
+                .w(px(42.0))
+                .flex()
+                .justify_center()
+                .font_family(FONT_MONO)
+                .text_size(px(10.5))
+                .text_color(th.text_primary())
+                .child(format!("{value:.1}")),
+        )
+        .child(qs_button(
+            cx,
+            &format!("{id}-up"),
+            "+",
+            up_action,
+            false,
+            th,
+        ))
+}
+
+fn line_style_preview(
+    style: &str,
+    color: gpui::Rgba,
+    width: f32,
+    height: f32,
+    stroke_width: f32,
+) -> impl IntoElement {
+    let dashes = gm_figure::line_style_dashes(style).map(|pattern| pattern.to_vec());
+    gpui::canvas(
+        |_bounds, _window, _cx| (),
+        move |bounds, _state, window, _cx| {
+            let scale = gm_ui::ui_scale();
+            let w = bounds.size.width.to_f64() as f32 / scale;
+            let h = bounds.size.height.to_f64() as f32 / scale;
+            let y = bounds.origin.y + px(h * 0.5);
+            let mut builder = PathBuilder::stroke(px(stroke_width));
+            if let Some(pattern) = &dashes {
+                let pixels: Vec<Pixels> = pattern.iter().map(|value| px(*value)).collect();
+                builder = builder.dash_array(&pixels);
+            }
+            builder.move_to(point(bounds.origin.x, y));
+            builder.line_to(point(bounds.origin.x + px(w), y));
+            if let Ok(path) = builder.build() {
+                window.paint_path(path, color);
+            }
+        },
+    )
+    .w(px(width))
+    .h(px(height))
 }
 
 fn qs_size_control(

@@ -5,6 +5,7 @@ mod actions;
 mod actions_ui;
 mod actions_handlers;
 mod chrome;
+mod export;
 mod explorer_ws;
 mod figure_ws;
 mod overlays;
@@ -290,6 +291,7 @@ pub struct QuickSettings {
     pub x: f32,
     pub y: f32,
     pub target: QuickTarget,
+    pub line_menu_open: bool,
 }
 
 /// The 8 built-in plot colours; the selector also offers 10 saved slots.
@@ -315,6 +317,14 @@ pub struct ColorPickerState {
 pub struct MarkerPickerState {
     pub position: Option<(f32, f32)>,
     pub plot_index: usize,
+}
+
+#[derive(Clone, Debug)]
+pub struct FontPickerState {
+    pub position: Option<(f32, f32)>,
+    pub target: QuickTarget,
+    pub query: String,
+    pub scroll: usize,
 }
 
 /// Toggle one axis between linear and log, remembering the linear limits so
@@ -738,6 +748,8 @@ pub struct GraphMatrixApp {
     pub quick_settings: Option<QuickSettings>,
     pub color_picker: Option<ColorPickerState>,
     pub marker_picker: Option<MarkerPickerState>,
+    pub font_picker: Option<FontPickerState>,
+    pub available_fonts: Vec<String>,
     pub column_anchor: Option<usize>,
     pub row_anchor: Option<u32>,
     pub legend_drag: Option<((f32, f32), (f64, f64))>,
@@ -902,6 +914,14 @@ impl GraphMatrixApp {
         let export_format = options.format.unwrap_or(0).min(5);
         let prefs = crate::actions::load_preferences();
         let default_show_readout = prefs.show_readout;
+        let mut available_fonts = cx.text_system().all_font_names();
+        available_fonts.sort_by_key(|name| name.to_lowercase());
+        available_fonts.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+        for bundled in ["Inter", "JetBrains Mono"] {
+            if !available_fonts.iter().any(|name| name.eq_ignore_ascii_case(bundled)) {
+                available_fonts.push(bundled.to_string());
+            }
+        }
         let app = Self {
             snapshot,
             figures,
@@ -961,6 +981,8 @@ impl GraphMatrixApp {
             quick_settings: None,
             color_picker: None,
             marker_picker: None,
+            font_picker: None,
+            available_fonts,
             column_anchor: None,
             row_anchor: None,
             legend_drag: None,
@@ -1024,6 +1046,44 @@ impl GraphMatrixApp {
             .collect();
         fig.legend
             .retain(|entry| visible.iter().any(|name| name == &entry.name || name == &entry.name));
+        fig
+    }
+
+    /// Figure copy prepared for export/preview: honours preserve-zoom, the
+    /// export size/resolution, grid toggle and white-print background.
+    pub(crate) fn export_ready_figure(&self) -> Figure {
+        let ex = &self.snapshot.export;
+        let mut fig = if ex.preserve_zoom {
+            gm_figure::view_figure(
+                self.active_figure(),
+                self.zoom as f64 / 100.0,
+                self.pan,
+            )
+        } else {
+            self.active_figure().clone()
+        };
+        if let Ok(width) = ex.width_mm.parse::<f64>() {
+            if width > 0.0 {
+                fig.width_mm = width;
+            }
+        }
+        if let Ok(height) = ex.height_mm.parse::<f64>() {
+            if height > 0.0 {
+                fig.height_mm = height;
+            }
+        }
+        if let Ok(dpi) = ex.resolution.parse::<f64>() {
+            if dpi > 0.0 {
+                fig.dpi = dpi.round() as u32;
+            }
+        }
+        fig.show_grid = ex.include_grid;
+        if ex.white_print {
+            fig.paper_label = format!(
+                "White · {:.0} × {:.0} mm",
+                fig.width_mm, fig.height_mm
+            );
+        }
         fig
     }
 
@@ -1112,6 +1172,20 @@ impl GraphMatrixApp {
             if self.modal.is_some() {
                 if key == "escape" || matches!(key, "tab" | "up" | "down") {
                     self.handle_modal_key(key, mods, ch, cx);
+                }
+                return;
+            }
+            if self.font_picker.is_some() {
+                match key {
+                    "escape" => {
+                        self.font_picker = None;
+                        cx.notify();
+                    }
+                    "enter" => {
+                        self.pick_first_font();
+                        cx.notify();
+                    }
+                    _ => {}
                 }
                 return;
             }
@@ -1219,6 +1293,7 @@ impl GraphMatrixApp {
             self.quick_settings = None;
             self.color_picker = None;
             self.marker_picker = None;
+            self.font_picker = None;
             self.export_open = false;
             self.annotation_editing = None;
             self.dragging = None;
@@ -1745,6 +1820,7 @@ impl GraphMatrixApp {
                     x: start_win.0,
                     y: start_win.1,
                     target,
+                    line_menu_open: false,
                 });
             }
         }
@@ -1963,6 +2039,9 @@ impl Render for GraphMatrixApp {
         }
         if self.marker_picker.is_some() {
             root = root.child(self.render_marker_picker_overlay(window, cx));
+        }
+        if self.font_picker.is_some() {
+            root = root.child(self.render_font_picker_overlay(window, cx));
         }
         root
     }

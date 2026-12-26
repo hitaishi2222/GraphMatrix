@@ -105,7 +105,7 @@ def graph_type_label(value: GraphType | str | None) -> str:
 
 
 #: Line-dash presets accepted by every backend (canvas + matplotlib export).
-LINE_STYLES = ("solid", "dash", "dot", "dashdot", "longdash")
+LINE_STYLES = ("solid", "dash", "dot", "double-dash", "dashdot", "longdash")
 
 #: Marker symbols accepted by the UI and export backends (``""`` = no marker).
 #: Most are matplotlib marker codes so exports stay one-to-one with the UI.

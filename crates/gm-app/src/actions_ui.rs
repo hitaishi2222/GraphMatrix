@@ -1997,6 +1997,9 @@ impl GraphMatrixApp {
             color: color.clone(),
             symbol: symbol.into(),
             points,
+line_width: 2.0,
+            symbol_size: 7.0,
+            line_style: "solid".into(),
             hidden: false,
             fill: false,
         });
@@ -2925,6 +2928,9 @@ impl GraphMatrixApp {
                 color: color.clone(),
                 symbol: String::new(),
                 points,
+line_width: 2.0,
+                symbol_size: 7.0,
+                line_style: "solid".into(),
                 hidden: false,
                 fill: false,
             });
