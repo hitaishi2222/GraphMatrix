@@ -38,6 +38,21 @@ pub(crate) fn on_ui(
     })
 }
 
+pub(crate) fn on_ui_at(
+    cx: &mut gpui::Context<GraphMatrixApp>,
+    action: impl Into<String>,
+) -> impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static {
+    let action = action.into();
+    cx.listener(move |this: &mut GraphMatrixApp, event: &ClickEvent, window, cx| {
+        let pos = event.position();
+        let scale = gm_ui::ui_scale();
+        let x = pos.x.to_f64() as f32 / scale;
+        let y = pos.y.to_f64() as f32 / scale;
+        this.handle_ui_action_at(&action, Some((x, y)), window, cx);
+        cx.stop_propagation();
+    })
+}
+
 pub(crate) fn icon_btn(
     cx: &mut gpui::Context<GraphMatrixApp>,
     id: impl Into<SharedString>,
@@ -751,7 +766,7 @@ impl GraphMatrixApp {
                 items.push(
                     tool_btn(
                         cx,
-                        "ana-annotate",
+                        "ana-bar-annotate",
                         "Annotate on graph",
                         Some("type"),
                         ButtonKind::Ghost,
@@ -763,7 +778,7 @@ impl GraphMatrixApp {
                 items.push(
                     tool_btn(
                         cx,
-                        "ana-plot",
+                        "ana-bar-plot",
                         "Plot on active graph",
                         Some("chart-spline"),
                         ButtonKind::Filled,

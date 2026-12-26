@@ -2147,6 +2147,7 @@ dependencies = [
  "gm-worksheet",
  "gpui",
  "gpui-component",
+ "serde",
  "serde_json",
 ]
 

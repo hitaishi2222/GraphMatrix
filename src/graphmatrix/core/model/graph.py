@@ -108,7 +108,35 @@ def graph_type_label(value: GraphType | str | None) -> str:
 LINE_STYLES = ("solid", "dash", "dot", "dashdot", "longdash")
 
 #: Marker symbols accepted by the UI and export backends (``""`` = no marker).
-SYMBOLS = ("o", "s", "^", "v", "d", "+", "x", "*", "")
+#: Most are matplotlib marker codes so exports stay one-to-one with the UI.
+SYMBOLS = (
+    "o",
+    "s",
+    "^",
+    "v",
+    "<",
+    ">",
+    "D",
+    "d",
+    "p",
+    "h",
+    "H",
+    "8",
+    "*",
+    "+",
+    "x",
+    "P",
+    "X",
+    ".",
+    ",",
+    "|",
+    "_",
+    "1",
+    "2",
+    "3",
+    "4",
+    "",
+)
 
 #: Axis tick-direction tokens accepted by the canvas and exporter.
 TICK_DIRECTIONS = ("out", "in", "inout")

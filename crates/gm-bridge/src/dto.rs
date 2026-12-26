@@ -121,7 +121,7 @@ fn default_legend_y() -> f64 {
 }
 
 fn default_legend_opacity() -> f64 {
-    1.0
+    0.8
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]

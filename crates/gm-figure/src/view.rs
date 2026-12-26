@@ -27,7 +27,7 @@ impl Default for FigureRenderOptions {
     fn default() -> Self {
         Self {
             selected: true,
-            show_readout: true,
+            show_readout: false,
             editing: false,
             edit_text: None,
             handle_labels: false,
@@ -127,50 +127,85 @@ pub fn paint_marker_at(
     let cx = center.x.to_f64() as f32;
     let cy = center.y.to_f64() as f32;
     let r = radius.to_f64().max(1.0) as f32;
-    match shape {
-        MarkerShape::Plus | MarkerShape::Cross => {
-            let d = if shape == MarkerShape::Plus { r } else { r * 0.75 };
-            let pairs: [((f32, f32), (f32, f32)); 2] = if shape == MarkerShape::Plus {
-                [((cx - d, cy), (cx + d, cy)), ((cx, cy - d), (cx, cy + d))]
-            } else {
-                [((cx - d, cy - d), (cx + d, cy + d)), ((cx - d, cy + d), (cx + d, cy - d))]
-            };
-            for (a, b) in pairs {
-                let mut builder = PathBuilder::stroke(stroke_w);
-                builder.move_to(point(gpui::px(a.0), gpui::px(a.1)));
-                builder.line_to(point(gpui::px(b.0), gpui::px(b.1)));
-                if let Ok(path) = builder.build() {
-                    window.paint_path(path, color);
-                }
-            }
+    let line_segments: Option<Vec<((f32, f32), (f32, f32))>> = match shape {
+        MarkerShape::Plus => Some(vec![
+            ((cx - r, cy), (cx + r, cy)),
+            ((cx, cy - r), (cx, cy + r)),
+        ]),
+        MarkerShape::Cross => {
+            let d = r * 0.8;
+            Some(vec![
+                ((cx - d, cy - d), (cx + d, cy + d)),
+                ((cx - d, cy + d), (cx + d, cy - d)),
+            ])
         }
-        _ => {
-            let pts = marker_polygon(shape, cx, cy, r);
-            let mut fill_builder = PathBuilder::fill();
-            for (i, (x, y)) in pts.iter().enumerate() {
-                if i == 0 {
-                    fill_builder.move_to(point(gpui::px(*x), gpui::px(*y)));
-                } else {
-                    fill_builder.line_to(point(gpui::px(*x), gpui::px(*y)));
-                }
-            }
-            fill_builder.close();
-            if let Ok(path) = fill_builder.build() {
-                window.paint_path(path, fill);
-            }
-            let mut stroke_builder = PathBuilder::stroke(stroke_w);
-            for (i, (x, y)) in pts.iter().enumerate() {
-                if i == 0 {
-                    stroke_builder.move_to(point(gpui::px(*x), gpui::px(*y)));
-                } else {
-                    stroke_builder.line_to(point(gpui::px(*x), gpui::px(*y)));
-                }
-            }
-            stroke_builder.close();
-            if let Ok(path) = stroke_builder.build() {
+        MarkerShape::VLine => Some(vec![((cx, cy - r), (cx, cy + r))]),
+        MarkerShape::HLine => Some(vec![((cx - r, cy), (cx + r, cy))]),
+        MarkerShape::TriUpLine => Some(vec![
+            ((cx, cy), (cx, cy - r)),
+            ((cx, cy), (cx - r * 0.8, cy + r * 0.5)),
+            ((cx, cy), (cx + r * 0.8, cy + r * 0.5)),
+        ]),
+        MarkerShape::TriDownLine => Some(vec![
+            ((cx, cy), (cx, cy + r)),
+            ((cx, cy), (cx - r * 0.8, cy - r * 0.5)),
+            ((cx, cy), (cx + r * 0.8, cy - r * 0.5)),
+        ]),
+        MarkerShape::TriLeftLine => Some(vec![
+            ((cx, cy), (cx - r, cy)),
+            ((cx, cy), (cx + r * 0.5, cy - r * 0.8)),
+            ((cx, cy), (cx + r * 0.5, cy + r * 0.8)),
+        ]),
+        MarkerShape::TriRightLine => Some(vec![
+            ((cx, cy), (cx + r, cy)),
+            ((cx, cy), (cx - r * 0.5, cy - r * 0.8)),
+            ((cx, cy), (cx - r * 0.5, cy + r * 0.8)),
+        ]),
+        _ => None,
+    };
+    if let Some(segments) = line_segments {
+        for (a, b) in segments {
+            let mut builder = PathBuilder::stroke(stroke_w);
+            builder.move_to(point(gpui::px(a.0), gpui::px(a.1)));
+            builder.line_to(point(gpui::px(b.0), gpui::px(b.1)));
+            if let Ok(path) = builder.build() {
                 window.paint_path(path, color);
             }
         }
+        return;
+    }
+    let pts = marker_polygon(shape, cx, cy, r);
+    let solid = matches!(
+        shape,
+        MarkerShape::Point
+            | MarkerShape::Pixel
+            | MarkerShape::FilledPlus
+            | MarkerShape::FilledCross
+    );
+    let poly_fill = if solid { color } else { fill };
+    let mut fill_builder = PathBuilder::fill();
+    for (i, (x, y)) in pts.iter().enumerate() {
+        if i == 0 {
+            fill_builder.move_to(point(gpui::px(*x), gpui::px(*y)));
+        } else {
+            fill_builder.line_to(point(gpui::px(*x), gpui::px(*y)));
+        }
+    }
+    fill_builder.close();
+    if let Ok(path) = fill_builder.build() {
+        window.paint_path(path, poly_fill);
+    }
+    let mut stroke_builder = PathBuilder::stroke(stroke_w);
+    for (i, (x, y)) in pts.iter().enumerate() {
+        if i == 0 {
+            stroke_builder.move_to(point(gpui::px(*x), gpui::px(*y)));
+        } else {
+            stroke_builder.line_to(point(gpui::px(*x), gpui::px(*y)));
+        }
+    }
+    stroke_builder.close();
+    if let Ok(path) = stroke_builder.build() {
+        window.paint_path(path, color);
     }
 }
 
@@ -194,16 +229,30 @@ pub fn paint_marker_in_bounds(
     paint_marker_at(window, center, radius, shape, color, fill, px(width));
 }
 
+fn regular_polygon(cx: f32, cy: f32, r: f32, sides: usize, start_deg: f32) -> Vec<(f32, f32)> {
+    (0..sides)
+        .map(|i| {
+            let a = (start_deg + i as f32 * 360.0 / sides as f32).to_radians();
+            (cx + r * a.cos(), cy + r * a.sin())
+        })
+        .collect()
+}
+
 fn marker_polygon(shape: MarkerShape, cx: f32, cy: f32, r: f32) -> Vec<(f32, f32)> {
     match shape {
-        MarkerShape::Circle => (0..20)
-            .map(|i| {
-                let a = i as f32 * std::f32::consts::TAU / 20.0;
-                (cx + r * a.cos(), cy + r * a.sin())
-            })
-            .collect(),
+        MarkerShape::Circle => regular_polygon(cx, cy, r, 24, 0.0),
+        MarkerShape::Point => regular_polygon(cx, cy, r * 0.55, 16, 0.0),
         MarkerShape::Square => {
             let s = r * 0.82;
+            vec![
+                (cx - s, cy - s),
+                (cx + s, cy - s),
+                (cx + s, cy + s),
+                (cx - s, cy + s),
+            ]
+        }
+        MarkerShape::Pixel => {
+            let s = r * 0.45;
             vec![
                 (cx - s, cy - s),
                 (cx + s, cy - s),
@@ -221,12 +270,32 @@ fn marker_polygon(shape: MarkerShape, cx: f32, cy: f32, r: f32) -> Vec<(f32, f32
             (cx + r * 0.95, cy - r * 0.78),
             (cx - r * 0.95, cy - r * 0.78),
         ],
+        MarkerShape::TriangleLeft => vec![
+            (cx - r, cy),
+            (cx + r * 0.78, cy - r * 0.95),
+            (cx + r * 0.78, cy + r * 0.95),
+        ],
+        MarkerShape::TriangleRight => vec![
+            (cx + r, cy),
+            (cx - r * 0.78, cy - r * 0.95),
+            (cx - r * 0.78, cy + r * 0.95),
+        ],
         MarkerShape::Diamond => vec![
             (cx, cy - r),
             (cx + r * 0.85, cy),
             (cx, cy + r),
             (cx - r * 0.85, cy),
         ],
+        MarkerShape::ThinDiamond => vec![
+            (cx, cy - r),
+            (cx + r * 0.5, cy),
+            (cx, cy + r),
+            (cx - r * 0.5, cy),
+        ],
+        MarkerShape::Pentagon => regular_polygon(cx, cy, r * 0.95, 5, -90.0),
+        MarkerShape::Hexagon => regular_polygon(cx, cy, r * 0.95, 6, -90.0),
+        MarkerShape::HexagonRotated => regular_polygon(cx, cy, r * 0.95, 6, 0.0),
+        MarkerShape::Octagon => regular_polygon(cx, cy, r * 0.92, 8, 22.5),
         MarkerShape::Star => (0..10)
             .map(|i| {
                 let a = -std::f32::consts::FRAC_PI_2
@@ -235,7 +304,45 @@ fn marker_polygon(shape: MarkerShape, cx: f32, cy: f32, r: f32) -> Vec<(f32, f32
                 (cx + radius * a.cos(), cy + radius * a.sin())
             })
             .collect(),
-        MarkerShape::Plus | MarkerShape::Cross => Vec::new(),
+        MarkerShape::FilledPlus => {
+            let a = r * 0.33;
+            vec![
+                (cx - a, cy - r),
+                (cx + a, cy - r),
+                (cx + a, cy - a),
+                (cx + r, cy - a),
+                (cx + r, cy + a),
+                (cx + a, cy + a),
+                (cx + a, cy + r),
+                (cx - a, cy + r),
+                (cx - a, cy + a),
+                (cx - r, cy + a),
+                (cx - r, cy - a),
+                (cx - a, cy - a),
+            ]
+        }
+        MarkerShape::FilledCross => vec![
+            (cx - r * 0.5, cy - r),
+            (cx, cy - r * 0.5),
+            (cx + r * 0.5, cy - r),
+            (cx + r, cy - r * 0.5),
+            (cx + r * 0.5, cy),
+            (cx + r, cy + r * 0.5),
+            (cx + r * 0.5, cy + r),
+            (cx, cy + r * 0.5),
+            (cx - r * 0.5, cy + r),
+            (cx - r, cy + r * 0.5),
+            (cx - r * 0.5, cy),
+            (cx - r, cy - r * 0.5),
+        ],
+        MarkerShape::Plus
+        | MarkerShape::Cross
+        | MarkerShape::VLine
+        | MarkerShape::HLine
+        | MarkerShape::TriDownLine
+        | MarkerShape::TriUpLine
+        | MarkerShape::TriLeftLine
+        | MarkerShape::TriRightLine => Vec::new(),
     }
 }
 
@@ -246,6 +353,12 @@ fn plot_marker_shape(entry_symbol: bool, plot: Option<&Plot>) -> Option<MarkerSh
         } else {
             None
         })
+}
+
+/// Only plots with an explicit area fill (or the `area` style) paint a fill;
+/// a plain line never covers layers beneath it with a background wash.
+fn area_fill_enabled(plot: &Plot) -> bool {
+    !plot.hidden && (plot.fill || plot.style_kind == "area")
 }
 
 fn hover_in_view(fig: &Figure) -> bool {
@@ -310,33 +423,36 @@ fn paint_plot(
                 }
             }
 
-            // Optional soft area fill between the series and the zero baseline.
-            if let Some(signal) = fig.plots.first().filter(|p| p.fill && !p.hidden) {
-                let fill_hex = hex(&signal.color, 0x0C8C93);
-                let baseline = layout.map(0.0, 0.0).1;
-                if signal.points.len() > 1 {
-                    let mut builder = PathBuilder::fill();
-                    let first = layout.map(signal.points[0][0], signal.points[0][1]);
-                    builder.move_to(point_at(origin, first.0, baseline));
-                    for p in &signal.points {
-                        let (x, y) = layout.map(p[0], p[1]);
-                        builder.line_to(point_at(origin, x, y));
-                    }
-                    let last = layout.map(
-                        signal.points[signal.points.len() - 1][0],
-                        signal.points[signal.points.len() - 1][1],
-                    );
-                    builder.line_to(point_at(origin, last.0, baseline));
-                    builder.close();
-                    if let Ok(path) = builder.build() {
-                        window.paint_path(path, alpha(fill_hex, 0x12));
-                    }
+            // Soft area fills sit below every line; each plot that has fill
+            // enabled draws its own fill, so back layers are not gated by the
+            // first plot.
+            let baseline = layout.map(0.0, 0.0).1;
+            for plot_spec in fig.plots.iter().filter(|p| area_fill_enabled(p)) {
+                if plot_spec.points.len() < 2 {
+                    continue;
+                }
+                let fill_hex = hex(&plot_spec.color, 0x0C8C93);
+                let mut builder = PathBuilder::fill();
+                let first = layout.map(plot_spec.points[0][0], plot_spec.points[0][1]);
+                builder.move_to(point_at(origin, first.0, baseline));
+                for p in &plot_spec.points {
+                    let (x, y) = layout.map(p[0], p[1]);
+                    builder.line_to(point_at(origin, x, y));
+                }
+                let last = layout.map(
+                    plot_spec.points[plot_spec.points.len() - 1][0],
+                    plot_spec.points[plot_spec.points.len() - 1][1],
+                );
+                builder.line_to(point_at(origin, last.0, baseline));
+                builder.close();
+                if let Ok(path) = builder.build() {
+                    window.paint_path(path, alpha(fill_hex, 0x12));
                 }
             }
 
             // Reference (line) plots first, then the primary signal on top.
             for (index, plot_spec) in fig.plots.iter().enumerate() {
-                if index == 0 && plot_spec.style_kind == "line+symbol" {
+                if index == 0 || plot_spec.hidden {
                     continue;
                 }
                 let color = hex(&plot_spec.color, 0xD8524F);
@@ -345,15 +461,9 @@ fn paint_plot(
                     .iter()
                     .map(|p| layout.map(p[0], p[1]))
                     .collect();
-                stroke_polyline(
-                    window,
-                    origin,
-                    &pts,
-                    if index == 0 { 2.5 } else { 2.1 } * line_scale * z,
-                    rgb(color),
-                );
+                stroke_polyline(window, origin, &pts, 2.1 * line_scale * z, rgb(color));
             }
-            if let Some(signal) = fig.plots.first() {
+            if let Some(signal) = fig.plots.first().filter(|p| !p.hidden) {
                 let color = hex(&signal.color, 0x0C8C93);
                 let pts: Vec<(f32, f32)> = signal
                     .points
@@ -1246,3 +1356,48 @@ pub fn analysis_preview_point(
 
 #[allow(dead_code)]
 fn _unused(_: &Plot, _: &Rect, _: &Hsla, _: &Theme, _: &dyn Fn() -> Option<gpui::Div>) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn plot(name: &str, style_kind: &str, fill: bool, hidden: bool) -> Plot {
+        Plot {
+            name: name.into(),
+            style_kind: style_kind.into(),
+            legend: name.into(),
+            points: vec![[0.0, 0.0], [1.0, 1.0]],
+            fill,
+            hidden,
+            ..Plot::default()
+        }
+    }
+
+    #[test]
+    fn every_enabled_plot_gets_an_area_fill() {
+        let mut fig = gm_bridge::demo_snapshot().figure;
+        fig.plots = vec![
+            plot("front", "line+symbol", false, false),
+            plot("back", "line+symbol", true, false),
+            plot("hidden", "line+symbol", true, true),
+            plot("area", "area", false, false),
+        ];
+        let filled: Vec<&str> = fig
+            .plots
+            .iter()
+            .filter(|p| area_fill_enabled(p))
+            .map(|p| p.legend.as_str())
+            .collect();
+        assert_eq!(filled, vec!["back", "area"]);
+    }
+
+    #[test]
+    fn no_area_fill_without_an_area_plot() {
+        let mut fig = gm_bridge::demo_snapshot().figure;
+        fig.plots = vec![
+            plot("front", "line+symbol", false, false),
+            plot("back", "line+symbol", false, false),
+        ];
+        assert!(!fig.plots.iter().any(area_fill_enabled));
+    }
+}

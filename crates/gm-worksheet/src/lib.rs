@@ -58,6 +58,7 @@ pub fn render_main_with_focus(
         input_state,
         0.0,
         0.0,
+        600.0,
     )
 }
 
@@ -70,6 +71,7 @@ pub fn render_main_scrolled(
     input_state: Option<&gpui::Entity<TextInputState>>,
     scroll_y: f32,
     scroll_x: f32,
+    view_h: f32,
 ) -> Div {
     let sel = &w.selection;
     let linked_badge = badge(
@@ -714,7 +716,19 @@ pub fn render_main_scrolled(
                 .flex_col()
                 .children(row_els),
         );
-    let grid = div()
+    let content_h = (w.rows.len() as f32 * ROW_H).max(0.0);
+    let view_h = view_h.max(40.0);
+    let max_scroll = (content_h - view_h).max(0.0);
+    let scroll_thumb = if max_scroll > 0.5 && content_h > view_h {
+        let track_h = (view_h - 8.0).max(24.0);
+        let thumb_h = (view_h / content_h * track_h).clamp(28.0, track_h);
+        let progress = (scroll_y / max_scroll).clamp(0.0, 1.0);
+        let top = HEADER_H + 4.0 + progress * (track_h - thumb_h);
+        Some((top, thumb_h))
+    } else {
+        None
+    };
+    let mut grid = div()
         .flex_1()
         .w_full()
         .relative()
@@ -723,17 +737,19 @@ pub fn render_main_scrolled(
         .flex()
         .flex_col()
         .child(header_strip)
-        .child(rows_strip)
-        .child(
+        .child(rows_strip);
+    if let Some((top, thumb_h)) = scroll_thumb {
+        grid = grid.child(
             div()
                 .absolute()
                 .right(px(2.0))
-                .top(px(26.0))
+                .top(px(top))
                 .w(px(5.0))
-                .h(px(220.0))
+                .h(px(thumb_h))
                 .rounded(px(3.0))
                 .bg(th.scrollbar()),
         );
+    }
 
     // Sheet tabs.
     let tab = |name: &str, active: bool, _extra: Option<&'static str>| -> Div {

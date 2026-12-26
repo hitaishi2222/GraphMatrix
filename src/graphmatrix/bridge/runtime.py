@@ -572,51 +572,53 @@ class BridgeRuntime:
             )
             return out
         out = dict(base)
-        layer = graph.first_layer
+        layers = list(graph.layers) or [graph.first_layer]
+        layer = layers[0]
         plots: list[dict[str, Any]] = []
         all_x: list[float] = []
         all_y: list[float] = []
         color_idx = 0
-        for spec in layer.plots:
-            data = resolve_plot(self.state.project, spec)
-            if data is None:
-                continue
-            xs = np.asarray(data.x, dtype=float).ravel()
-            ys = np.asarray(data.y, dtype=float).ravel()
-            mask = np.isfinite(xs) & np.isfinite(ys)
-            xs, ys = xs[mask], ys[mask]
-            if xs.size == 0:
-                continue
-            all_x.extend(xs.tolist())
-            all_y.extend(ys.tolist())
-            step = max(1, xs.size // 2400)
-            style = str(getattr(spec.style, "value", spec.style))
-            color = (
-                str(spec.color or "").lstrip("#")
-                or SERIES_COLORS[color_idx % len(SERIES_COLORS)]
-            )
-            color_idx += 1
-            plots.append(
-                {
-                    "name": spec.legend or spec.y,
-                    "style": (
-                        "Line + symbols"
+        for plot_layer in layers:
+            for spec in plot_layer.plots:
+                data = resolve_plot(self.state.project, spec)
+                if data is None:
+                    continue
+                xs = np.asarray(data.x, dtype=float).ravel()
+                ys = np.asarray(data.y, dtype=float).ravel()
+                mask = np.isfinite(xs) & np.isfinite(ys)
+                xs, ys = xs[mask], ys[mask]
+                if xs.size == 0:
+                    continue
+                all_x.extend(xs.tolist())
+                all_y.extend(ys.tolist())
+                step = max(1, xs.size // 2400)
+                style = str(getattr(spec.style, "value", spec.style))
+                color = (
+                    str(spec.color or "").lstrip("#")
+                    or SERIES_COLORS[color_idx % len(SERIES_COLORS)]
+                )
+                color_idx += 1
+                plots.append(
+                    {
+                        "name": spec.legend or spec.y,
+                        "style": (
+                            "Line + symbols"
+                            if spec.symbol and style in ("line", "line+symbol")
+                            else "Line"
+                        )
+                        + f" · {xs.size} pts",
+                        "style_kind": "line+symbol"
                         if spec.symbol and style in ("line", "line+symbol")
-                        else "Line"
-                    )
-                    + f" · {xs.size} pts",
-                    "style_kind": "line+symbol"
-                    if spec.symbol and style in ("line", "line+symbol")
-                    else style,
-                    "legend": spec.legend or spec.y,
-                    "color": color.upper(),
-                    "symbol": spec.symbol,
-                    "points": [
-                        [float(x), float(y)]
-                        for x, y in zip(xs[::step], ys[::step], strict=False)
-                    ],
-                }
-            )
+                        else style,
+                        "legend": spec.legend or spec.y,
+                        "color": color.upper(),
+                        "symbol": spec.symbol,
+                        "points": [
+                            [float(x), float(y)]
+                            for x, y in zip(xs[::step], ys[::step], strict=False)
+                        ],
+                    }
+                )
         if all_x:
             x_min = (
                 float(layer.x_min) if layer.x_min is not None else float(np.min(all_x))
@@ -687,7 +689,7 @@ class BridgeRuntime:
                 "legend_border": bool(graph_layout.get("legend_border", True)),
                 "legend_x": float(graph_layout.get("legend_x", 486.0)),
                 "legend_y": float(graph_layout.get("legend_y", 88.0)),
-                "legend_bg_opacity": float(graph_layout.get("legend_bg_opacity", 1.0)),
+                "legend_bg_opacity": float(graph_layout.get("legend_bg_opacity", 0.8)),
                 "graph_type": "Simple panel",
                 "x_label": layer.x_label,
                 "y_label": layer.y_label,
@@ -709,7 +711,7 @@ class BridgeRuntime:
                 "y_tick_count": int(graph_layout.get("y_tick_count", 0) or 0),
                 "show_minor_ticks": bool(layer.minor_ticks),
                 "show_y_axis": bool(layer.show_y_axis),
-                "layer_name": layer.name,
+                "layer_name": layers[-1].name if len(layers) > 1 else layer.name,
                 "plots": plots,
                 "legend": [
                     {
@@ -763,6 +765,14 @@ class BridgeRuntime:
 
     def _worksheet_from_state(self, base: dict[str, Any]) -> dict[str, Any]:
         sheet = self._sheet()
+        active_book = next(
+            (
+                book.name
+                for book in self.state.project.workbooks
+                if any(s is sheet for s in book.sheets)
+            ),
+            "Book1",
+        )
         out = dict(base)
         columns = []
         for idx, col in enumerate(sheet.columns):
@@ -785,8 +795,7 @@ class BridgeRuntime:
                 }
             )
         rows = []
-        shown = min(sheet.num_rows, 40)
-        for r in range(shown):
+        for r in range(sheet.num_rows):
             cells = [
                 self._format_cell(col.data[r]) if r < len(col.data) else ""
                 for col in sheet.columns
@@ -794,6 +803,7 @@ class BridgeRuntime:
             rows.append({"index": r + 1, "cells": cells, "note": ""})
         out.update(
             {
+                "book": active_book,
                 "sheet": sheet.name,
                 "sheet_names": [
                     s.name for book in self.state.project.workbooks for s in book.sheets
@@ -854,7 +864,10 @@ class BridgeRuntime:
     def _column_metrics(self, column: Any) -> list[dict[str, str]]:
         if column is None:
             return []
-        arr = np.asarray(column.data, dtype=float)
+        try:
+            arr = np.asarray(column.data, dtype=float)
+        except (TypeError, ValueError):
+            arr = np.asarray([], dtype=float)
         arr = arr[np.isfinite(arr)]
         if arr.size == 0:
             vals = ["–", "–", "–", "–"]
@@ -1594,7 +1607,13 @@ class BridgeRuntime:
             from graphmatrix.core.commands import SetCellsCommand
 
             sheet = self._sheet(sheet_name)
-            self.state.commands.push(SetCellsCommand(sheet, row, col, values))
+            names = params.get("column_names")
+            column_names = (
+                [str(name) for name in names] if isinstance(names, list) else None
+            )
+            self.state.commands.push(
+                SetCellsCommand(sheet, row, col, values, column_names)
+            )
             self.state.dirty = True
         self._record_provenance("command", f"SetCellsCommand · {len(values)} rows")
         return {"revision": self._bump(), "row": row, "col": col, "rows": len(values)}
@@ -1856,6 +1875,44 @@ class BridgeRuntime:
                 else None,
                 x_max=float(params["stop"]) if params.get("stop") is not None else None,
             )
+        elif tool in ("smooth", "smoothing", "signals", "signal", "signal_processing"):
+            from graphmatrix.core.analysis.signal import run_operation
+
+            method = str(
+                params.get("operation")
+                or params.get("method")
+                or "Smooth (Savitzky-Golay)"
+            )
+            lowered = method.lower().replace("–", "-")
+            if "savitzky" in lowered or (tool == "smooth" and not lowered.strip()):
+                operation = "Smooth (Savitzky-Golay)"
+            elif "moving" in lowered:
+                operation = "Moving Average"
+            elif "low" in lowered:
+                operation = "Low-pass Filter"
+            elif "high" in lowered:
+                operation = "High-pass Filter"
+            elif "fft" in lowered or "spectrum" in lowered:
+                operation = "FFT Spectrum"
+            elif "deriv" in lowered:
+                operation = "Derivative"
+            elif "integrat" in lowered:
+                operation = "Integrate"
+            elif "interpolat" in lowered:
+                operation = "Interpolate"
+            else:
+                operation = method
+            result = run_operation(
+                operation,
+                x,
+                y,
+                window=max(1, int(params.get("window", 11) or 11)),
+                order=max(0, int(params.get("order", 3) or 3)),
+                cutoff=float(params.get("cutoff", 1.0) or 1.0),
+                points=max(2, int(params.get("points", 200) or 200)),
+                lam=float(params.get("lam", 1e5) or 1e5),
+                baseline_method=params.get("baseline_method"),
+            )
         else:
             from graphmatrix.core.analysis.descriptive import summarize
 
@@ -1952,7 +2009,9 @@ class BridgeRuntime:
         demo_cols = self.demo["worksheet"]["columns"]
         demo_rows = self.demo["worksheet"]["rows"]
         for name, payload in columns.items():
+            role = "Y"
             if isinstance(payload, dict):
+                role = str(payload.get("role", "Y")).upper()
                 y = (
                     payload.get("y")
                     or payload.get("values")
@@ -1964,13 +2023,14 @@ class BridgeRuntime:
             arr = np.asarray(y, dtype=float)
             if arr.size == 0:
                 continue
+            col_type = ColumnType.X if role == "X" else ColumnType.Y
             if self.demo_mode:
                 letter = column_letter(len(demo_cols))
                 demo_cols.append(
                     {
                         "letter": letter,
                         "name": str(name),
-                        "role": "Y",
+                        "role": role if role == "X" else "Y",
                         "units": "",
                         "kind": "Float64",
                         "has_formula": False,
@@ -1984,15 +2044,28 @@ class BridgeRuntime:
                         self._format_cell(arr[r]) if r < arr.size else ""
                     )
                 added += 1
-            column = Column(str(name), ColumnType.Y, arr)
-            self.state.commands.push(AddColumnCommand(sheet, column))
-            added += 1
+            else:
+                column = Column(str(name), col_type, arr)
+                self.state.commands.push(AddColumnCommand(sheet, column))
+                added += 1
         self.state.dirty = True
         return {"revision": self._bump(), "added": added, "sheet": sheet.name}
 
     def analysis_plot_curve(self, params: dict[str, Any]) -> dict[str, Any]:
         params = dict(params)
         params.setdefault("legend", params.get("y", "Curve"))
+        graph = self.state.active_graph
+        if graph is not None and any(layer.plots for layer in graph.layers):
+            from graphmatrix.core.commands import AddLayerCommand
+            from graphmatrix.core.model import Layer
+
+            layer_name = str(
+                params.get("layer_name") or f"Layer {len(graph.layers) + 1}"
+            )
+            new_layer = Layer(layer_name)
+            self.state.commands.push(AddLayerCommand(graph, new_layer))
+            params["layer"] = len(graph.layers) - 1
+            self.state.dirty = True
         return self.graph_add_plot(params)
 
     def analysis_annotate(self, params: dict[str, Any]) -> dict[str, Any]:
@@ -2253,27 +2326,38 @@ class BridgeRuntime:
             ]
         header = preview["columns"]
         data_rows = rows[1:]
-        book = None
-        for candidate in self.state.project.workbooks:
-            if candidate.name == str(params.get("book", "Imported")):
-                book = candidate
-                break
-        if book is None:
-            from graphmatrix.core.model import Workbook
-
-            book = self.state.project.add_workbook(
-                Workbook(str(params.get("book", "Imported")))
-            )
-        from graphmatrix.core.model import Worksheet
+        project = self.state.project
+        pristine_book = None
+        if not project.graphs and len(project.workbooks) == 1:
+            candidate = project.workbooks[0]
+            if candidate.name == "Book1" and len(candidate.sheets) == 1:
+                default_sheet = candidate.sheets[0]
+                if (
+                    default_sheet.name == "Sheet1"
+                    and default_sheet.column_names == ["X", "Y"]
+                    and not any(col.has_values for col in default_sheet.columns)
+                ):
+                    pristine_book = candidate
+        from graphmatrix.core.model import Workbook, Worksheet
 
         sheet_name = str(params.get("sheet") or path.stem or "Sheet1")
-        sheet = book.add_sheet(
-            Worksheet(
-                book.unique_sheet_name(sheet_name)
-                if hasattr(book, "unique_sheet_name")
-                else sheet_name
-            )
-        )
+        if pristine_book is not None:
+            book = pristine_book
+            for old_sheet in list(book.sheets):
+                book.remove_sheet(old_sheet)
+            sheet = book.add_sheet(Worksheet(sheet_name))
+        else:
+            book = None
+            for candidate in project.workbooks:
+                if candidate.name == str(params.get("book", "Imported")):
+                    book = candidate
+                    break
+            if book is None:
+                book = project.add_workbook(
+                    Workbook(str(params.get("book", "Imported")))
+                )
+            sheet = book.add_sheet(Worksheet(sheet_name))
+        x_assigned = False
         for ci, name in enumerate(header):
             values = []
             numeric = True
@@ -2288,18 +2372,15 @@ class BridgeRuntime:
                     numeric = False
                     values = [r[ci] if ci < len(r) else "" for r in data_rows]
                     break
-            col_type = ColumnType.X if ci == 0 else ColumnType.Y
-            if numeric and ci == 0:
+            if numeric:
+                col_type = ColumnType.Y if x_assigned else ColumnType.X
+                if col_type == ColumnType.X:
+                    x_assigned = True
                 sheet.add_column(
-                    name, ColumnType.X, np.asarray(values, dtype=float), index=ci
-                )
-            elif numeric:
-                sheet.add_column(
-                    name, ColumnType.Y, np.asarray(values, dtype=float), index=ci
+                    name, col_type, np.asarray(values, dtype=float), index=ci
                 )
             else:
                 sheet.add_column(name, ColumnType.Y, values, index=ci)
-            _ = col_type
         self.state.active_sheet = f"{book.name}/{sheet.name}"
         self.state.dirty = True
         self._bump()

@@ -115,6 +115,142 @@ def test_worksheet_cells_formula_and_rows(runtime):
     assert runtime.snapshot_full()["worksheet"]["formula_text"] == "=A1*2"
 
 
+def test_import_snapshot_includes_all_rows_formatted(runtime, tmp_path):
+    runtime.project_new({})
+    path = tmp_path / "signal.csv"
+    lines = ["x,y"] + [f"{i},{i / 3:.10f}" for i in range(45)]
+    path.write_text("\n".join(lines), encoding="utf-8")
+    result = runtime.import_run({"path": str(path)})
+    assert result["rows"] == 45
+    worksheet = runtime.snapshot_full()["worksheet"]
+    assert worksheet["sheet"] == "signal"
+    assert worksheet["total_rows"] == 45
+    assert len(worksheet["rows"]) == 45
+    assert worksheet["rows"][0]["cells"] == ["0.0000", "0.0000"]
+    assert worksheet["rows"][1]["cells"][1] == f"{1 / 3:.4f}"
+
+
+def test_smoothing_analysis_run_and_add_columns(runtime, tmp_path):
+    import numpy as np
+
+    runtime.project_new({})
+    path = tmp_path / "smooth.csv"
+    xs = np.arange(60, dtype=float)
+    ys = np.sin(xs / 5.0)
+    lines = ["x,y"] + [f"{x:.6f},{y:.6f}" for x, y in zip(xs, ys, strict=False)]
+    path.write_text("\n".join(lines), encoding="utf-8")
+    runtime.import_run({"path": str(path)})
+    result = runtime.analysis_run(
+        {
+            "tool": "smooth",
+            "sheet": "Imported/smooth",
+            "x": "x",
+            "y": "y",
+            "window": 11,
+            "order": 3,
+        }
+    )
+    assert result["kind"] == "smooth"
+    assert "Smoothed" in result["curves"]
+    assert len(result["curves"]["Smoothed"]["y"]) == 60
+    added = runtime.analysis_add_columns(
+        {
+            "sheet": "Imported/smooth",
+            "columns": {
+                "Smoothed_X": {"y": result["curves"]["Smoothed"]["x"], "role": "X"},
+                "Smoothed_Y": {"y": result["curves"]["Smoothed"]["y"], "role": "Y"},
+            },
+        }
+    )
+    assert added["added"] == 2
+    columns = runtime.snapshot_full()["worksheet"]["columns"]
+    assert [c["name"] for c in columns][-2:] == ["Smoothed_X", "Smoothed_Y"]
+    assert [c["role"] for c in columns][-2:] == ["X", "Y"]
+
+
+def test_text_first_import_snapshot_and_smoothing(runtime, tmp_path):
+    runtime.project_new({})
+    path = tmp_path / "text_first.csv"
+    rows = ["sample,freq,value"]
+    for i in range(50):
+        rows.append(f"PMo-MX,{8.0 + i * 0.02:.4f},{i * 1.5:.8f}")
+    path.write_text("\n".join(rows), encoding="utf-8")
+    runtime.import_run({"path": str(path)})
+    worksheet = runtime.snapshot_full()["worksheet"]
+    assert worksheet["sheet"] == "text_first"
+    assert len(worksheet["rows"]) == 50
+    assert worksheet["rows"][0]["cells"] == ["PMo-MX", "8.0000", "0.0000"]
+    assert worksheet["columns"][0]["kind"] == "Text"
+    assert worksheet["columns"][1]["role"] == "X"
+    result = runtime.analysis_run(
+        {
+            "tool": "smooth",
+            "sheet": "Imported/text_first",
+            "x": "freq",
+            "y": "value",
+            "window": 11,
+            "order": 3,
+        }
+    )
+    assert result["kind"] == "smooth"
+    assert "Smoothed" in result["curves"]
+
+
+def test_import_replaces_pristine_default_sheet(runtime, tmp_path):
+    runtime.project_new({})
+    path = tmp_path / "first.csv"
+    path.write_text("sample,x,y\nA,1,2\nB,3,4\n", encoding="utf-8")
+    runtime.import_run({"path": str(path)})
+    books = [
+        (b.name, [s.name for s in b.sheets]) for b in runtime.state.project.workbooks
+    ]
+    assert books == [("Book1", ["first"])]
+    worksheet = runtime.snapshot_full()["worksheet"]
+    assert worksheet["book"] == "Book1"
+    assert worksheet["sheet"] == "first"
+    assert worksheet["total_rows"] == 2
+    # A second import no longer replaces the now-populated default sheet.
+    second = tmp_path / "second.csv"
+    second.write_text("x,y\n1,2\n", encoding="utf-8")
+    runtime.import_run({"path": str(second)})
+    names = [s.name for b in runtime.state.project.workbooks for s in b.sheets]
+    assert "first" in names and "second" in names
+
+
+def test_paste_expands_rows_and_columns(runtime):
+    runtime.project_new({})
+    runtime.worksheet_set_cells(
+        {
+            "start": "A1",
+            "values": [[1, 2, 3]] + [[i, i + 1, i + 2] for i in range(1, 60)],
+            "column_names": ["Y2"],
+        }
+    )
+    worksheet = runtime.snapshot_full()["worksheet"]
+    assert [c["name"] for c in worksheet["columns"]] == ["X", "Y", "Y2"]
+    assert worksheet["total_rows"] == 60
+    assert worksheet["rows"][0]["cells"] == ["1.0000", "2.0000", "3.0000"]
+
+
+def test_analysis_plot_adds_new_layer(runtime, tmp_path):
+    runtime.project_new({})
+    path = tmp_path / "data.csv"
+    path.write_text("x,y\n1,2\n3,4\n", encoding="utf-8")
+    runtime.import_run({"path": str(path)})
+    runtime.graph_create({"name": "G"})
+    runtime.analysis_plot_curve(
+        {"sheet": "Book1/data", "x": "x", "y": "y", "legend": "Raw"}
+    )
+    runtime.analysis_plot_curve(
+        {"sheet": "Book1/data", "x": "x", "y": "y", "legend": "Smoothed"}
+    )
+    graph = runtime.state.project.graphs[0]
+    assert [len(layer.plots) for layer in graph.layers] == [1, 1]
+    figure = runtime.snapshot_full()["figure"]
+    assert [plot["legend"] for plot in figure["plots"]] == ["Raw", "Smoothed"]
+    assert figure["layer_name"] == "Layer 2"
+
+
 def test_analysis_tools_and_peak_run(runtime):
     tools = runtime.analysis_tools({})["tools"]
     assert len(tools) == 12

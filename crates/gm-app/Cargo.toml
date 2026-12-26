@@ -8,6 +8,7 @@ license.workspace = true
 gpui.workspace = true
 gpui-component.workspace = true
 gm-bridge = { path = "../gm-bridge" }
+serde.workspace = true
 serde_json.workspace = true
 gm-ui = { path = "../gm-ui" }
 gm-figure = { path = "../gm-figure" }

@@ -19,6 +19,7 @@ use gpui::{
 
 use gm_bridge::{AppSnapshot, BridgeClient, Figure, Worksheet, demo_snapshot};
 use gm_ui::{FONT_SANS, Theme, tokens::NAV};
+use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Workspace {
@@ -289,6 +290,31 @@ pub struct QuickSettings {
     pub x: f32,
     pub y: f32,
     pub target: QuickTarget,
+}
+
+/// The 8 built-in plot colours; the selector also offers 10 saved slots.
+pub const COLOR_PRESETS: [&str; 8] = [
+    "0C8C93", "D8524F", "6B5BE0", "F5B455", "4FA6D9", "C77DBA", "7AB87A", "8B95A7",
+];
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum ColorTarget {
+    Plot(usize),
+    Annotation,
+}
+
+#[derive(Clone, Debug)]
+pub struct ColorPickerState {
+    pub position: Option<(f32, f32)>,
+    pub target: ColorTarget,
+    pub hex: String,
+    pub save_mode: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct MarkerPickerState {
+    pub position: Option<(f32, f32)>,
+    pub plot_index: usize,
 }
 
 /// Toggle one axis between linear and log, remembering the linear limits so
@@ -570,7 +596,8 @@ pub enum ConfirmAction {
     OpenPath(String),
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Preferences {
     pub wheel_zoom: bool,
     pub autosave: bool,
@@ -579,6 +606,26 @@ pub struct Preferences {
     pub discard_warnings: bool,
     pub export_dir: String,
     pub canvas_theme: String,
+    pub show_readout: bool,
+    pub legend_bg_opacity: f64,
+    pub color_slots: Vec<String>,
+}
+
+impl Default for Preferences {
+    fn default() -> Self {
+        Self {
+            wheel_zoom: true,
+            autosave: true,
+            autosave_interval_min: 5,
+            ui_zoom: 100,
+            discard_warnings: true,
+            export_dir: String::new(),
+            canvas_theme: "classic-dark".into(),
+            show_readout: false,
+            legend_bg_opacity: 0.8,
+            color_slots: vec![String::new(); 10],
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -689,6 +736,8 @@ pub struct GraphMatrixApp {
     pub toast: Option<(String, bool)>,
     pub context_menu: Option<ContextMenu>,
     pub quick_settings: Option<QuickSettings>,
+    pub color_picker: Option<ColorPickerState>,
+    pub marker_picker: Option<MarkerPickerState>,
     pub column_anchor: Option<usize>,
     pub row_anchor: Option<u32>,
     pub legend_drag: Option<((f32, f32), (f64, f64))>,
@@ -851,6 +900,8 @@ impl GraphMatrixApp {
                 _ => Workspace::Figure,
             });
         let export_format = options.format.unwrap_or(0).min(5);
+        let prefs = crate::actions::load_preferences();
+        let default_show_readout = prefs.show_readout;
         let app = Self {
             snapshot,
             figures,
@@ -862,7 +913,7 @@ impl GraphMatrixApp {
             workspace,
             light: options.light,
             inspector_open: !options.inspector_collapsed,
-            show_readout: options.show_readout.unwrap_or(true),
+            show_readout: options.show_readout.unwrap_or(default_show_readout),
             show_bg_grid: true,
             selected_annotation: true,
             annotation_editing: None,
@@ -904,18 +955,12 @@ impl GraphMatrixApp {
             timeline_filter: String::new(),
             console_filter: String::new(),
             fig_sections: [true, true, true, true, true, true],
-            prefs: Preferences {
-                wheel_zoom: true,
-                autosave: true,
-                autosave_interval_min: 5,
-                ui_zoom: 100,
-                discard_warnings: true,
-                export_dir: String::new(),
-                canvas_theme: "classic-dark".into(),
-            },
+            prefs,
             toast: None,
             context_menu: None,
             quick_settings: None,
+            color_picker: None,
+            marker_picker: None,
             column_anchor: None,
             row_anchor: None,
             legend_drag: None,
@@ -1070,6 +1115,20 @@ impl GraphMatrixApp {
                 }
                 return;
             }
+            if self.color_picker.is_some() {
+                match key {
+                    "escape" => {
+                        self.color_picker = None;
+                        cx.notify();
+                    }
+                    "enter" | "tab" => {
+                        self.commit_color_picker(cx);
+                        cx.notify();
+                    }
+                    _ => {}
+                }
+                return;
+            }
             if self.annotation_editing.is_some() {
                 match key {
                     "escape" => {
@@ -1158,6 +1217,8 @@ impl GraphMatrixApp {
         if key == "escape" {
             self.open_menu = None;
             self.quick_settings = None;
+            self.color_picker = None;
+            self.marker_picker = None;
             self.export_open = false;
             self.annotation_editing = None;
             self.dragging = None;
@@ -1896,6 +1957,12 @@ impl Render for GraphMatrixApp {
         }
         if self.quick_settings.is_some() {
             root = root.child(self.render_quick_settings_overlay(window, cx));
+        }
+        if self.color_picker.is_some() {
+            root = root.child(self.render_color_picker_overlay(window, cx));
+        }
+        if self.marker_picker.is_some() {
+            root = root.child(self.render_marker_picker_overlay(window, cx));
         }
         root
     }

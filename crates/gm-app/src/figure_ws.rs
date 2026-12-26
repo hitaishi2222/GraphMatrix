@@ -16,7 +16,7 @@ use gm_ui::{
     section_header, segmented, select_box, toggle,
 };
 
-use crate::chrome::{on, on_ui};
+use crate::chrome::{on, on_ui, on_ui_at};
 use crate::{Act, EditTarget, GraphMatrixApp};
 
 fn boxed_input(
@@ -1071,7 +1071,7 @@ impl GraphMatrixApp {
                 div()
                     .id("ann-color")
                     .cursor_pointer()
-                    .on_click(on_ui(cx, "fig.field:ann_color"))
+                    .on_click(on_ui_at(cx, "fig.field:ann_color"))
                     .child(
                         div()
                             .w(px(100.0))
@@ -1242,7 +1242,7 @@ impl GraphMatrixApp {
                     div()
                         .id(SharedString::from(format!("plot-color-{i}")))
                         .cursor_pointer()
-                        .on_click(on_ui(cx, format!("fig.plot_color:{i}")))
+                        .on_click(on_ui_at(cx, format!("fig.plot_color:{i}")))
                         .child(glyph),
                 )
                 .child(
@@ -1485,7 +1485,7 @@ impl GraphMatrixApp {
                         div()
                             .id(SharedString::from(format!("legend-color-{i}")))
                             .cursor_pointer()
-                            .on_click(on_ui(cx, format!("fig.plot_color:{plot_idx}")))
+                            .on_click(on_ui_at(cx, format!("fig.plot_color:{plot_idx}")))
                             .child(div().size(px(13.0)).rounded(px(3.0)).bg(color)),
                     )
                     .child(
@@ -1499,7 +1499,7 @@ impl GraphMatrixApp {
                             .items_center()
                             .justify_center()
                             .cursor_pointer()
-                            .on_click(on_ui(cx, format!("fig.plot_symbol:{plot_idx}")))
+                            .on_click(on_ui_at(cx, format!("fig.plot_symbol:{plot_idx}")))
                             .child(marker_icon(&symbol, color, th.paper())),
                     )
                     .child(
@@ -1818,6 +1818,13 @@ impl GraphMatrixApp {
             Some(EditTarget::FillStep) => Some("fill_step"),
             _ => None,
         };
+        let ws_view_h = (self.canvas_height + gm_ui::tokens::CANVAS_TAB_BAR
+            - 44.0
+            - 44.0
+            - 28.0
+            - 32.0
+            - 45.0)
+            .max(80.0);
         let main = gm_worksheet::render_main_scrolled(
             &self.snapshot.worksheet,
             th,
@@ -1827,6 +1834,7 @@ impl GraphMatrixApp {
             Some(&self.text_input),
             self.ws_scroll_y,
             self.ws_scroll_x,
+            ws_view_h,
         );
         let main = div()
             .id("worksheet-main")

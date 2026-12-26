@@ -500,31 +500,81 @@ class RemoveColumnCommand(Command):
 class SetCellsCommand(Command):
     """Set a rectangular block of cells in one undoable step (used by paste).
 
-    The whole sheet is snapshotted before applying so that row growth caused by
-    writing past the last row is undone exactly.
+    The whole sheet is snapshotted before applying so that row and column
+    growth caused by writing past the current grid is undone exactly.
     """
 
     label = "Edit Cells"
 
     def __init__(
-        self, sheet: Worksheet, row: int, column: int, values: Sequence[Sequence[Any]]
+        self,
+        sheet: Worksheet,
+        row: int,
+        column: int,
+        values: Sequence[Sequence[Any]],
+        column_names: Sequence[str] | None = None,
     ) -> None:
         self._sheet, self._row, self._column = sheet, row, column
         self._values = [list(r) for r in values]
-        self._saved: list[np.ndarray] = []
+        self._column_names = [str(name) for name in (column_names or [])]
+        self._saved: list[Column] = []
+
+    @staticmethod
+    def _numeric_cell(value: Any) -> bool:
+        if isinstance(value, bool):
+            return False
+        if isinstance(value, (int, float, np.number)):
+            return True
+        if isinstance(value, str):
+            text = value.strip()
+            if not text:
+                return True
+            try:
+                float(text)
+            except ValueError:
+                return False
+            return True
+        return False
 
     def execute(self) -> None:
-        self._saved = [c.data.copy() for c in self._sheet.columns]
+        self._saved = [copy.deepcopy(c) for c in self._sheet.columns]
+        width = max((len(r) for r in self._values), default=0)
+        needed = self._column + width
+        while self._sheet.num_columns < needed:
+            index = self._sheet.num_columns
+            offset = index - self._column
+            if 0 <= offset < len(self._column_names):
+                name = self._column_names[offset]
+            else:
+                name = f"Y{index}"
+            column_values = [
+                (row[offset] if offset < len(row) else "") for row in self._values
+            ]
+            if all(self._numeric_cell(v) for v in column_values):
+                data = np.full(self._sheet.num_rows, np.nan, dtype=float)
+            else:
+                data = np.full(self._sheet.num_rows, "", dtype=object)
+            self._sheet.add_column(name, "Y", data.tolist())
         for dr, row_values in enumerate(self._values):
-            for dc, value in enumerate(row_values):
+            for dc, raw in enumerate(row_values):
                 col_index = self._column + dc
                 if col_index >= self._sheet.num_columns:
                     break
+                column = self._sheet.columns[col_index]
+                value = raw
+                if isinstance(value, str) and column.dtype.kind in "fiub":
+                    text = value.strip()
+                    if not text:
+                        value = np.nan
+                    else:
+                        try:
+                            value = float(text)
+                        except ValueError:
+                            column._data = column._data.astype(object)
                 self._sheet.set_value(self._row + dr, col_index, value)
 
     def undo(self) -> None:
-        for column, saved in zip(self._sheet.columns, self._saved, strict=False):
-            column.data = saved
+        self._sheet.columns = self._saved
 
 
 class ReorderColumnsCommand(Command):

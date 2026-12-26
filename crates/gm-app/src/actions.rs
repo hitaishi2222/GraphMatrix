@@ -98,6 +98,51 @@ pub(crate) fn recent_store_path() -> Option<std::path::PathBuf> {
     )
 }
 
+pub(crate) fn preferences_store_path() -> Option<std::path::PathBuf> {
+    let home = std::env::var("HOME").ok()?;
+    Some(
+        std::path::PathBuf::from(home)
+            .join(".config")
+            .join("graphmatrix")
+            .join("preferences.json"),
+    )
+}
+
+pub(crate) fn load_preferences() -> crate::Preferences {
+    let mut prefs: crate::Preferences = preferences_store_path()
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default();
+    prefs.color_slots.resize(10, String::new());
+    prefs.color_slots.truncate(10);
+    prefs
+}
+
+/// Normalise a hex colour to uppercase `RRGGBB` (accepts `#rgb`/`#rrggbb`).
+pub(crate) fn normalize_hex_color(text: &str) -> Option<String> {
+    let raw = text.trim().trim_start_matches('#');
+    if !raw.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    match raw.len() {
+        3 => Some(raw.chars().flat_map(|c| [c, c]).collect::<String>().to_uppercase()),
+        6 => Some(raw.to_uppercase()),
+        _ => None,
+    }
+}
+
+pub(crate) fn save_preferences(prefs: &crate::Preferences) {
+    let Some(path) = preferences_store_path() else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(text) = serde_json::to_string_pretty(prefs) {
+        let _ = std::fs::write(path, text);
+    }
+}
+
 pub(crate) fn load_recent_projects() -> Vec<String> {
     let Some(path) = recent_store_path() else {
         return Vec::new();
@@ -638,21 +683,59 @@ impl GraphMatrixApp {
                     })
                     .unwrap_or_default();
                 self.push_undo();
-                let _ = self.rpc("import.run", json!({ "path": path }));
                 let sheet_name = std::path::Path::new(path)
                     .file_stem()
                     .and_then(|s| s.to_str())
                     .unwrap_or("Imported")
                     .to_string();
-                self.add_local_sheet(&sheet_name, &columns, &row_preview, rows as u32);
-                self.mark_dirty();
-                self.show_welcome = false;
-                self.workspace = Workspace::Worksheet;
-                self.status_message = Some(format!(
-                    "Imported {} rows × {} columns from {path}",
-                    rows,
-                    columns.len()
-                ));
+                let mut imported_via_bridge = false;
+                if self.bridge.is_some() {
+                    match self.rpc("import.run", json!({ "path": path })) {
+                        Ok(_) => match self.rpc("snapshot.full", json!({})) {
+                            Ok(value) => match Self::snapshot_from_value(value) {
+                                Ok(snapshot) => {
+                                    self.apply_live_snapshot(snapshot, Vec::new(), cx);
+                                    if let Some(idx) = self
+                                        .snapshot
+                                        .project
+                                        .sheets
+                                        .iter()
+                                        .position(|s| s.name == self.snapshot.worksheet.sheet)
+                                    {
+                                        self.snapshot.project.active_sheet = idx;
+                                    }
+                                    self.explorer_selected_kind = "sheet".into();
+                                    self.explorer_selected_name =
+                                        self.snapshot.worksheet.sheet.clone();
+                                    imported_via_bridge = true;
+                                }
+                                Err(err) => self.notify_error(err, cx),
+                            },
+                            Err(err) => self.notify_error(err, cx),
+                        },
+                        Err(err) => self.notify_error(format!("Import failed: {err}"), cx),
+                    }
+                }
+                if imported_via_bridge {
+                    self.mark_dirty();
+                    self.show_welcome = false;
+                    self.workspace = Workspace::Worksheet;
+                    self.status_message = Some(format!(
+                        "Imported {} rows × {} columns from {path}",
+                        rows,
+                        columns.len()
+                    ));
+                } else if self.bridge.is_none() {
+                    self.add_local_sheet(&sheet_name, &columns, &row_preview, rows as u32);
+                    self.mark_dirty();
+                    self.show_welcome = false;
+                    self.workspace = Workspace::Worksheet;
+                    self.status_message = Some(format!(
+                        "Imported {} rows × {} columns from {path}",
+                        rows,
+                        columns.len()
+                    ));
+                }
             }
             Err(err) => self.notify_error(format!("Import failed: {err}"), cx),
         }
@@ -2702,14 +2785,11 @@ impl GraphMatrixApp {
         }
     }
 
-    pub(crate) fn new_graph(&mut self, cx: &mut Context<Self>) {
-        self.push_undo();
-        let idx = self.figures.len();
-        let graph_name = format!("Graph {}", idx + 1);
+    pub(crate) fn blank_figure(&self, idx: usize, graph_name: &str) -> Figure {
         let mut fig = Figure::default();
         fig.id = format!("graph-{}", idx + 1);
-        fig.name = graph_name.clone();
-        fig.title = graph_name.clone();
+        fig.name = graph_name.to_string();
+        fig.title = graph_name.to_string();
         fig.subtitle = "New graph".into();
         fig.graph_type = "Simple panel".into();
         fig.journal = "Nature · 1 column".into();
@@ -2729,7 +2809,7 @@ impl GraphMatrixApp {
         fig.legend_border = true;
         fig.legend_x = 486.0;
         fig.legend_y = 88.0;
-        fig.legend_bg_opacity = 1.0;
+        fig.legend_bg_opacity = self.prefs.legend_bg_opacity;
         fig.show_minor_ticks = true;
         fig.show_y_axis = true;
         fig.layer_name = "Layer 1".into();
@@ -2744,6 +2824,14 @@ impl GraphMatrixApp {
             leader_x: 5.0,
             leader_y: 0.5,
         };
+        fig
+    }
+
+    pub(crate) fn new_graph(&mut self, cx: &mut Context<Self>) {
+        self.push_undo();
+        let idx = self.figures.len();
+        let graph_name = format!("Graph {}", idx + 1);
+        let mut fig = self.blank_figure(idx, &graph_name);
         // Pre-populate with the first numeric X/Y pair from the worksheet,
         // like Python's make_default_graph.
         let ws = self.snapshot.worksheet.clone();
@@ -2842,6 +2930,7 @@ impl GraphMatrixApp {
                 "legend_border": created.legend_border,
                 "legend_x": created.legend_x,
                 "legend_y": created.legend_y,
+                "legend_bg_opacity": created.legend_bg_opacity,
             }}),
         );
         if plot_added {
@@ -2998,17 +3087,16 @@ impl GraphMatrixApp {
     fn cycle_analysis_select(&mut self, idx: usize, field: &gm_bridge::FormItem) {
         let options: Vec<String> = match field.label.as_str() {
             "Sheet" => self
-                .snapshot
-                .project
-                .sheets
+                .analysis_sheet_targets()
                 .iter()
-                .map(|s| format!("{} / {}", self.snapshot.worksheet.book, s.name))
+                .map(|(b, s)| format!("{b} / {s}"))
                 .collect(),
             "X column" => self
                 .snapshot
                 .worksheet
                 .columns
                 .iter()
+                .filter(|c| c.kind != "Text")
                 .map(|c| format!("{} · {}", c.name, c.units))
                 .collect(),
             "Y column" => self
@@ -3016,7 +3104,7 @@ impl GraphMatrixApp {
                 .worksheet
                 .columns
                 .iter()
-                .skip(1)
+                .filter(|c| c.kind != "Text" && c.name != field.value.split('·').next().unwrap_or("").trim())
                 .map(|c| format!("{} · {}", c.name, c.units))
                 .collect(),
             "Detect" => vec![
@@ -3035,6 +3123,13 @@ impl GraphMatrixApp {
                 "None".into(),
                 "Savitzky–Golay (11, 3)".into(),
                 "Moving average · 5".into(),
+            ],
+            "Method" if matches!(self.analysis_tool.as_str(), "smooth" | "signals") => vec![
+                "Savitzky–Golay".into(),
+                "Moving Average".into(),
+                "Low-pass Filter".into(),
+                "High-pass Filter".into(),
+                "FFT Spectrum".into(),
             ],
             _ => vec![field.value.clone()],
         };
@@ -3585,6 +3680,22 @@ mod tests {
         let by_letter = substitute_formula_refs("A^2", &cols).unwrap();
         assert_eq!(eval_expr(&by_letter), Some(9.0));
         assert!(substitute_formula_refs("Z^2", &cols).is_err());
+    }
+
+    #[test]
+    fn hex_colors_normalise_for_the_picker() {
+        assert_eq!(normalize_hex_color("#0c8c93"), Some("0C8C93".into()));
+        assert_eq!(normalize_hex_color(" 0C8C93 "), Some("0C8C93".into()));
+        assert_eq!(normalize_hex_color("#abc"), Some("AABBCC".into()));
+        assert_eq!(normalize_hex_color("#12345"), None);
+        assert_eq!(normalize_hex_color("#GGGGGG"), None);
+    }
+
+    #[test]
+    fn preferences_start_with_ten_empty_color_slots() {
+        let prefs = crate::Preferences::default();
+        assert_eq!(prefs.color_slots.len(), 10);
+        assert!(prefs.color_slots.iter().all(|slot| slot.is_empty()));
     }
 
     #[test]

@@ -122,7 +122,7 @@ def _summary(project: Any) -> dict[str, Any]:
 
 
 def _screenshot_window(path: str) -> dict[str, Any]:
-    """Capture the GraphMatrix window on Hyprland (grim output + crop)."""
+    """Capture only the GraphMatrix window on Hyprland with grim."""
     out = Path(path).expanduser()
     out.parent.mkdir(parents=True, exist_ok=True)
     hyprctl_bin = shutil.which("hyprctl")
@@ -157,55 +157,27 @@ def _screenshot_window(path: str) -> dict[str, Any]:
             break
     if target is None:
         raise RuntimeError("no running GraphMatrix window found")
-    wx, wy = target.get("at", [0, 0])
-    ww, wh = target.get("size", [0, 0])
+    wx, wy = (int(v) for v in target.get("at", [0, 0]))
+    ww, wh = (int(v) for v in target.get("size", [0, 0]))
     if ww <= 0 or wh <= 0:
         raise RuntimeError("GraphMatrix window has no size")
-    monitors = subprocess.run(  # noqa: S603 - fixed Hyprland helper
-        [hyprctl_bin, "monitors", "-j"],
-        capture_output=True,
-        text=True,
-        timeout=5,
-        check=False,
-    )
-    mons = json.loads(monitors.stdout) if monitors.returncode == 0 else []
-    mon_idx = int(target.get("monitor", 0) or 0)
-    if not (0 <= mon_idx < len(mons)):
-        mon_idx = 0
-    mon = mons[mon_idx] if mons else {}
-    mon_name = str(mon.get("name", ""))
-    scale = float(mon.get("scale", 1.0) or 1.0)
-    mx, my = mon.get("x", 0), mon.get("y", 0)
-    tmp = out.with_suffix(out.suffix + ".tmp.png")
-    cmd = [grim_bin]
-    if mon_name:
-        cmd += ["-o", mon_name]
-    cmd.append(str(tmp))
+    cmd = [
+        grim_bin,
+        "-g",
+        f"{wx},{wy} {ww}x{wh}",
+        str(out),
+    ]
     shot = subprocess.run(  # noqa: S603 - grim path from shutil.which
         cmd, capture_output=True, text=True, timeout=15, check=False
     )
-    if shot.returncode != 0 or not tmp.exists():
+    if shot.returncode != 0 or not out.exists():
         raise RuntimeError(f"grim failed: {shot.stderr.strip() or 'no output'}")
-    try:
-        from PIL import Image
-
-        with Image.open(tmp) as image:
-            # Hyprland coordinates are logical; grim captures physical pixels.
-            # Monitor output images start at the monitor's own origin.
-            left = round((wx - mx) * scale)
-            top = round((wy - my) * scale)
-            right = round((wx - mx + ww) * scale)
-            bottom = round((wy - my + wh) * scale)
-            left = max(0, min(left, image.width - 1))
-            top = max(0, min(top, image.height - 1))
-            right = max(left + 1, min(right, image.width))
-            bottom = max(top + 1, min(bottom, image.height))
-            cropped = image.crop((left, top, right, bottom))
-            cropped.save(out)
-            width, height = cropped.size
-    finally:
-        with contextlib.suppress(OSError):
-            tmp.unlink()
+    with out.open("rb") as handle:
+        header = handle.read(24)
+    if len(header) < 24 or header[:8] != b"\x89PNG\r\n\x1a\n":
+        raise RuntimeError("grim did not produce a PNG screenshot")
+    width = int.from_bytes(header[16:20], "big")
+    height = int.from_bytes(header[20:24], "big")
     return {"path": str(out), "width": width, "height": height}
 
 

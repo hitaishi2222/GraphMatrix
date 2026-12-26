@@ -71,7 +71,7 @@ pub fn empty_snapshot() -> AppSnapshot {
         legend_border: true,
         legend_x: 486.0,
         legend_y: 88.0,
-        legend_bg_opacity: 1.0,
+        legend_bg_opacity: 0.8,
         show_grid: true,
         tick_font: String::new(),
         tick_size: 0.0,

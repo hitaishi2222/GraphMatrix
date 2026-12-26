@@ -5,11 +5,11 @@ use gm_bridge::Plot;
 use serde_json::{Value, json};
 
 use crate::{
-    Act, EditTarget, FormAction, FormField, GraphMatrixApp, InfoModal, Modal, ModalForm,
-    PickerAction, PickerModal, Workspace,
+    Act, COLOR_PRESETS, ColorPickerState, ColorTarget, EditTarget, FormAction, FormField,
+    GraphMatrixApp, InfoModal, MarkerPickerState, Modal, ModalForm, PickerAction, PickerModal,
+    Workspace,
 };
-use gm_figure::next_marker_token;
-use crate::actions::palette_items;
+use crate::actions::{normalize_hex_color, palette_items};
 
 impl GraphMatrixApp {
     // ------------------------------------------------------------------
@@ -1092,6 +1092,7 @@ impl GraphMatrixApp {
                                     1 => self.prefs.wheel_zoom,
                                     2 => self.prefs.autosave,
                                     3 => self.prefs.discard_warnings,
+                                    4 => self.prefs.show_readout,
                                     _ => *value,
                                 };
                             }
@@ -1151,6 +1152,9 @@ impl GraphMatrixApp {
                     .map(|field| (format!("prefs.{}", p.active_field), field.value.clone())),
                 _ => None,
             };
+        }
+        if let Some(picker) = &self.color_picker {
+            return Some(("color.hex".into(), picker.hex.clone()));
         }
         if let Some(text) = &self.annotation_editing {
             return Some(("annotation".into(), text.clone()));
@@ -1231,6 +1235,10 @@ impl GraphMatrixApp {
                         }
                         _ => {}
                     }
+                } else if let Some(picker) = self.color_picker.as_mut() {
+                    if picker.hex != value {
+                        picker.hex = value;
+                    }
                 } else if self.annotation_editing.is_some() {
                     if let Some(buffer) = self.annotation_editing.as_mut() {
                         if *buffer != value {
@@ -1249,6 +1257,8 @@ impl GraphMatrixApp {
             gm_ui::TextInputEvent::PressEnter { .. } => {
                 if self.modal.is_some() {
                     self.submit_current_modal(cx);
+                } else if self.color_picker.is_some() {
+                    self.commit_color_picker(cx);
                 } else if self.annotation_editing.is_some() {
                     self.commit_annotation_edit(cx);
                 } else if self.editing.is_some() {
@@ -1411,7 +1421,37 @@ impl GraphMatrixApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.handle_ui_action_at(id, None, window, cx);
+    }
+
+    pub(crate) fn handle_ui_action_at(
+        &mut self,
+        id: &str,
+        click_pos: Option<(f32, f32)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         window.focus(&self.focus_handle);
+        if id == "color.close" {
+            self.color_picker = None;
+            cx.notify();
+            return;
+        }
+        if id.starts_with("color.") {
+            self.handle_color_action(id, cx);
+            cx.notify();
+            return;
+        }
+        if id == "marker.close" {
+            self.marker_picker = None;
+            cx.notify();
+            return;
+        }
+        if id.starts_with("marker.") {
+            self.handle_marker_action(id, cx);
+            cx.notify();
+            return;
+        }
         if id == "ctx.close" {
             self.context_menu = None;
             cx.notify();
@@ -1600,12 +1640,7 @@ impl GraphMatrixApp {
                     return;
                 }
                 "ann_color" => {
-                    let palette = ["18222F", "0C8C93", "D8524F", "6B5BE0", "B36B08"];
-                    let current = self.active_figure().annotation.color.to_uppercase();
-                    let idx = palette.iter().position(|c| *c == current).unwrap_or(0);
-                    self.active_figure_mut().annotation.color =
-                        palette[(idx + 1) % palette.len()].into();
-                    self.mark_dirty();
+                    self.open_color_picker(ColorTarget::Annotation, click_pos);
                     cx.notify();
                     return;
                 }
@@ -1634,14 +1669,14 @@ impl GraphMatrixApp {
         }
         if let Some(rest) = id.strip_prefix("fig.plot_color:") {
             if let Ok(idx) = rest.parse::<usize>() {
-                self.cycle_plot_color(idx);
+                self.open_color_picker(ColorTarget::Plot(idx), click_pos);
             }
             cx.notify();
             return;
         }
         if let Some(rest) = id.strip_prefix("fig.plot_symbol:") {
             if let Ok(idx) = rest.parse::<usize>() {
-                self.cycle_plot_symbol(idx);
+                self.open_marker_picker(idx, click_pos);
             }
             cx.notify();
             return;
@@ -1869,25 +1904,44 @@ impl GraphMatrixApp {
             return;
         }
         if let Some(rest) = id.strip_prefix("ana.curve:") {
-            if let Ok(idx) = rest.parse::<usize>() {
-                let options = ["Signal", "Reference", "Fit", "Residuals"];
-                self.snapshot.analysis.results.curve_selector = options[idx % options.len()].into();
+            if rest.parse::<usize>().is_ok() {
+                let names = self.analysis_curve_names();
+                if !names.is_empty() {
+                    let current = self.snapshot.analysis.results.curve_selector.clone();
+                    let pos = names.iter().position(|n| n == &current).unwrap_or(0);
+                    let next = names[(pos + 1) % names.len()].clone();
+                    self.snapshot.analysis.results.curve_selector = next;
+                    if let Some((_, xs, ys)) = self.selected_analysis_curve() {
+                        let points: Vec<[f64; 2]> = xs
+                            .iter()
+                            .zip(ys.iter())
+                            .map(|(x, y)| [*x, *y])
+                            .collect();
+                        self.snapshot.analysis.results.preview_curve = points.clone();
+                        let x_max = xs.iter().cloned().fold(0.0_f64, f64::max).max(1.0);
+                        self.snapshot.analysis.results.preview_x_max = x_max;
+                        let y_min = ys.iter().cloned().fold(0.0_f64, f64::min).min(-1.0);
+                        let y_max = ys.iter().cloned().fold(0.0_f64, f64::max).max(1.0);
+                        self.snapshot.analysis.results.preview_y_min = y_min;
+                        self.snapshot.analysis.results.preview_y_max = y_max;
+                    }
+                }
             }
             cx.notify();
             return;
         }
         if let Some(rest) = id.strip_prefix("ana.sheet:") {
-            if let Ok(idx) = rest.parse::<usize>() {
-                let sheets: Vec<String> = self
-                    .snapshot
-                    .project
-                    .sheets
-                    .iter()
-                    .map(|s| format!("{} / {}", self.snapshot.worksheet.book, s.name))
-                    .collect();
-                if !sheets.is_empty() {
+            if rest.parse::<usize>().is_ok() {
+                let targets = self.analysis_sheet_targets();
+                if !targets.is_empty() {
+                    let labels: Vec<String> = targets
+                        .iter()
+                        .map(|(b, s)| format!("{b} / {s}"))
+                        .collect();
+                    let current = self.snapshot.analysis.results.sheet_selector.clone();
+                    let pos = labels.iter().position(|l| l == &current).unwrap_or(0);
                     self.snapshot.analysis.results.sheet_selector =
-                        sheets[idx % sheets.len()].clone();
+                        labels[(pos + 1) % labels.len()].clone();
                 }
             }
             cx.notify();
@@ -2468,65 +2522,214 @@ impl GraphMatrixApp {
         }
     }
 
-    pub(crate) fn cycle_plot_color(&mut self, idx: usize) {
-        let palette = [
-            "0C8C93", "D8524F", "6B5BE0", "F5B455", "4FA6D9", "C77DBA", "7AB87A", "8B95A7",
-        ];
-        let current = self
-            .active_figure()
-            .plots
-            .get(idx)
-            .map(|p| p.color.to_uppercase())
-            .unwrap_or_default();
-        let cur = palette.iter().position(|c| *c == current).unwrap_or(0);
-        let next = palette[(cur + 1) % palette.len()].to_string();
-        if let Some(plot) = self.active_figure_mut().plots.get_mut(idx) {
-            plot.color = next.clone();
+    pub(crate) fn open_color_picker(
+        &mut self,
+        target: ColorTarget,
+        position: Option<(f32, f32)>,
+    ) {
+        if self.prefs.color_slots.len() != 10 {
+            self.prefs.color_slots.resize(10, String::new());
+            self.prefs.color_slots.truncate(10);
         }
-        if let Some(entry) = self.active_figure_mut().legend.get_mut(idx) {
-            entry.color = next.clone();
+        let current = match &target {
+            ColorTarget::Plot(idx) => self
+                .active_figure()
+                .plots
+                .get(*idx)
+                .map(|p| p.color.clone()),
+            ColorTarget::Annotation => Some(self.active_figure().annotation.color.clone()),
         }
-        self.bridge_best_effort(
-            "graph.update_plot",
-            json!({"index": idx, "color": next}),
-        );
+        .unwrap_or_default();
+        let hex = normalize_hex_color(&current)
+            .map(|c| format!("#{c}"))
+            .unwrap_or_else(|| format!("#{}", COLOR_PRESETS[0]));
+        self.editing = None;
+        self.annotation_editing = None;
+        self.quick_settings = None;
+        self.context_menu = None;
+        self.marker_picker = None;
+        self.color_picker = Some(ColorPickerState {
+            position,
+            target,
+            hex,
+            save_mode: false,
+        });
+        self.status_message = Some("Pick a color".into());
+    }
+
+    pub(crate) fn commit_color_picker(&mut self, cx: &mut Context<Self>) {
+        let Some(picker) = self.color_picker.clone() else {
+            return;
+        };
+        let Some(hex) = normalize_hex_color(&picker.hex) else {
+            self.notify_error("Invalid hex color — use #RRGGBB", cx);
+            return;
+        };
+        self.apply_color(&picker.target, &hex);
+        self.color_picker = None;
+        self.status_message = Some(format!("Color → #{hex}"));
+        cx.notify();
+    }
+
+    pub(crate) fn apply_color(&mut self, target: &ColorTarget, hex: &str) {
+        match target {
+            ColorTarget::Plot(idx) => {
+                if let Some(plot) = self.active_figure_mut().plots.get_mut(*idx) {
+                    plot.color = hex.to_string();
+                }
+                if let Some(entry) = self.active_figure_mut().legend.get_mut(*idx) {
+                    entry.color = hex.to_string();
+                }
+                self.bridge_best_effort(
+                    "graph.update_plot",
+                    json!({"index": idx, "color": hex}),
+                );
+            }
+            ColorTarget::Annotation => {
+                let fig = self.active_figure_mut();
+                fig.annotation.color = hex.to_string();
+                let ann = fig.annotation.clone();
+                self.bridge_best_effort(
+                    "graph.apply",
+                    json!({"fields": {"annotation": {"text": ann.text, "x": ann.x, "y": ann.y, "size": ann.size, "bold": ann.bold, "leader": ann.leader, "color": ann.color}}}),
+                );
+            }
+        }
         self.mark_dirty();
     }
 
-    pub(crate) fn cycle_plot_symbol(&mut self, idx: usize) {
-        let current = self
-            .active_figure()
-            .plots
-            .get(idx)
-            .map(|p| p.symbol.clone())
-            .unwrap_or_default();
-        let next = next_marker_token(&current);
+    pub(crate) fn handle_color_action(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(picker) = self.color_picker.clone() else {
+            return;
+        };
+        if id == "color.apply" {
+            self.commit_color_picker(cx);
+            return;
+        }
+        if id == "color.save" {
+            let save_mode = !picker.save_mode;
+            if let Some(p) = self.color_picker.as_mut() {
+                p.save_mode = save_mode;
+            }
+            self.status_message = Some(if save_mode {
+                "Click a slot to save the current color".into()
+            } else {
+                "Pick a color".into()
+            });
+            return;
+        }
+        if let Some(rest) = id.strip_prefix("color.preset:") {
+            if let Ok(idx) = rest.parse::<usize>() {
+                if let Some(hex) = COLOR_PRESETS.get(idx) {
+                    self.apply_color(&picker.target, hex);
+                    self.color_picker = None;
+                    self.status_message = Some(format!("Color → #{hex}"));
+                }
+            }
+            return;
+        }
+        if let Some(rest) = id.strip_prefix("color.slot:") {
+            let Ok(idx) = rest.parse::<usize>() else {
+                return;
+            };
+            if idx >= 10 {
+                return;
+            }
+            if self.prefs.color_slots.len() != 10 {
+                self.prefs.color_slots.resize(10, String::new());
+                self.prefs.color_slots.truncate(10);
+            }
+            if picker.save_mode {
+                let Some(hex) = normalize_hex_color(&picker.hex) else {
+                    self.notify_error("Invalid hex color — use #RRGGBB", cx);
+                    return;
+                };
+                self.prefs.color_slots[idx] = hex.clone();
+                crate::actions::save_preferences(&self.prefs);
+                if let Some(p) = self.color_picker.as_mut() {
+                    p.save_mode = false;
+                    p.hex = format!("#{hex}");
+                }
+                self.status_message = Some(format!("Saved #{} to slot {}", hex, idx + 1));
+            } else if let Some(slot) = self.prefs.color_slots.get(idx).cloned() {
+                if let Some(hex) = normalize_hex_color(&slot) {
+                    self.apply_color(&picker.target, &hex);
+                    self.color_picker = None;
+                    self.status_message = Some(format!("Color → #{hex}"));
+                } else {
+                    self.status_message = Some(
+                        "Slot is empty — click Save current, then pick a slot".into(),
+                    );
+                }
+            }
+            return;
+        }
+        if let Some(rest) = id.strip_prefix("color.clear:") {
+            if let Ok(idx) = rest.parse::<usize>() {
+                if let Some(slot) = self.prefs.color_slots.get_mut(idx) {
+                    slot.clear();
+                    crate::actions::save_preferences(&self.prefs);
+                    self.status_message = Some(format!("Cleared slot {}", idx + 1));
+                }
+            }
+        }
+    }
+
+    pub(crate) fn open_marker_picker(&mut self, plot_index: usize, position: Option<(f32, f32)>) {
+        self.editing = None;
+        self.annotation_editing = None;
+        self.quick_settings = None;
+        self.context_menu = None;
+        self.color_picker = None;
+        self.marker_picker = Some(MarkerPickerState {
+            position,
+            plot_index,
+        });
+        self.status_message = Some("Pick a marker".into());
+    }
+
+    pub(crate) fn apply_plot_symbol(&mut self, idx: usize, symbol: &str) {
+        let token = gm_figure::marker_token(symbol).to_string();
         if let Some(plot) = self.active_figure_mut().plots.get_mut(idx) {
-            plot.symbol = next.to_string();
-            plot.style_kind = if next.is_empty() {
+            plot.symbol = token.clone();
+            plot.style_kind = if token.is_empty() {
                 "line".into()
             } else {
                 "line+symbol".into()
             };
             let n = plot.points.len();
-            plot.style = if next.is_empty() {
+            plot.style = if token.is_empty() {
                 format!("Line · {n} pts")
             } else {
                 format!("Line + symbols · {n} pts")
             };
         }
         if let Some(entry) = self.active_figure_mut().legend.get_mut(idx) {
-            entry.symbol = !next.is_empty();
+            entry.symbol = !token.is_empty();
         }
         self.bridge_best_effort(
             "graph.update_plot",
-            json!({"index": idx, "symbol": next}),
+            json!({"index": idx, "symbol": token}),
         );
         self.mark_dirty();
         self.status_message = Some(format!(
             "Marker → {}",
-            if next.is_empty() { "none" } else { next }
+            if token.is_empty() { "none" } else { &token }
         ));
+    }
+
+    pub(crate) fn handle_marker_action(&mut self, id: &str, _cx: &mut Context<Self>) {
+        let Some(picker) = self.marker_picker.clone() else {
+            return;
+        };
+        if let Some(rest) = id.strip_prefix("marker.pick:") {
+            if let Ok(index) = rest.parse::<usize>() {
+                if let Some(token) = gm_figure::MARKER_TOKENS.get(index).copied() {
+                    self.apply_plot_symbol(picker.plot_index, token);
+                    self.marker_picker = None;
+                }
+            }
+        }
     }
 
     pub(crate) fn handle_quick_action(&mut self, action: &str, cx: &mut Context<Self>) {
@@ -2628,12 +2831,15 @@ impl GraphMatrixApp {
             "quick.toggle_yscale" => self.apply_act(Act::ToggleYScale, cx),
             "quick.series_color" => {
                 if let crate::QuickTarget::PlotSeries(idx) = target {
-                    self.cycle_plot_color(idx);
+                    self.open_color_picker(
+                        ColorTarget::Plot(idx),
+                        Some((qs.x + 258.0, qs.y + 34.0)),
+                    );
                 }
             }
             "quick.series_symbol" => {
                 if let crate::QuickTarget::PlotSeries(idx) = target {
-                    self.cycle_plot_symbol(idx);
+                    self.open_marker_picker(idx, Some((qs.x + 258.0, qs.y + 34.0)));
                 }
             }
             "quick.series_toggle" => {

@@ -2,8 +2,9 @@
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, Bounds, Div, Entity, FontWeight, IntoElement, ParentElement, PathBuilder, Pixels,
-    Point, SharedString, Stateful, Styled, Window, canvas, div, point, rgb, rgba,
+    AnyElement, Bounds, Div, Entity, FontWeight, IntoElement, MouseButton, MouseDownEvent,
+    ParentElement, PathBuilder, Pixels, Point, SharedString, Stateful, Styled, Window, canvas, div,
+    point, rgb, rgba,
 };
 use gm_ui::px;
 
@@ -13,7 +14,7 @@ use gm_ui::{
 };
 
 use crate::chrome::{on, on_ui};
-use crate::{Act, ConfirmAction, FormAction, GraphMatrixApp, MenuId, Modal};
+use crate::{Act, COLOR_PRESETS, ColorTarget, ConfirmAction, FormAction, GraphMatrixApp, MenuId, Modal};
 
 fn menu_base(th: Theme, left: f32, top: f32, width: f32) -> Div {
     div()
@@ -2542,6 +2543,420 @@ impl GraphMatrixApp {
             .child(panel)
             .into_any_element()
     }
+
+    pub(crate) fn render_color_picker_overlay(
+        &mut self,
+        window: &Window,
+        cx: &mut gpui::Context<Self>,
+    ) -> AnyElement {
+        let th = self.theme();
+        let Some(picker) = self.color_picker.clone() else {
+            return div().into_any_element();
+        };
+        let fig = self.active_figure().clone();
+        let vp = window.viewport_size();
+        let scale = gm_ui::ui_scale();
+        let vw = vp.width.to_f64() as f32 / scale;
+        let vh = vp.height.to_f64() as f32 / scale;
+        let width = 264.0;
+        let (raw_x, raw_y) = picker
+            .position
+            .map(|(x, y)| (x + 12.0, y + 12.0))
+            .unwrap_or((vw - width - 24.0, 150.0));
+        let x = raw_x.min(vw - width - 8.0).max(8.0);
+        let y = raw_y.min((vh - 300.0).max(48.0)).max(48.0);
+
+        let title = match &picker.target {
+            ColorTarget::Plot(idx) => fig
+                .plots
+                .get(*idx)
+                .map(|p| format!("COLOR · {}", p.legend))
+                .unwrap_or_else(|| "COLOR".into()),
+            ColorTarget::Annotation => "COLOR · ANNOTATION".into(),
+        };
+        let current_rgb = parse_hex_color(picker.hex.trim_start_matches('#'), 0x0C8C93);
+        let current_hex = picker.hex.trim_start_matches('#').to_uppercase();
+
+        let mut panel = div()
+            .id("color-picker-panel")
+            .occlude()
+            .absolute()
+            .left(px(x))
+            .top(px(y))
+            .w(px(width))
+            .rounded(px(8.0))
+            .border_1()
+            .border_color(th.border_strong())
+            .bg(th.bg_popover())
+            .shadow_lg()
+            .py(px(6.0))
+            .flex()
+            .flex_col();
+
+        // Header.
+        panel = panel.child(
+            div()
+                .h(px(24.0))
+                .px(px(10.0))
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .child(micro_small(&title, th.text_tertiary()))
+                .child(
+                    div()
+                        .id("color-close-btn")
+                        .cursor_pointer()
+                        .on_click(on_ui(cx, "color.close"))
+                        .child(icon("x", 12.0, th.text_tertiary())),
+                ),
+        );
+
+        // Current colour preview + hex input + Apply.
+        panel = panel.child(
+            div()
+                .px(px(10.0))
+                .pb(px(4.0))
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(6.0))
+                .child(
+                    div()
+                        .size(px(26.0))
+                        .flex_none()
+                        .rounded(px(5.0))
+                        .bg(rgb(current_rgb))
+                        .border_1()
+                        .border_color(th.border_strong()),
+                )
+                .child(
+                    div().flex_1().min_w(px(0.0)).child(
+                        gm_ui::input_box_with_state(
+                            picker.hex.clone(),
+                            th,
+                            true,
+                            true,
+                            Some(&self.text_input),
+                        ),
+                    ),
+                )
+                .child(
+                    div()
+                        .id("color-apply-btn")
+                        .h(px(28.0))
+                        .px(px(9.0))
+                        .flex_none()
+                        .rounded(px(6.0))
+                        .border_1()
+                        .border_color(th.accent_border())
+                        .bg(th.accent_soft())
+                        .flex()
+                        .items_center()
+                        .cursor_pointer()
+                        .font_family(FONT_SANS)
+                        .text_size(px(10.5))
+                        .font_weight(FontWeight(600.0))
+                        .text_color(th.accent_text())
+                        .on_click(on_ui(cx, "color.apply"))
+                        .child("Apply"),
+                ),
+        );
+
+        // Preset palette.
+        panel = panel.child(
+            div()
+                .px(px(10.0))
+                .pt(px(4.0))
+                .pb(px(2.0))
+                .child(micro_small("PRESETS", th.text_tertiary())),
+        );
+        let mut presets = div().flex().flex_row().gap(px(6.0)).px(px(10.0)).pb(px(2.0));
+        for (i, color) in COLOR_PRESETS.iter().enumerate() {
+            let selected = current_hex.eq_ignore_ascii_case(color);
+            presets = presets.child(
+                div()
+                    .id(SharedString::from(format!("color-preset-{i}")))
+                    .size(px(21.0))
+                    .rounded(px(4.0))
+                    .bg(rgb(parse_hex_color(color, 0x0C8C93)))
+                    .border_1()
+                    .border_color(if selected {
+                        th.accent()
+                    } else {
+                        th.border_subtle()
+                    })
+                    .cursor_pointer()
+                    .on_click(on_ui(cx, format!("color.preset:{i}"))),
+            );
+        }
+        panel = panel.child(presets);
+
+        // Saved slots header + Save current toggle.
+        panel = panel.child(
+            div()
+                .px(px(10.0))
+                .pt(px(6.0))
+                .pb(px(2.0))
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .child(micro_small("SAVED · 10 SLOTS", th.text_tertiary()))
+                .child(
+                    div()
+                        .id("color-save-btn")
+                        .h(px(20.0))
+                        .px(px(7.0))
+                        .rounded(px(4.0))
+                        .border_1()
+                        .border_color(if picker.save_mode {
+                            th.accent_border()
+                        } else {
+                            th.border_subtle()
+                        })
+                        .bg(if picker.save_mode {
+                            th.accent_soft()
+                        } else {
+                            th.bg_input()
+                        })
+                        .flex()
+                        .items_center()
+                        .cursor_pointer()
+                        .font_family(FONT_SANS)
+                        .text_size(px(10.0))
+                        .font_weight(FontWeight(500.0))
+                        .text_color(if picker.save_mode {
+                            th.accent_text()
+                        } else {
+                            th.text_secondary()
+                        })
+                        .on_click(on_ui(cx, "color.save"))
+                        .child(if picker.save_mode {
+                            "Pick a slot…"
+                        } else {
+                            "Save current"
+                        }),
+                ),
+        );
+
+        // 10 saveable slots, 2 rows of 5.
+        for row in 0..2 {
+            let mut slot_row = div().flex().flex_row().gap(px(6.0)).px(px(10.0)).py(px(2.0));
+            for col in 0..5 {
+                let idx = row * 5 + col;
+                let slot_color = self
+                    .prefs
+                    .color_slots
+                    .get(idx)
+                    .cloned()
+                    .unwrap_or_default();
+                let filled = !slot_color.trim().is_empty();
+                let mut slot = div()
+                    .id(SharedString::from(format!("color-slot-{idx}")))
+                    .size(px(26.0))
+                    .rounded(px(5.0))
+                    .border_1()
+                    .border_color(if filled {
+                        th.border_strong()
+                    } else {
+                        th.border_subtle()
+                    })
+                    .bg(if filled {
+                        rgb(parse_hex_color(&slot_color, 0x0C8C93))
+                    } else {
+                        th.bg_input()
+                    })
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .on_click(on_ui(cx, format!("color.slot:{idx}")));
+                if !filled {
+                    slot = slot.child(icon("plus", 10.0, th.text_muted()));
+                }
+                slot = slot.on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, _: &MouseDownEvent, _window, cx| {
+                        this.handle_color_action(&format!("color.clear:{idx}"), cx);
+                        cx.notify();
+                    }),
+                );
+                slot_row = slot_row.child(slot);
+            }
+            panel = panel.child(slot_row);
+        }
+
+        let hint = if picker.save_mode {
+            format!("Click a slot to save {}", picker.hex)
+        } else {
+            "Click a slot to apply · right-click clears".into()
+        };
+        panel = panel.child(qs_hint(&hint, th));
+
+        let backdrop = div()
+            .id("color-backdrop")
+            .occlude()
+            .absolute()
+            .left(px(0.0))
+            .top(px(0.0))
+            .size_full()
+            .on_click(on_ui(cx, "color.close"));
+        div()
+            .absolute()
+            .left(px(0.0))
+            .top(px(0.0))
+            .size_full()
+            .child(backdrop)
+            .child(panel)
+            .into_any_element()
+    }
+
+    pub(crate) fn render_marker_picker_overlay(
+        &mut self,
+        window: &Window,
+        cx: &mut gpui::Context<Self>,
+    ) -> AnyElement {
+        let th = self.theme();
+        let Some(picker) = self.marker_picker.clone() else {
+            return div().into_any_element();
+        };
+        let fig = self.active_figure().clone();
+        let vp = window.viewport_size();
+        let scale = gm_ui::ui_scale();
+        let vw = vp.width.to_f64() as f32 / scale;
+        let vh = vp.height.to_f64() as f32 / scale;
+        let cell = 34.0;
+        let gap = 6.0;
+        let cols = 6usize;
+        let width = 20.0 + cols as f32 * cell + (cols as f32 - 1.0) * gap;
+        let rows = gm_figure::MARKER_TOKENS.len().div_ceil(cols);
+        let height = 34.0 + rows as f32 * (cell + gap) + 18.0;
+        let (raw_x, raw_y) = picker
+            .position
+            .map(|(x, y)| (x + 12.0, y + 12.0))
+            .unwrap_or((vw - width - 24.0, 150.0));
+        let x = raw_x.min(vw - width - 8.0).max(8.0);
+        let y = raw_y.min((vh - height).max(48.0)).max(48.0);
+
+        let plot = fig.plots.get(picker.plot_index).cloned();
+        let title = plot
+            .as_ref()
+            .map(|p| format!("MARKER · {}", p.legend))
+            .unwrap_or_else(|| "MARKER".into());
+        let current = plot
+            .as_ref()
+            .map(|p| gm_figure::marker_token(&p.symbol))
+            .unwrap_or("");
+        let color = rgb(parse_hex_color(
+            plot.as_ref().map(|p| p.color.as_str()).unwrap_or(""),
+            0x0C8C93,
+        ));
+        let marker_fill = th.paper();
+
+        let mut panel = div()
+            .id("marker-picker-panel")
+            .occlude()
+            .absolute()
+            .left(px(x))
+            .top(px(y))
+            .w(px(width))
+            .rounded(px(8.0))
+            .border_1()
+            .border_color(th.border_strong())
+            .bg(th.bg_popover())
+            .shadow_lg()
+            .py(px(6.0))
+            .flex()
+            .flex_col();
+        panel = panel.child(
+            div()
+                .h(px(24.0))
+                .px(px(10.0))
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .child(micro_small(&title, th.text_tertiary()))
+                .child(
+                    div()
+                        .id("marker-close-btn")
+                        .cursor_pointer()
+                        .on_click(on_ui(cx, "marker.close"))
+                        .child(icon("x", 12.0, th.text_tertiary())),
+                ),
+        );
+        for row in 0..rows {
+            let mut row_el = div().flex().flex_row().gap(px(gap)).px(px(10.0)).py(px(3.0));
+            for col in 0..cols {
+                let idx = row * cols + col;
+                let Some(token) = gm_figure::MARKER_TOKENS.get(idx).copied() else {
+                    continue;
+                };
+                let selected = current == token;
+                let mut cell_el = div()
+                    .id(SharedString::from(format!("marker-choice-{idx}")))
+                    .size(px(cell))
+                    .rounded(px(6.0))
+                    .border_1()
+                    .border_color(if selected {
+                        th.accent_border()
+                    } else {
+                        th.border_subtle()
+                    })
+                    .bg(if selected {
+                        th.accent_soft()
+                    } else {
+                        th.bg_input()
+                    })
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .on_click(on_ui(cx, format!("marker.pick:{idx}")));
+                if let Some(shape) = gm_figure::marker_shape(token) {
+                    cell_el = cell_el.child(
+                        gpui::canvas(
+                            |_bounds, _window, _cx| (),
+                            move |bounds, _state, window, _cx| {
+                                gm_figure::paint_marker_in_bounds(
+                                    bounds,
+                                    shape,
+                                    color,
+                                    marker_fill,
+                                    1.4,
+                                    window,
+                                );
+                            },
+                        )
+                        .size(px(24.0)),
+                    );
+                } else {
+                    cell_el = cell_el.child(icon("minus", 14.0, th.text_tertiary()));
+                }
+                row_el = row_el.child(cell_el);
+            }
+            panel = panel.child(row_el);
+        }
+        panel = panel.child(qs_hint("Click a marker to apply it to this series", th));
+
+        let backdrop = div()
+            .id("marker-backdrop")
+            .occlude()
+            .absolute()
+            .left(px(0.0))
+            .top(px(0.0))
+            .size_full()
+            .on_click(on_ui(cx, "marker.close"));
+        div()
+            .absolute()
+            .left(px(0.0))
+            .top(px(0.0))
+            .size_full()
+            .child(backdrop)
+            .child(panel)
+            .into_any_element()
+    }
 }
 
 fn parse_hex_color(value: &str, fallback: u32) -> u32 {
@@ -2562,10 +2977,27 @@ fn marker_display(symbol: &str) -> &'static str {
         Some(gm_figure::MarkerShape::Square) => "Square",
         Some(gm_figure::MarkerShape::TriangleUp) => "Triangle up",
         Some(gm_figure::MarkerShape::TriangleDown) => "Triangle down",
+        Some(gm_figure::MarkerShape::TriangleLeft) => "Triangle left",
+        Some(gm_figure::MarkerShape::TriangleRight) => "Triangle right",
         Some(gm_figure::MarkerShape::Diamond) => "Diamond",
+        Some(gm_figure::MarkerShape::ThinDiamond) => "Thin diamond",
+        Some(gm_figure::MarkerShape::Pentagon) => "Pentagon",
+        Some(gm_figure::MarkerShape::Hexagon) => "Hexagon",
+        Some(gm_figure::MarkerShape::HexagonRotated) => "Hexagon rotated",
+        Some(gm_figure::MarkerShape::Octagon) => "Octagon",
+        Some(gm_figure::MarkerShape::Star) => "Star",
         Some(gm_figure::MarkerShape::Plus) => "Plus",
         Some(gm_figure::MarkerShape::Cross) => "Cross",
-        Some(gm_figure::MarkerShape::Star) => "Star",
+        Some(gm_figure::MarkerShape::FilledPlus) => "Filled plus",
+        Some(gm_figure::MarkerShape::FilledCross) => "Filled X",
+        Some(gm_figure::MarkerShape::Point) => "Point",
+        Some(gm_figure::MarkerShape::Pixel) => "Pixel",
+        Some(gm_figure::MarkerShape::VLine) => "Vertical line",
+        Some(gm_figure::MarkerShape::HLine) => "Horizontal line",
+        Some(gm_figure::MarkerShape::TriDownLine) => "Tri down",
+        Some(gm_figure::MarkerShape::TriUpLine) => "Tri up",
+        Some(gm_figure::MarkerShape::TriLeftLine) => "Tri left",
+        Some(gm_figure::MarkerShape::TriRightLine) => "Tri right",
         None => "None",
     }
 }
