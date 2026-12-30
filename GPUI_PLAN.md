@@ -1,5 +1,15 @@
 # GraphMatrix GPUI Frontend — Migration Plan
 
+> **Historical document — retired Python `gpui-toolkit` host plan.**
+> This plan is superseded by the native Rust/GPUI implementation (`crates/*`) and
+> the Python sidecar (`graphmatrix.bridge`). The Python `gpui-toolkit` frontend
+> was removed in 0.0.4. Statements below about Qt/PySide6 remaining the shipping
+> UI or about a Python-host runtime describe an earlier prototype and are **not
+> current instructions**. See [`docs/GPUI.md`](docs/GPUI.md),
+> [`PLAN.md`](PLAN.md), and
+> [`docs/historical/qt-python-host.md`](docs/historical/qt-python-host.md).
+
+
 Status: **experimental, isolated on the `gpui` branch**. Nothing in this plan is
 merged into `dev`/`main` until the GPUI frontend reaches feature parity and passes
 its own acceptance gates.

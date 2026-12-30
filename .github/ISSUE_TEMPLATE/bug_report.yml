@@ -1,0 +1,103 @@
+name: Bug report
+description: Report a reproducible defect in GraphMatrix.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug. Please include enough detail to reproduce it
+        without asking follow-up questions. **Do not report security issues here**
+        — follow `SECURITY.md` and use private vulnerability reporting instead.
+        Remove private data, credentials, and unrelated project content from
+        logs/screenshots/attachments.
+  - type: input
+    id: version
+    attributes:
+      label: GraphMatrix version / commit
+      description: Release tag, version shown in About, or git commit hash.
+      placeholder: "0.0.5 / commit abc1234"
+    validations:
+      required: true
+  - type: input
+    id: platform
+    attributes:
+      label: Platform and desktop session
+      description: OS, architecture, display server/compositor (X11, Wayland/XWayland, Hyprland, Windows version, macOS version).
+      placeholder: "Linux x86_64, Wayland (Hyprland 0.5x)"
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: How did you install or run GraphMatrix?
+      options:
+        - Source checkout (bootstrap/manual venv + cargo build)
+        - Linux AppImage
+        - Linux tarball / install.sh
+        - Windows installer (setup.exe)
+        - Windows portable zip
+        - macOS DMG
+        - Other (describe below)
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Python / Rust / sidecar information
+      description: Python version, Rust toolchain if built from source, and whether the native app reported the Python sidecar as connected or disconnected. `graphmatrix doctor` output is useful.
+      placeholder: "Python 3.13, Rust 1.95.0, sidecar connected"
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary
+      description: What went wrong, in one or two sentences?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Exact actions, commands, menu items, or MCP calls. Include a small sample CSV/project recipe if needed; attach a minimal fixture if possible.
+      placeholder: |
+        1. Run `graphmatrix`
+        2. Import sample.csv ...
+        3. ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+      description: What did you expect to happen?
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+      description: What happened instead? Include dialogs/status/error messages and whether data was changed or lost.
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs and screenshots
+      description: Relevant stderr/traceback, `~/.local/state/graphmatrix/graphmatrix.log` excerpt (run with `GRAPHMATRIX_LOG_LEVEL=DEBUG` if useful), and screenshots. Redact private data.
+      render: text
+  - type: textarea
+    id: additional
+    attributes:
+      label: Additional context
+      description: Workarounds, regression range, project/version details, or anything else relevant.
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checks
+      options:
+        - label: I searched existing issues and this is not a duplicate.
+          required: true
+        - label: I removed secrets, credentials, and private project data from this report and attachments.
+          required: true
+        - label: This is not a security vulnerability (security reports are handled privately per SECURITY.md).
+          required: true

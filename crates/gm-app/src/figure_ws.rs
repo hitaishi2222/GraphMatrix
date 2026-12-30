@@ -188,6 +188,7 @@ fn field_row(label: &'static str, control: impl IntoElement, th: Theme) -> Div {
         .child(div().flex_1().min_w(px(0.0)).child(control))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn editable_fig_field(
     label: &'static str,
     id: &'static str,
@@ -211,6 +212,7 @@ fn editable_fig_field(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn editable_range_row(
     label: &'static str,
     cx: &mut gpui::Context<GraphMatrixApp>,
@@ -284,10 +286,10 @@ fn inspector_section_fields() -> Div {
 }
 
 fn edit_value(app: &GraphMatrixApp, target: &EditTarget, fallback: String) -> String {
-    if let Some(edit) = app.editing.as_ref() {
-        if &edit.target == target {
-            return edit.text.clone();
-        }
+    if let Some(edit) = app.editing.as_ref()
+        && &edit.target == target
+    {
+        return edit.text.clone();
     }
     fallback
 }
@@ -1283,11 +1285,7 @@ impl GraphMatrixApp {
         // SELECTION section.
         let ann = &fig.annotation;
         let color_hex = ann.color.to_uppercase();
-        let annotation = if self.selected_annotation && !(self.active_tab == 1) {
-            ann
-        } else {
-            ann
-        };
+        let annotation = ann;
         let selection_header = div()
             .h(px(22.0))
             .w_full()

@@ -7,8 +7,10 @@ writer per side; logs go to stderr so stdout remains a clean protocol channel.
 from __future__ import annotations
 
 import contextlib
+import ctypes
 import json
 import os
+import signal
 import struct
 import sys
 from typing import Any, BinaryIO
@@ -83,6 +85,17 @@ def handle_message(
     return {"id": request_id, "ok": True, "result": result}
 
 
+def _arm_parent_death_signal() -> None:
+    """On Linux, ask the kernel to terminate the sidecar if the UI dies."""
+    if sys.platform.startswith("linux"):
+        with contextlib.suppress(Exception):
+            libc = ctypes.CDLL(None)
+            PR_SET_PDEATHSIG = 1
+            libc.prctl(PR_SET_PDEATHSIG, signal.SIGTERM)
+            if os.getppid() == 1:
+                os._exit(0)  # parent already exited before prctl took effect
+
+
 def serve(
     runtime: BridgeRuntime | None = None,
     stdin: BinaryIO | None = None,
@@ -92,6 +105,7 @@ def serve(
 
     from .ipc_server import start_ipc_server
 
+    _arm_parent_death_signal()
     runtime = runtime or BridgeRuntime()
     registry = HandlerRegistry(runtime)
     in_stream = stdin or sys.stdin.buffer

@@ -1,8 +1,18 @@
 # GraphMatrix Rust GPUI UI Rewrite Plan
 
-Status: **proposed** (supersedes the `gpui-toolkit` Python-host UI direction in
-`GPUI_PLAN.md`; `gpui_toolkit` and `src/graphmatrix/gpui/` are retired after
-parity).
+> **Historical planning document (0.0.x baseline).**
+> The native Rust/GPUI UI and Python sidecar described here shipped and are the
+> current architecture; this page records the original rewrite plan and is not
+> the current reference. Some earlier details were deferred or changed (for
+> example Arrow IPC/binary transport was not adopted for protocol v1; the Qt UI
+> is no longer shipping; `src/graphmatrix/gpui/` retains only pure Python
+> layout/design helpers, not a frontend). For current architecture, contracts,
+> and limits use [`docs/GPUI.md`](docs/GPUI.md), [`PLAN.md`](PLAN.md), and
+> [`ROADMAP.md`](ROADMAP.md).
+
+Status: **historical plan — implemented in principle; superseded by current docs**
+(originally superseded the `gpui-toolkit` Python-host UI direction in
+`GPUI_PLAN.md`; `gpui_toolkit` was retired with the Qt UI in 0.0.4).
 
 Goal: a native Rust desktop UI built directly on **GPUI**, matching the
 `ui_plan.fig` **Precision Instrument** design system, while keeping

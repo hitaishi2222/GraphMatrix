@@ -259,6 +259,9 @@ pub enum Act {
     ExportScript,
     ExportBundle,
     ShowWelcome,
+    // Sidecar connection / recovery
+    ReconnectBridge,
+    RecoverAutosave,
 }
 
 #[derive(Clone, Debug)]
@@ -685,6 +688,13 @@ pub struct AppOptions {
     pub pan: Option<(f32, f32)>,
     pub page_zoom: Option<f32>,
     pub page_pan: Option<(f32, f32)>,
+    /// Explicit `--demo` / screenshot mode. Demo data is never substituted
+    /// silently for a failed project open or sidecar failure.
+    pub demo: bool,
+    /// Error shown persistently when the initial sidecar connection/open fails.
+    pub startup_error: Option<String>,
+    /// Project path requested at startup (used by Reconnect to retry).
+    pub startup_path: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -777,6 +787,23 @@ pub struct GraphMatrixApp {
     pub modal: Option<Modal>,
     pub undo_stack: Vec<AppHistoryState>,
     pub redo_stack: Vec<AppHistoryState>,
+    /// Explicit demo/screenshot mode. When false, project mutations require
+    /// the Python sidecar and are disabled while disconnected.
+    pub demo_mode: bool,
+    /// Persistent connection error displayed in the workspace banner.
+    pub connection_error: Option<String>,
+    /// Path to retry on reconnect (project requested at startup or current).
+    pub startup_path: Option<String>,
+    /// Monotonic request sequence for bridge mutations.
+    pub bridge_request_seq: u64,
+    /// Last authoritative bridge revision acknowledged by this UI.
+    pub last_ack_revision: u64,
+    /// Unsaved local work may have been lost when the sidecar disconnected.
+    pub lost_unsaved_work: bool,
+    /// Pending authoritative snapshot refresh after a failed mutation.
+    pub resync_pending: bool,
+    /// Latest autosave recovery metadata reported by the sidecar.
+    pub recovery_info: Option<serde_json::Value>,
     pub clipboard: String,
     pub sheet_cache: HashMap<String, Worksheet>,
     pub analysis_tool: String,
@@ -830,7 +857,13 @@ impl gpui::AssetSource for AppAssets {
 }
 
 pub fn open_app(snapshot: Option<AppSnapshot>, options: AppOptions, bridge: Option<BridgeClient>) {
-    let snapshot = snapshot.unwrap_or_else(demo_snapshot);
+    let snapshot = snapshot.unwrap_or_else(|| {
+        if options.demo {
+            demo_snapshot()
+        } else {
+            gm_bridge::empty_snapshot()
+        }
+    });
     gpui::Application::new()
         .with_assets(AppAssets)
         .run(move |cx: &mut App| {
@@ -933,10 +966,10 @@ impl GraphMatrixApp {
                 if let Some(g0) = snapshot.project.graphs.first() {
                     figs[0].name = g0.name.clone();
                 }
-                if let Some(g1) = snapshot.project.graphs.get(1) {
-                    if let Some(fig1) = figs.get_mut(1) {
-                        fig1.name = g1.name.clone();
-                    }
+                if let Some(g1) = snapshot.project.graphs.get(1)
+                    && let Some(fig1) = figs.get_mut(1)
+                {
+                    fig1.name = g1.name.clone();
                 }
             }
             figs
@@ -1014,6 +1047,26 @@ impl GraphMatrixApp {
                 available_fonts.push(bundled.to_string());
             }
         }
+        let demo_mode = options.demo;
+        let connection_error = options.startup_error.clone().or_else(|| {
+            if bridge.is_none() && !demo_mode {
+                Some(
+                    "Python sidecar is not connected. Project edits are disabled until you reconnect."
+                        .into(),
+                )
+            } else {
+                None
+            }
+        });
+        let startup_path = options.startup_path.clone().or_else(|| {
+            let path = snapshot.project.path.trim();
+            if path.is_empty() {
+                None
+            } else {
+                Some(path.to_string())
+            }
+        });
+        let last_ack_revision = snapshot.revision;
         let mut app = Self {
             snapshot,
             figures,
@@ -1057,6 +1110,14 @@ impl GraphMatrixApp {
             modal: None,
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
+            demo_mode,
+            connection_error,
+            startup_path,
+            bridge_request_seq: 0,
+            last_ack_revision,
+            lost_unsaved_work: false,
+            resync_pending: false,
+            recovery_info: None,
             clipboard: String::new(),
             sheet_cache: HashMap::new(),
             analysis_tool: "peaks".into(),
@@ -1099,26 +1160,28 @@ impl GraphMatrixApp {
             if let Some(col) = app.snapshot.worksheet.columns.get(idx) {
                 app.snapshot.worksheet.column_props.role =
                     crate::actions::canonical_column_role(&col.role)
-                        .unwrap_or(if col.role.trim().is_empty() { "-" } else { &col.role })
+                        .unwrap_or(if col.role.trim().is_empty() {
+                            "-"
+                        } else {
+                            &col.role
+                        })
                         .to_string();
             }
         }
-        if app.bridge.is_some() {
-            cx.spawn_in(window, async move |this, cx| {
-                loop {
-                    gpui::Timer::after(std::time::Duration::from_millis(40)).await;
-                    if this
-                        .update_in(cx, |app, window, cx| {
-                            app.poll_bridge_events(window, cx);
-                        })
-                        .is_err()
-                    {
-                        break;
-                    }
+        cx.spawn_in(window, async move |this, cx| {
+            loop {
+                gpui::Timer::after(std::time::Duration::from_millis(40)).await;
+                if this
+                    .update_in(cx, |app, window, cx| {
+                        app.poll_bridge_events(window, cx);
+                    })
+                    .is_err()
+                {
+                    break;
                 }
-            })
-            .detach();
-        }
+            }
+        })
+        .detach();
         app
     }
 
@@ -1164,9 +1227,12 @@ impl GraphMatrixApp {
         })
     }
 
-    fn sync_view3d_to_bridge(&mut self) {
+    fn sync_view3d_to_bridge(&mut self) -> bool {
+        if !self.require_mutations_silent("Update 3D view") {
+            return false;
+        }
         let v = self.active_figure().view3d.clone();
-        self.bridge_best_effort(
+        self.mutate_silent(
             "graph.apply",
             serde_json::json!({
                 "fields": {
@@ -1179,7 +1245,8 @@ impl GraphMatrixApp {
                     }
                 }
             }),
-        );
+            "Update 3D view",
+        )
     }
 
     /// The figure as currently displayed, with the view zoom and pixel pan
@@ -1193,11 +1260,8 @@ impl GraphMatrixApp {
             .iter()
             .flat_map(|p| [p.legend.clone(), p.name.clone()])
             .collect();
-        fig.legend.retain(|entry| {
-            visible
-                .iter()
-                .any(|name| name == &entry.name || name == &entry.name)
-        });
+        fig.legend
+            .retain(|entry| visible.iter().any(|name| name == &entry.name));
         fig
     }
 
@@ -1210,20 +1274,20 @@ impl GraphMatrixApp {
         } else {
             self.active_figure().clone()
         };
-        if let Ok(width) = ex.width_mm.parse::<f64>() {
-            if width > 0.0 {
-                fig.width_mm = width;
-            }
+        if let Ok(width) = ex.width_mm.parse::<f64>()
+            && width > 0.0
+        {
+            fig.width_mm = width;
         }
-        if let Ok(height) = ex.height_mm.parse::<f64>() {
-            if height > 0.0 {
-                fig.height_mm = height;
-            }
+        if let Ok(height) = ex.height_mm.parse::<f64>()
+            && height > 0.0
+        {
+            fig.height_mm = height;
         }
-        if let Ok(dpi) = ex.resolution.parse::<f64>() {
-            if dpi > 0.0 {
-                fig.dpi = dpi.round() as u32;
-            }
+        if let Ok(dpi) = ex.resolution.parse::<f64>()
+            && dpi > 0.0
+        {
+            fig.dpi = dpi.round() as u32;
         }
         if ex.match_aspect {
             let base = self.active_figure();
@@ -1379,15 +1443,11 @@ impl GraphMatrixApp {
                 return;
             }
         }
-        if self.modal.is_some() {
-            if self.handle_modal_key(key, mods, ch, cx) {
-                return;
-            }
+        if self.modal.is_some() && self.handle_modal_key(key, mods, ch, cx) {
+            return;
         }
-        if self.editing.is_some() {
-            if self.handle_inline_key(key, mods, ch, cx) {
-                return;
-            }
+        if self.editing.is_some() && self.handle_inline_key(key, mods, ch, cx) {
+            return;
         }
         if let Some(buffer) = self.annotation_editing.as_mut() {
             match key {
@@ -1400,10 +1460,15 @@ impl GraphMatrixApp {
                         let fig = self.active_figure_mut();
                         fig.annotation.text = text.clone();
                         let ann = fig.annotation.clone();
-                        self.bridge_best_effort(
+                        if !self.mutate(
                             "graph.apply",
                             serde_json::json!({"fields": {"annotation": {"text": ann.text, "x": ann.x, "y": ann.y, "size": ann.size, "bold": ann.bold, "leader": ann.leader, "color": ann.color}}}),
-                        );
+                            "Edit annotation",
+                            cx,
+                        ) {
+                            self.annotation_editing = None;
+                            return;
+                        }
                         self.mark_dirty();
                     }
                     self.annotation_editing = None;
@@ -1465,10 +1530,10 @@ impl GraphMatrixApp {
         }
         if mods.platform || mods.control || mods.alt {
             let combo = crate::actions::canonical_combo(key, &mods);
-            if let Some(action_id) = self.shortcut_action_for(&combo) {
-                if self.apply_shortcut_action(action_id, cx) {
-                    return;
-                }
+            if let Some(action_id) = self.shortcut_action_for(&combo)
+                && self.apply_shortcut_action(action_id, cx)
+            {
+                return;
             }
         }
         if mods.platform || mods.control {
@@ -1661,11 +1726,11 @@ impl GraphMatrixApp {
                         crate::actions::column_letter_pub(new_col as usize),
                         new_row
                     );
-                    if let Some(r) = ws.rows.iter().find(|r| r.index == new_row) {
-                        if let Some(v) = r.cells.get(new_col as usize) {
-                            ws.formula_value = v.clone();
-                            ws.formula_text = v.clone();
-                        }
+                    if let Some(r) = ws.rows.iter().find(|r| r.index == new_row)
+                        && let Some(v) = r.cells.get(new_col as usize)
+                    {
+                        ws.formula_value = v.clone();
+                        ws.formula_text = v.clone();
                     }
                     self.status_message = Some(format!(
                         "Range {}{}:{}{} selected",
@@ -1679,7 +1744,7 @@ impl GraphMatrixApp {
                         "{}/{}",
                         self.snapshot.worksheet.book, self.snapshot.worksheet.sheet
                     );
-                    self.bridge_best_effort(
+                    self.view_sync(
                         "worksheet.select",
                         serde_json::json!({
                             "sheet": sheet,
@@ -1738,13 +1803,13 @@ impl GraphMatrixApp {
                 cx.notify();
                 return;
             }
-            if key == "up" || key == "down" {
-                if let Some(first) = self.snapshot.console.history.first() {
-                    self.snapshot.console.input = first.command.clone();
-                    self.update_console_suggestions();
-                    cx.notify();
-                    return;
-                }
+            if (key == "up" || key == "down")
+                && let Some(first) = self.snapshot.console.history.first()
+            {
+                self.snapshot.console.input = first.command.clone();
+                self.update_console_suggestions();
+                cx.notify();
+                return;
             }
             let typed = ch
                 .filter(|c| c.chars().count() == 1)
@@ -1800,8 +1865,8 @@ impl GraphMatrixApp {
                         };
                         let x_span = (fig.x_range[1] - fig.x_range[0]) / zoom;
                         let y_span = (fig.y_range[1] - fig.y_range[0]) / zoom;
-                        fig.annotation.x += dx as f64 / page_zoom * x_span / plot.w as f64;
-                        fig.annotation.y -= dy_screen as f64 / page_zoom * y_span / plot.h as f64;
+                        fig.annotation.x += dx / page_zoom * x_span / plot.w as f64;
+                        fig.annotation.y -= dy_screen / page_zoom * y_span / plot.h as f64;
                         self.status_message = Some(format!("Nudged annotation ({key})"));
                     }
                     "f2" | "enter" => {
@@ -2232,10 +2297,10 @@ impl GraphMatrixApp {
                 let ty = ((plot.bottom() - local_y) / plot.h) as f64;
                 let x = display.x_range[0] + tx * (display.x_range[1] - display.x_range[0]);
                 let mut y = display.y_range[0] + ty * (display.y_range[1] - display.y_range[0]);
-                if let Some(signal) = display.plots.first() {
-                    if let Some(sampled) = gm_figure::sample_series(&signal.points, x) {
-                        y = sampled;
-                    }
+                if let Some(signal) = display.plots.first()
+                    && let Some(sampled) = gm_figure::sample_series(&signal.points, x)
+                {
+                    y = sampled;
                 }
                 let fig = self.active_figure_mut();
                 fig.hover.active = true;
@@ -2254,10 +2319,12 @@ impl GraphMatrixApp {
 
     pub fn paper_mouse_up(&mut self, _event: &MouseUpEvent, cx: &mut Context<Self>) {
         if self.drag3d.take().is_some() {
-            self.sync_view3d_to_bridge();
-            self.mark_dirty();
-            self.status_message =
-                Some("3D view updated — drag rotates, Shift/right-drag pans, scroll zooms".into());
+            if self.sync_view3d_to_bridge() {
+                self.mark_dirty();
+                self.status_message = Some(
+                    "3D view updated — drag rotates, Shift/right-drag pans, scroll zooms".into(),
+                );
+            }
             cx.notify();
             return;
         }
@@ -2266,13 +2333,16 @@ impl GraphMatrixApp {
                 let fig = self.active_figure();
                 (fig.legend_x, fig.legend_y)
             };
-            self.bridge_best_effort(
+            if self.mutate(
                 "graph.apply",
                 serde_json::json!({"fields": {"legend_x": x, "legend_y": y}}),
-            );
-            self.mark_dirty();
-            self.status_message =
-                Some("Legend repositioned — drag it on the figure to move".into());
+                "Move legend",
+                cx,
+            ) {
+                self.mark_dirty();
+                self.status_message =
+                    Some("Legend repositioned — drag it on the figure to move".into());
+            }
         }
         if self.page_pan_drag.take().is_some() {
             self.status_message = Some("Figure page panned — Fit (⌘0) resets view".into());
@@ -2280,16 +2350,19 @@ impl GraphMatrixApp {
         if self.pan_drag.take().is_some() {
             self.status_message = Some("Figure view panned — Fit (⌘0) resets view".into());
         }
-        if let Some(drag) = self.dragging.take() {
-            if drag.moved {
-                let ann = self.active_figure().annotation.clone();
-                self.bridge_best_effort(
+        if let Some(drag) = self.dragging.take()
+            && drag.moved
+        {
+            let ann = self.active_figure().annotation.clone();
+            if self.mutate(
                     "graph.apply",
                     serde_json::json!({"fields": {"annotation": {"text": ann.text, "x": ann.x, "y": ann.y, "size": ann.size, "bold": ann.bold, "leader": ann.leader, "color": ann.color}}}),
-                );
-                self.mark_dirty();
-                self.status_message = Some("Annotation moved — layout override committed".into());
-            }
+                    "Move annotation",
+                    cx,
+                ) {
+                    self.mark_dirty();
+                    self.status_message = Some("Annotation moved — layout override committed".into());
+                }
         }
         cx.notify();
     }
@@ -2314,8 +2387,16 @@ impl Render for GraphMatrixApp {
         };
         let workspace_w = vp.width.to_f64() as f32 / scale - NAV - inspector_w;
         self.canvas_width = workspace_w;
+        let banner_h = if self.connection_error.is_some() {
+            36.0
+        } else if self.demo_mode && self.bridge.is_none() {
+            30.0
+        } else {
+            0.0
+        };
         let vh = vp.height.to_f64() as f32 / scale;
         self.canvas_height = (vh
+            - banner_h
             - gm_ui::tokens::MENU_BAR
             - gm_ui::tokens::TOOLBAR
             - gm_ui::tokens::CANVAS_TAB_BAR
@@ -2329,7 +2410,8 @@ impl Render for GraphMatrixApp {
         let page_top = (self.canvas_height - page_h) * 0.5 + self.page_pan.1;
         self.paper_origin = (
             NAV + page_left,
-            gm_ui::tokens::MENU_BAR
+            banner_h
+                + gm_ui::tokens::MENU_BAR
                 + gm_ui::tokens::TOOLBAR
                 + gm_ui::tokens::CANVAS_TAB_BAR
                 + page_top,
@@ -2354,7 +2436,13 @@ impl Render for GraphMatrixApp {
                     this.fill_opacity_drag = false;
                 }),
             )
-            .child(self.render_menu_bar(cx))
+            .child(self.render_menu_bar(cx));
+        if self.connection_error.is_some() {
+            root = root.child(self.render_connection_banner(cx));
+        } else if self.demo_mode && self.bridge.is_none() {
+            root = root.child(self.render_demo_banner());
+        }
+        root = root
             .child(self.render_toolbar(cx))
             .child(self.render_workspace(window, cx))
             .child(self.render_status_bar());

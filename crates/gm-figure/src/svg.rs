@@ -2,10 +2,7 @@
 
 use gm_bridge::Figure;
 
-use crate::layout::{
-    FigureLayout, PanelLayout, Rect, figure_style,
-    uses_panels,
-};
+use crate::layout::{FigureLayout, PanelLayout, Rect, figure_style, uses_panels};
 use crate::marker::{marker_is_solid, marker_polygon, marker_segments, marker_shape};
 use crate::marks::{Mark, build_panel_marks, panel_is_3d};
 use crate::math::render_math;
@@ -35,6 +32,7 @@ fn font_family(name: &str) -> String {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn text_el(
     x: f32,
     y: f32,
@@ -89,6 +87,7 @@ fn marker_svg(out: &mut String, symbol: &str, cx: f32, cy: f32, r: f32, color: u
     ));
 }
 
+#[allow(clippy::too_many_arguments)]
 fn marker_shape_svg(
     out: &mut String,
     shape: crate::marker::MarkerShape,
@@ -219,10 +218,10 @@ fn figure_for_panel(fig: &Figure, panel_index: usize, multi: bool) -> Figure {
             out.show_legend = meta.show_legend;
             out.reflines = meta.reflines.clone();
         }
-    } else if out.y2_label.trim().is_empty() {
-        if let Some(meta) = fig.panels.get(panel_index) {
-            out.y2_label = meta.y2_label.clone();
-        }
+    } else if out.y2_label.trim().is_empty()
+        && let Some(meta) = fig.panels.get(panel_index)
+    {
+        out.y2_label = meta.y2_label.clone();
     }
     if multi {
         out.plots = fig
@@ -388,285 +387,279 @@ fn write_panel_svg(
     }
 
     if !is_3d {
-    let axis_color =
-        u32::from_str_radix(fig.axis_color.trim_start_matches('#'), 16).unwrap_or(style.ink);
-    let axis_width = fig.axis_width.clamp(0.2, 20.0);
-    let spine = hex6(axis_color);
-    let pale = hex6(style.grid_color);
-    if fig.show_y_axis {
-        out.push_str(&format!(
+        let axis_color =
+            u32::from_str_radix(fig.axis_color.trim_start_matches('#'), 16).unwrap_or(style.ink);
+        let axis_width = fig.axis_width.clamp(0.2, 20.0);
+        let spine = hex6(axis_color);
+        let pale = hex6(style.grid_color);
+        if fig.show_y_axis {
+            out.push_str(&format!(
             r##"<line x1="{:.2}" y1="{:.2}" x2="{:.2}" y2="{:.2}" stroke="{spine}" stroke-width="{axis_width:.2}"/>"##,
             plot.x,
             plot.y,
             plot.x,
             plot.bottom(),
         ));
-    }
-    if fig.show_x_axis {
-        out.push_str(&format!(
+        }
+        if fig.show_x_axis {
+            out.push_str(&format!(
             r##"<line x1="{:.2}" y1="{:.2}" x2="{:.2}" y2="{:.2}" stroke="{spine}" stroke-width="{axis_width:.2}"/>"##,
             plot.x,
             plot.bottom(),
             plot.right(),
             plot.bottom(),
         ));
-    }
-    let two_line = fig.axis_style.eq_ignore_ascii_case("two-line");
-    if fig.axis_style.eq_ignore_ascii_case("box") {
-        out.push_str(&format!(
+        }
+        let two_line = fig.axis_style.eq_ignore_ascii_case("two-line");
+        if fig.axis_style.eq_ignore_ascii_case("box") {
+            out.push_str(&format!(
             r##"<line x1="{:.2}" y1="{:.2}" x2="{:.2}" y2="{:.2}" stroke="{spine}" stroke-width="{axis_width:.2}"/>"##,
             plot.x,
             plot.y,
             plot.right(),
             plot.y,
         ));
-        out.push_str(&format!(
+            out.push_str(&format!(
             r##"<line x1="{:.2}" y1="{:.2}" x2="{:.2}" y2="{:.2}" stroke="{spine}" stroke-width="{axis_width:.2}"/>"##,
             plot.right(),
             plot.y,
             plot.right(),
             plot.bottom(),
         ));
-    } else if !two_line {
-        out.push_str(&format!(
+        } else if !two_line {
+            out.push_str(&format!(
             r##"<line x1="{:.2}" y1="{:.2}" x2="{:.2}" y2="{:.2}" stroke="{pale}" stroke-width="1.0"/>"##,
             plot.x,
             plot.y,
             plot.right(),
             plot.y,
         ));
-        out.push_str(&format!(
+            out.push_str(&format!(
             r##"<line x1="{:.2}" y1="{:.2}" x2="{:.2}" y2="{:.2}" stroke="{pale}" stroke-width="1.0"/>"##,
             plot.right(),
             plot.y,
             plot.right(),
             plot.bottom(),
         ));
-    }
+        }
 
-    if layout.has_y2 {
-        out.push_str(&format!(
+        if layout.has_y2 {
+            out.push_str(&format!(
             r##"<line x1="{:.2}" y1="{:.2}" x2="{:.2}" y2="{:.2}" stroke="{spine}" stroke-width="{axis_width:.2}"/>"##,
             plot.right(),
             plot.y,
             plot.right(),
             plot.bottom(),
         ));
-    }
+        }
 
-    let minor = hex6(axis_color);
-    let tick_direction = fig.tick_direction.to_ascii_lowercase();
-    let x_span = |len: f32| -> (f32, f32) {
-        match tick_direction.as_str() {
-            "in" => (plot.bottom() - len, plot.bottom()),
-            "inout" => (plot.bottom() - len * 0.5, plot.bottom() + len * 0.5),
-            _ => (plot.bottom(), plot.bottom() + len),
-        }
-    };
-    let y_span = |len: f32| -> (f32, f32) {
-        match tick_direction.as_str() {
-            "in" => (plot.x, plot.x + len),
-            "inout" => (plot.x - len * 0.5, plot.x + len * 0.5),
-            _ => (plot.x - len, plot.x),
-        }
-    };
-    if fig.show_x_axis {
-        if fig.show_minor_ticks {
-            let minors = fig.x_minor_tick_count.clamp(1, 12) as usize;
-            for pair in layout.x_ticks.windows(2) {
-                let (a, b) = (pair[0].0, pair[1].0);
-                for k in 1..=minors {
-                    let x = layout.map_x(
-                        a + (b - a) * k as f64 / (minors + 1) as f64,
-                    );
-                    let (y0, y1) = x_span(2.5);
-                    out.push_str(&format!(
+        let minor = hex6(axis_color);
+        let tick_direction = fig.tick_direction.to_ascii_lowercase();
+        let x_span = |len: f32| -> (f32, f32) {
+            match tick_direction.as_str() {
+                "in" => (plot.bottom() - len, plot.bottom()),
+                "inout" => (plot.bottom() - len * 0.5, plot.bottom() + len * 0.5),
+                _ => (plot.bottom(), plot.bottom() + len),
+            }
+        };
+        let y_span = |len: f32| -> (f32, f32) {
+            match tick_direction.as_str() {
+                "in" => (plot.x, plot.x + len),
+                "inout" => (plot.x - len * 0.5, plot.x + len * 0.5),
+                _ => (plot.x - len, plot.x),
+            }
+        };
+        if fig.show_x_axis {
+            if fig.show_minor_ticks {
+                let minors = fig.x_minor_tick_count.clamp(1, 12) as usize;
+                for pair in layout.x_ticks.windows(2) {
+                    let (a, b) = (pair[0].0, pair[1].0);
+                    for k in 1..=minors {
+                        let x = layout.map_x(a + (b - a) * k as f64 / (minors + 1) as f64);
+                        let (y0, y1) = x_span(2.5);
+                        out.push_str(&format!(
                         r##"<line x1="{x:.2}" y1="{y0:.2}" x2="{x:.2}" y2="{y1:.2}" stroke="{minor}" stroke-opacity="0.55" stroke-width="0.8"/>"##
                     ));
+                    }
                 }
             }
-        }
-        for (value, _) in &layout.x_ticks {
-            let x = layout.map_x(*value);
-            let (y0, y1) = x_span(4.5);
-            out.push_str(&format!(
+            for (value, _) in &layout.x_ticks {
+                let x = layout.map_x(*value);
+                let (y0, y1) = x_span(4.5);
+                out.push_str(&format!(
                 r##"<line x1="{x:.2}" y1="{y0:.2}" x2="{x:.2}" y2="{y1:.2}" stroke="{minor}" stroke-opacity="0.55" stroke-width="1.1"/>"##
             ));
-        }
-    }
-    if fig.show_y_axis {
-        if fig.show_minor_ticks {
-            let minors = fig.y_minor_tick_count.clamp(1, 12) as usize;
-            for pair in layout.y_ticks.windows(2) {
-                let (a, b) = (pair[0].0, pair[1].0);
-                for k in 1..=minors {
-                    let y = layout.map_y(
-                        a + (b - a) * k as f64 / (minors + 1) as f64,
-                    );
-                    let (x0, x1) = y_span(2.5);
-                    out.push_str(&format!(
-                        r##"<line x1="{x0:.2}" y1="{y:.2}" x2="{x1:.2}" y2="{y:.2}" stroke="{minor}" stroke-opacity="0.55" stroke-width="0.8"/>"##
-                    ));
-                }
             }
         }
-        for (value, _) in &layout.y_ticks {
-            let y = layout.map_y(*value);
-            let (x0, x1) = y_span(4.5);
-            out.push_str(&format!(
+        if fig.show_y_axis {
+            if fig.show_minor_ticks {
+                let minors = fig.y_minor_tick_count.clamp(1, 12) as usize;
+                for pair in layout.y_ticks.windows(2) {
+                    let (a, b) = (pair[0].0, pair[1].0);
+                    for k in 1..=minors {
+                        let y = layout.map_y(a + (b - a) * k as f64 / (minors + 1) as f64);
+                        let (x0, x1) = y_span(2.5);
+                        out.push_str(&format!(
+                        r##"<line x1="{x0:.2}" y1="{y:.2}" x2="{x1:.2}" y2="{y:.2}" stroke="{minor}" stroke-opacity="0.55" stroke-width="0.8"/>"##
+                    ));
+                    }
+                }
+            }
+            for (value, _) in &layout.y_ticks {
+                let y = layout.map_y(*value);
+                let (x0, x1) = y_span(4.5);
+                out.push_str(&format!(
                 r##"<line x1="{x0:.2}" y1="{y:.2}" x2="{x1:.2}" y2="{y:.2}" stroke="{minor}" stroke-opacity="0.55" stroke-width="1.1"/>"##
             ));
+            }
         }
-    }
 
-    if fig.show_x_axis {
-        for (value, label) in &layout.x_ticks {
-            let x = layout.map_x(*value);
-            let text = render_math(&format!("${label}$"));
+        if fig.show_x_axis {
+            for (value, label) in &layout.x_ticks {
+                let x = layout.map_x(*value);
+                let text = render_math(&format!("${label}$"));
+                out.push_str(&text_el(
+                    x,
+                    plot.bottom() + 9.0 + style.tick_pt * 0.9,
+                    &text,
+                    style.tick_pt,
+                    400,
+                    style.ink_secondary,
+                    tick_family,
+                    "middle",
+                ));
+            }
+        }
+        if fig.show_y_axis && !fig.graph_type.eq_ignore_ascii_case("stack-line") {
+            for (value, label) in &layout.y_ticks {
+                let y = layout.map_y(*value);
+                let text = render_math(&format!("${label}$"));
+                out.push_str(&text_el(
+                    plot.x - 12.0,
+                    y + style.tick_pt * 0.35,
+                    &text,
+                    style.tick_pt,
+                    400,
+                    style.ink_secondary,
+                    tick_family,
+                    "end",
+                ));
+            }
+        }
+        if layout.has_y2 && fig.show_y_axis {
+            let y_span2 = |len: f32| -> (f32, f32) {
+                match tick_direction.as_str() {
+                    "in" => (plot.right(), plot.right() - len),
+                    "inout" => (plot.right() - len * 0.5, plot.right() + len * 0.5),
+                    _ => (plot.right(), plot.right() + len),
+                }
+            };
+            if fig.show_minor_ticks {
+                let minors = fig.y_minor_tick_count.clamp(1, 12) as usize;
+                for pair in layout.y2_ticks.windows(2) {
+                    let (a, b) = (pair[0].0, pair[1].0);
+                    for k in 1..=minors {
+                        let y = layout.map_y2(a + (b - a) * k as f64 / (minors + 1) as f64);
+                        let (x0, x1) = y_span2(2.5);
+                        out.push_str(&format!(
+                        r##"<line x1="{x0:.2}" y1="{y:.2}" x2="{x1:.2}" y2="{y:.2}" stroke="{minor}" stroke-opacity="0.55" stroke-width="0.8"/>"##
+                    ));
+                    }
+                }
+            }
+            for (value, label) in &layout.y2_ticks {
+                let y = layout.map_y2(*value);
+                let (x0, x1) = y_span2(4.5);
+                out.push_str(&format!(
+                r##"<line x1="{x0:.2}" y1="{y:.2}" x2="{x1:.2}" y2="{y:.2}" stroke="{minor}" stroke-opacity="0.55" stroke-width="1.1"/>"##
+            ));
+                let text = render_math(&format!("${label}$"));
+                out.push_str(&text_el(
+                    plot.right() + 14.0,
+                    y + style.tick_pt * 0.35,
+                    &text,
+                    style.tick_pt,
+                    400,
+                    style.ink_secondary,
+                    tick_family,
+                    "start",
+                ));
+            }
+        }
+
+        if fig.show_x_axis && !fig.x_label.trim().is_empty() {
+            let x_label = render_math(&fig.x_label);
             out.push_str(&text_el(
-                x,
-                plot.bottom() + 9.0 + style.tick_pt * 0.9,
-                &text,
-                style.tick_pt,
-                400,
-                style.ink_secondary,
-                tick_family,
+                layout.x_label.x + layout.x_label.w * 0.5,
+                layout.x_label.y + style.label_pt * 0.95,
+                &x_label,
+                style.label_pt,
+                600,
+                style.ink,
+                label_family,
                 "middle",
             ));
         }
-    }
-    if fig.show_y_axis
-        && !fig.graph_type.eq_ignore_ascii_case("stack-line")
-    {
-        for (value, label) in &layout.y_ticks {
-            let y = layout.map_y(*value);
-            let text = render_math(&format!("${label}$"));
-            out.push_str(&text_el(
-                plot.x - 12.0,
-                y + style.tick_pt * 0.35,
-                &text,
-                style.tick_pt,
-                400,
-                style.ink_secondary,
-                tick_family,
-                "end",
-            ));
-        }
-    }
-    if layout.has_y2 && fig.show_y_axis {
-        let y_span2 = |len: f32| -> (f32, f32) {
-            match tick_direction.as_str() {
-                "in" => (plot.right(), plot.right() - len),
-                "inout" => (plot.right() - len * 0.5, plot.right() + len * 0.5),
-                _ => (plot.right(), plot.right() + len),
-            }
-        };
-        if fig.show_minor_ticks {
-            let minors = fig.y_minor_tick_count.clamp(1, 12) as usize;
-            for pair in layout.y2_ticks.windows(2) {
-                let (a, b) = (pair[0].0, pair[1].0);
-                for k in 1..=minors {
-                    let y = layout.map_y2(a + (b - a) * k as f64 / (minors + 1) as f64);
-                    let (x0, x1) = y_span2(2.5);
-                    out.push_str(&format!(
-                        r##"<line x1="{x0:.2}" y1="{y:.2}" x2="{x1:.2}" y2="{y:.2}" stroke="{minor}" stroke-opacity="0.55" stroke-width="0.8"/>"##
-                    ));
-                }
-            }
-        }
-        for (value, label) in &layout.y2_ticks {
-            let y = layout.map_y2(*value);
-            let (x0, x1) = y_span2(4.5);
+        if fig.show_y_axis && !fig.y_label.trim().is_empty() {
+            let y_label = render_math(&fig.y_label);
+            let cx = plot.x - 59.0;
+            let cy = plot.y + plot.h * 0.5;
             out.push_str(&format!(
-                r##"<line x1="{x0:.2}" y1="{y:.2}" x2="{x1:.2}" y2="{y:.2}" stroke="{minor}" stroke-opacity="0.55" stroke-width="1.1"/>"##
-            ));
-            let text = render_math(&format!("${label}$"));
-            out.push_str(&text_el(
-                plot.right() + 14.0,
-                y + style.tick_pt * 0.35,
-                &text,
-                style.tick_pt,
-                400,
-                style.ink_secondary,
-                tick_family,
-                "start",
-            ));
-        }
-    }
-
-    if fig.show_x_axis && !fig.x_label.trim().is_empty() {
-        let x_label = render_math(&fig.x_label);
-        out.push_str(&text_el(
-            layout.x_label.x + layout.x_label.w * 0.5,
-            layout.x_label.y + style.label_pt * 0.95,
-            &x_label,
-            style.label_pt,
-            600,
-            style.ink,
-            label_family,
-            "middle",
-        ));
-    }
-    if fig.show_y_axis && !fig.y_label.trim().is_empty() {
-        let y_label = render_math(&fig.y_label);
-        let cx = plot.x - 59.0;
-        let cy = plot.y + plot.h * 0.5;
-        out.push_str(&format!(
             r##"<text x="{cx:.2}" y="{cy:.2}" dy="0.35em" transform="rotate(-90 {cx:.2} {cy:.2})" font-family="{label_family}" font-size="{:.2}" font-weight="600" fill="{}" text-anchor="middle">{}</text>"##,
             style.label_pt,
             hex6(style.ink),
             esc(&y_label)
         ));
-    }
-    if layout.has_y2 && fig.show_y_axis && !fig.y2_label.trim().is_empty() {
-        let y2_label = render_math(&fig.y2_label);
-        let cx = plot.right() + 55.0;
-        let cy = plot.y + plot.h * 0.5;
-        out.push_str(&format!(
+        }
+        if layout.has_y2 && fig.show_y_axis && !fig.y2_label.trim().is_empty() {
+            let y2_label = render_math(&fig.y2_label);
+            let cx = plot.right() + 55.0;
+            let cy = plot.y + plot.h * 0.5;
+            out.push_str(&format!(
             r##"<text x="{cx:.2}" y="{cy:.2}" dy="0.35em" transform="rotate(-90 {cx:.2} {cy:.2})" font-family="{label_family}" font-size="{:.2}" font-weight="600" fill="{}" text-anchor="middle">{}</text>"##,
             style.label_pt,
             hex6(style.ink),
             esc(&y2_label)
         ));
-    }
+        }
 
-    for refline in &fig.reflines {
-        if refline.label.is_empty() {
-            continue;
+        for refline in &fig.reflines {
+            if refline.label.is_empty() {
+                continue;
+            }
+            let label = render_math(&refline.label);
+            if refline.axis == "h"
+                && refline.value >= fig.y_range[0]
+                && refline.value <= fig.y_range[1]
+            {
+                let y = layout.map_y(refline.value);
+                out.push_str(&text_el(
+                    plot.right() - 8.0,
+                    y - 15.0 + 9.5 * 0.9,
+                    &label,
+                    9.5,
+                    400,
+                    style.ink_secondary,
+                    "JetBrains Mono",
+                    "end",
+                ));
+            } else if refline.axis != "h"
+                && refline.value >= fig.x_range[0]
+                && refline.value <= fig.x_range[1]
+            {
+                let x = layout.map_x(refline.value);
+                out.push_str(&text_el(
+                    x + 5.0,
+                    plot.y + 4.0 + 9.5 * 0.9,
+                    &label,
+                    9.5,
+                    400,
+                    style.ink_secondary,
+                    "JetBrains Mono",
+                    "start",
+                ));
+            }
         }
-        let label = render_math(&refline.label);
-        if refline.axis == "h"
-            && refline.value >= fig.y_range[0]
-            && refline.value <= fig.y_range[1]
-        {
-            let y = layout.map_y(refline.value);
-            out.push_str(&text_el(
-                plot.right() - 8.0,
-                y - 15.0 + 9.5 * 0.9,
-                &label,
-                9.5,
-                400,
-                style.ink_secondary,
-                "JetBrains Mono",
-                "end",
-            ));
-        } else if refline.axis != "h"
-            && refline.value >= fig.x_range[0]
-            && refline.value <= fig.x_range[1]
-        {
-            let x = layout.map_x(refline.value);
-            out.push_str(&text_el(
-                x + 5.0,
-                plot.y + 4.0 + 9.5 * 0.9,
-                &label,
-                9.5,
-                400,
-                style.ink_secondary,
-                "JetBrains Mono",
-                "start",
-            ));
-        }
-    }
     }
 }
 
@@ -807,8 +800,8 @@ pub fn figure_svg(fig: &Figure, options: &SvgOptions) -> String {
         }
         out.push_str("/>");
         for (row_index, entry) in entries.iter().enumerate() {
-            let color = u32::from_str_radix(entry.color.trim_start_matches('#'), 16)
-                .unwrap_or(0x0C8C93);
+            let color =
+                u32::from_str_radix(entry.color.trim_start_matches('#'), 16).unwrap_or(0x0C8C93);
             let cy = legend.y + 6.0 + row_index as f32 * row_h + row_h * 0.5;
             let x0 = legend.x + 10.0;
             let kind = style_kind_for(entry).unwrap_or_default();
@@ -816,10 +809,7 @@ pub fn figure_svg(fig: &Figure, options: &SvgOptions) -> String {
                 kind.as_str(),
                 "scatter" | "bar" | "heatmap" | "contour" | "color-mapped scatter"
             );
-            let draw_box = matches!(
-                kind.as_str(),
-                "bar" | "heatmap" | "contour"
-            );
+            let draw_box = matches!(kind.as_str(), "bar" | "heatmap" | "contour");
             if draw_box {
                 out.push_str(&format!(
                     r##"<rect x="{x0:.2}" y="{:.2}" width="20.00" height="{:.2}" fill="#{color:06X}" fill-opacity="0.9"/>"##,
@@ -845,22 +835,12 @@ pub fn figure_svg(fig: &Figure, options: &SvgOptions) -> String {
                         || kind == "color-mapped scatter"
                         || !plot_spec.symbol.trim().is_empty()));
             if draw_marker {
-                let shape_symbol = if plot_spec.symbol.is_empty() && entry.symbol {
-                    "o"
-                } else if plot_spec.symbol.is_empty() {
+                let shape_symbol = if plot_spec.symbol.is_empty() {
                     "o"
                 } else {
                     plot_spec.symbol.as_str()
                 };
-                marker_svg(
-                    &mut out,
-                    shape_symbol,
-                    x0 + 10.0,
-                    cy,
-                    3.2,
-                    color,
-                    color,
-                );
+                marker_svg(&mut out, shape_symbol, x0 + 10.0, cy, 3.2, color, color);
             }
             let name = render_math(&entry.name);
             out.push_str(&text_el(
@@ -878,9 +858,8 @@ pub fn figure_svg(fig: &Figure, options: &SvgOptions) -> String {
 
     if !fig.annotation.text.trim().is_empty() {
         let ann = layout.annotation;
-        let color =
-            u32::from_str_radix(fig.annotation.color.trim_start_matches('#'), 16)
-                .unwrap_or(0x18222F);
+        let color = u32::from_str_radix(fig.annotation.color.trim_start_matches('#'), 16)
+            .unwrap_or(0x18222F);
         if fig.annotation.leader {
             let (px, py) = layout.map(fig.annotation.leader_x, fig.annotation.leader_y);
             out.push_str(&format!(
@@ -912,7 +891,6 @@ pub fn figure_svg(fig: &Figure, options: &SvgOptions) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
 
     #[test]
     fn scatter_draws_filled_markers_without_connecting_line() {
@@ -949,9 +927,15 @@ mod tests {
                 x: vec![0.0, 0.5, 1.0],
                 y: vec![0.0, 0.5, 1.0],
                 z: vec![
-                    Some(0.0), Some(1.0), Some(0.2),
-                    Some(0.5), Some(0.8), Some(0.4),
-                    Some(1.0), Some(0.3), Some(0.6),
+                    Some(0.0),
+                    Some(1.0),
+                    Some(0.2),
+                    Some(0.5),
+                    Some(0.8),
+                    Some(0.4),
+                    Some(1.0),
+                    Some(0.3),
+                    Some(0.6),
                 ],
             }),
             ..gm_bridge::Plot::default()
@@ -971,19 +955,33 @@ mod tests {
         fig.layout_cols = 2;
         fig.show_legend = false;
         fig.plots = vec![
-            gm_bridge::Plot { panel: 0, style_kind: "line".into(), points: vec![[0.0, 0.0], [1.0, 1.0]], ..gm_bridge::Plot::default() },
-            gm_bridge::Plot { panel: 1, style_kind: "line".into(), points: vec![[0.0, 0.0], [1.0, 0.5]], ..gm_bridge::Plot::default() },
+            gm_bridge::Plot {
+                panel: 0,
+                style_kind: "line".into(),
+                points: vec![[0.0, 0.0], [1.0, 1.0]],
+                ..gm_bridge::Plot::default()
+            },
+            gm_bridge::Plot {
+                panel: 1,
+                style_kind: "line".into(),
+                points: vec![[0.0, 0.0], [1.0, 0.5]],
+                ..gm_bridge::Plot::default()
+            },
         ];
-        let mut p0 = gm_bridge::FigurePanel::default();
-        p0.x_label = "Time".into();
-        p0.y_label = "Left Axis".into();
-        p0.x_range = [0.0, 1.0];
-        p0.y_range = [0.0, 1.0];
-        let mut p1 = gm_bridge::FigurePanel::default();
-        p1.x_label = "Distance".into();
-        p1.y_label = "Right Axis".into();
-        p1.x_range = [0.0, 1.0];
-        p1.y_range = [0.0, 1.0];
+        let p0 = gm_bridge::FigurePanel {
+            x_label: "Time".into(),
+            y_label: "Left Axis".into(),
+            x_range: [0.0, 1.0],
+            y_range: [0.0, 1.0],
+            ..Default::default()
+        };
+        let p1 = gm_bridge::FigurePanel {
+            x_label: "Distance".into(),
+            y_label: "Right Axis".into(),
+            x_range: [0.0, 1.0],
+            y_range: [0.0, 1.0],
+            ..Default::default()
+        };
         fig.panels = vec![p0, p1];
         let svg = figure_svg(&fig, &SvgOptions::default());
         assert!(svg.contains("Time"));
@@ -995,15 +993,28 @@ mod tests {
         y2.graph_type = "double-y".into();
         y2.show_legend = false;
         y2.plots = vec![
-            gm_bridge::Plot { panel: 0, style_kind: "line".into(), points: vec![[0.0, 0.0], [1.0, 1.0]], ..gm_bridge::Plot::default() },
-            gm_bridge::Plot { panel: 0, style_kind: "line".into(), y_axis: "right".into(), points: vec![[0.0, 10.0], [1.0, 20.0]], ..gm_bridge::Plot::default() },
+            gm_bridge::Plot {
+                panel: 0,
+                style_kind: "line".into(),
+                points: vec![[0.0, 0.0], [1.0, 1.0]],
+                ..gm_bridge::Plot::default()
+            },
+            gm_bridge::Plot {
+                panel: 0,
+                style_kind: "line".into(),
+                y_axis: "right".into(),
+                points: vec![[0.0, 10.0], [1.0, 20.0]],
+                ..gm_bridge::Plot::default()
+            },
         ];
-        let mut panel = gm_bridge::FigurePanel::default();
-        panel.y2_label = "Secondary".into();
-        panel.has_y2 = true;
-        panel.y2_range = [10.0, 20.0];
-        panel.x_range = [0.0, 1.0];
-        panel.y_range = [0.0, 1.0];
+        let panel = gm_bridge::FigurePanel {
+            y2_label: "Secondary".into(),
+            has_y2: true,
+            y2_range: [10.0, 20.0],
+            x_range: [0.0, 1.0],
+            y_range: [0.0, 1.0],
+            ..Default::default()
+        };
         y2.panels = vec![panel];
         let svg = figure_svg(&y2, &SvgOptions::default());
         assert!(svg.contains("Secondary"));

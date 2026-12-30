@@ -1,11 +1,18 @@
 # Scripting and plugin API
 
-GraphMatrix exposes a Qt-free core. The embedded Python console, macros, headless
-pipelines, MCP sessions, and plugins all use the same objects and commands.
+GraphMatrix exposes a Qt-free Python core. The native GPUI **Console**, macros,
+headless pipelines, CLI, MCP sessions, and the sidecar bridge all use the same
+objects and commands in `graphmatrix.core`.
+
+The Python core is the scientific/project-model authority; Rust owns the GPUI
+UI. Scripted changes go through `GraphMatrixAPI` and the `CommandStack`, so
+they are undoable and recorded in the timeline/provenance. See
+[SECURITY](https://github.com/hitaishi2222/GraphMatrix/blob/main/SECURITY.md) before running scripts from untrusted sources:
+console/script/MCP execution is arbitrary Python with your user privileges.
 
 ## Console namespace
 
-**Tools → Python Console** and **Tools → Run Script…** provide:
+**Console** workspace and **Tools → Record macro** provide:
 
 | Name | Value |
 | --- | --- |
@@ -16,22 +23,24 @@ pipelines, MCP sessions, and plugins all use the same objects and commands.
 | `Graph`, `Layer`, `PlotSpec`, `PlotStyle`, `AxisScale` | graph model classes |
 | `ReferenceLine`, `Annotation`, `LINE_STYLES` | graph style helpers |
 
-Model changes made through the API and commands are undoable. The command stack
-keeps 500 steps by default.
+Console execution is dispatched off the sidecar's main RPC lock so **Stop** can
+interrupt. Long-running output is returned to the UI transcript. Console
+scripts are saved under `<config>/graphmatrix/scripts/`.
 
 ## GraphMatrixAPI
 
 | Method | Purpose |
 | --- | --- |
-| `new_project(name)` | Replace the current project. |
+| `new_project(name)` | Replace the current project contents in place. |
 | `add_workbook(name)` / `add_worksheet(book, name)` | Create workbooks and sheets. |
 | `add_column(source, name, type, data, units, comment, mask)` | Add a typed column. |
-| `import_data(path, book_name=None)` | Import a workbook from disk. |
+| `import_data(path, book_name=None)` | Import a workbook from disk (including Origin files). |
 | `add_graph(name, source, x, y, ...)` | Create a graph and optional first plot. |
-| `create_graph(name, **kwargs)` | Create any graph template with full keyword options. |
+| `create_graph(name, **kwargs)` | Create any graph template with full keyword options (`graph_type`, `panels`, `rows`, `cols`, `source`, `x`, `y`, `style`, `legend`, `yerr`, `xerr`, `z`, `cmap`, ...). |
 | `set_graph_type(graph, type, panels, rows, cols)` | Change a graph template. |
-| `set_property(graph, key, value, panel=1)` | Set a graph or panel property. |
-| `add_plot(graph, source, x, y, style, legend, z, cmap, panel, y_axis)` | Add a series. |
+| `set_property(graph, key, value, panel=1)` | Set a graph or panel property (validated keys; see `core.scripting.graphs`). |
+| `add_plot(graph, source, x, y, style, legend, z, cmap, panel, y_axis, ...)` | Add a series to a panel. |
+| `update_plot` / `remove_plot` / `add_layer` / `remove_layer` / `move_layer` | Edit graph structure. |
 | `sheet(source)` / `graph(name)` / `column(source, name)` | Resolve objects by name. |
 | `describe_project()` | Machine-readable map of data, graphs, and capabilities. |
 | `describe(source, column)` | Descriptive statistics for one column. |
@@ -41,6 +50,7 @@ keeps 500 steps by default.
 | `batch_stats()` | Summary statistics for every numeric column. |
 | `digitize(image_path, x_anchors, y_anchors, **kwargs)` | Digitize a curve into columns. |
 | `save(path)` / `load(path)` | Save or replace the current project. |
+| `undo` / `redo` / `undo_to(step)` | Command-stack history control. |
 
 Example:
 
@@ -56,6 +66,14 @@ api.add_graph("Signal", source="Demo/Sheet1", x="X", y="Y", style="line")
 api.set_property("Signal", "y_label", "amplitude")
 ```
 
+`set_property` graph keys: `title`, `panel_gap_x`, `panel_gap_y`, `y_delta`,
+`stack_offset`, `layout_rows`, `layout_cols`, `plot_theme`, `journal_preset`,
+`title_font_size`, `title_color`. Panel keys: `x_label`, `y_label`, `y2_label`,
+`z_label`, `x_scale`, `y_scale`, `x_min`, `x_max`, `y_min`, `y_max`,
+`show_legend`, `show_y_axis`, `y_mode` (`absolute` or `normalized`),
+`minor_ticks`, `tick_direction`, `label_font_size`, `label_font_family`,
+`label_color`.
+
 ## Project model and versions
 
 `Project` stores workbooks, graphs, and named versions. Version methods:
@@ -65,14 +83,14 @@ api.set_property("Signal", "y_label", "amplitude")
 - `delete_version(name)` removes a snapshot.
 - `rename_version(old, new)` validates and renames a snapshot.
 
-`Project.save(path)` writes the atomic `.rsproj` archive and
-`Project.open(path)` validates format version and archive structure. `Project`
-also exposes `unique_name(name)`, workbook/graph lookup methods, and
+`Project.save(path)` writes the atomic `.rsproj` archive (format version 3) and
+`Project.open(path)` validates format version and archive structure.
+`Project` also exposes `unique_name(name)`, workbook/graph lookup methods, and
 `to_dict`/`from_dict` serialization used by the file format and reports.
 
 ## Graph templates and styles
 
-`GraphType`, `PlotStyle`, and `LINE_STYLES` mirror the UI:
+`GraphType`, `PlotStyle`, and `LINE_STYLES` mirror the native UI:
 
 - Graph types: `simple`, `stack`, `stack-line`, `double-y`, `x-twin`, `grid`
 - Plot styles: `line`, `scatter`, `line+symbol`, `bar`, `area`, `step`,
@@ -81,9 +99,11 @@ also exposes `unique_name(name)`, workbook/graph lookup methods, and
 - Line styles: `solid`, `dash`, `dot`, `dashdot`, `longdash`
 
 `PlotSpec` also accepts `yerr`, `xerr`, `color`, `line_width`, `symbol`,
-`symbol_size`, `legend`, `y_axis`, `z`, and `cmap`. Annotations use axes-fraction
-coordinates (`x`, `y`, `color`, `size`). Reference lines store orientation
-(`h`/`v`), position, color, width, line style, and label.
+`symbol_size`, `legend`, `y_axis`, `z`, and `cmap`. Annotations use
+axes-fraction coordinates (`x`, `y`, `color`, `size`). Reference lines store
+orientation (`h`/`v`), position, color, width, line style, and label. 3D styles
+store `view3d` in `Graph.layout`; the native UI renders them as interactive
+orthographic projections without PyVista.
 
 ## Core analysis modules
 
@@ -91,7 +111,7 @@ coordinates (`x`, `y`, `color`, `size`). Reference lines store orientation
 | --- | --- |
 | `analysis.descriptive` | `summarize`, `summarize_columns`, `batch_summary` |
 | `analysis.regression` | `linear_fit`, `polynomial_fit`, `multiple_regression` with `x_min`/`x_max` |
-| `analysis.fitting` | `fit_model`, `fit_custom`, `available_models`; models: Exponential Decay, Exponential Growth, Gaussian, Log-Normal, Lorentzian, Power Law, Sigmoid, Sinusoid, Step |
+| `analysis.fitting` | `fit_model`, `fit_custom`, `available_models`; models: Exponential Decay, Exponential Growth, Gaussian, Log-Normal, Lorentzian, Power Law, Pseudo-Voigt, Sigmoid, Sinusoid, Step |
 | `analysis.peaks` | `find_peaks_result` with prominence, distance, optional integration |
 | `analysis.deconvolution` | `deconvolve`, `deconvolve_auto` for Gaussian or Lorentzian peaks |
 | `analysis.ranged` | `slope_between` with optional X bounds |
@@ -99,8 +119,11 @@ coordinates (`x`, `y`, `color`, `size`). Reference lines store orientation
 | `analysis.statistics` | independent, paired, and one-sample t-tests; one-way ANOVA; Pearson and Spearman correlation; correlation matrix; histogram |
 | `analysis.digitize` | `digitize_curve`, `anchor_pairs` with linear or log axes, colour isolation, X range restriction |
 
-`AnalysisResult` carries `tables`, `summary`, `curves`, `notes`, and text output.
-Analysis dialogs can add curves back as columns or plot them on the active graph.
+`AnalysisResult` carries `tables`, `parameters`, `summary`, `curves`, `notes`,
+and text output. The native UI can add curves back as columns or plot them on
+the active graph, annotate the graph, or export result tables. The core
+`export_graph` path uses matplotlib; native UI export uses the Rust figure
+exporter.
 
 ## Recipes
 
@@ -126,7 +149,7 @@ save_recipe(recipe, "baseline.json")
 
 `graphmatrix.core.batch.process_files` runs a callback over imported files.
 `run_recipe_over_files` imports each file, runs a recipe, and writes a text
-report and figure.
+report and figure. Headless batch helpers do not require the GUI.
 
 ## Provenance and reports
 
@@ -135,8 +158,11 @@ report and figure.
 - `graphmatrix.core.code_export.project_to_script(project)` generates a script
   that rebuilds workbooks and graphs through the API.
 - `graphmatrix.core.report.export_analysis_bundle(project, provenance, out_dir)`
-  writes the project file, CSV data, `reproduce.py`, PDF/PNG figures, and optional
-  `methods.md` and `provenance.json`.
+  writes `project.rsproj`, CSV data under `data/`, `figures/`, `reproduce.py`,
+  and optional `methods.md` and `provenance.json`.
+- The native UI's **Export analysis bundle…** action writes a zip containing
+  `project.py`, `project.json`, and `manifest.json` through the sidecar; use
+  the core API/CLI for the full reproducibility folder if you need data/figures.
 
 ## Graph style templates
 
@@ -144,7 +170,8 @@ report and figure.
 
 - `graph_to_template(graph)`
 - `apply_template(graph, template)` (changes style, not data or source)
-- `save_template(graph, path)` and `load_template(path)` for `.rstpl`/JSON files
+- `save_template(graph, path, name=...)` and `load_template(path)` for
+  `.rstpl`/`.gmtemplate`/JSON-compatible files
 
 ## Custom importers
 
@@ -156,60 +183,55 @@ from graphmatrix.core.io.importer import register_importer
 register_importer([".xy"], my_reader)  # my_reader(path) -> Worksheet
 ```
 
-Built-in extensions: `.csv`, `.tsv`, `.txt`, `.dat`, `.xlsx`, `.xlsm`, `.opj`, `.opju`,
-`.parquet`, `.h5`, `.hdf5`, `.nc`. Legacy `.xls` returns a message asking for
-`.xlsx`. Importers also support encoding choice, delimiter/header/skip-row
-options for text files, `Name (units)` headers, duplicate header uniquifying,
-and Latin-1 fallback when UTF-8 fails.
+Built-in extensions: `.csv`, `.tsv`, `.txt`, `.dat`, `.xlsx`, `.xlsm`,
+`.parquet`, `.h5`, `.hdf5`, `.nc`, `.opj`, `.opju`, `.ogw`, `.ogwu`,
+`.ogg`, `.oggu`, `.ogm`, `.ogmu` (the canonical Origin list is
+`ORIGIN_EXTENSIONS` in `core.io.origin_io`). Legacy `.xls` returns a message
+asking for `.xlsx`. Importers support encoding choice, delimiter/header/
+skip-row options for text files, `Name (units)` headers, duplicate header
+uniquifying, and Latin-1 fallback when UTF-8 fails.
+
+The native UI imports Origin projects through the sidecar and adds all imported
+workbooks/graphs; text imports go through the same importer registry.
 
 ## Plugins
 
-A plugin is any module under `graphmatrix.plugins` exposing `register(context)`.
-The loader discovers modules at startup and reports failures without stopping
-the application.
+The Python package includes a headless plugin loader:
 
-`PluginContext` provides:
+- Modules under `graphmatrix.plugins` exposing `register(context)` are
+  discovered by `graphmatrix.plugins.loader.load_plugins`.
+- `PluginContext` has `window`, `registry`, `commands`, and `plugins_menu`
+  attributes for compatibility with core-era callers; **the native GPUI UI does
+  not currently have a plugin menu or call this loader for UI actions.**
+- Failures while importing/registering are reported and do not stop headless
+  code. Module names starting with `_` and the loader itself are skipped.
 
-- `window`: the `MainWindow`
-- `registry`: `ActionRegistry`
-- `commands`: `CommandStack`
-- `plugins_menu`: the **Plugins** menu
-
-The bundled `graphmatrix.plugins.hello` adds a **Say Hello** action. Copy it as a
-starting point:
-
-```python
-from graphmatrix.ui.actions import ActionSpec
-
-
-def register(context) -> None:
-    action = context.registry.register(
-        ActionSpec(id="plugin.example.hello", text="Say Hello"),
-        lambda: context.window.statusBar().showMessage("Hello", 3000),
-    )
-    context.plugins_menu.addAction(action)
-```
-
-Plugins should import PySide6 only in UI code and keep data operations in core
-modules. Module names starting with `_` and the loader itself are skipped.
+For current extensibility, use `GraphMatrixAPI`, custom importers via
+`register_importer`, recipes/pipelines, or the MCP server. A versioned,
+capability-scoped plugin platform for the native app is a later roadmap item
+(see [ROADMAP](https://github.com/hitaishi2222/GraphMatrix/blob/main/ROADMAP.md) §8).
 
 ## Macros and command stack
 
-- **Tools → Record Macro** records model commands.
-- **Tools → Save Recorded Macro…** writes a runnable script.
-- **Tools → Run Script…** executes it against the active project.
+- **Record macro** in the Console/Tools toolbar records model commands.
+- **Save macro** writes a runnable Python script; **Run script** executes it
+  against the active project.
 - `graphmatrix.core.scripting.record.MacroRecorder` exposes the same mechanism
   programmatically.
 - `CommandStack` supports `push`, `undo`, `redo`, change listeners, and limit
-  configuration. It also keeps a branching timeline: `stack.timeline` lists every
+  configuration. It keeps the branching timeline: `stack.timeline` lists every
   node, `stack.current` / `stack.active_path()` describe the present state, and
-  `stack.goto(node_id)` (alias `checkout`) moves to any earlier step or branch
-  (undoing/redoing as needed). Pushing while at an earlier node creates a new
-  branch while keeping the old future branch. `stack.timeline_dict()` returns a
-  JSON-friendly snapshot of the tree.
+  `stack.goto(node_id)` (alias `checkout`) moves to any step or branch.
+  Pushing from an earlier node creates a new branch while keeping the old
+  future. `stack.timeline_dict()` returns a JSON-friendly snapshot.
+- In the sidecar, Python command history is the project-history authority;
+  timeline/undo/redo RPCs return the authoritative revision and snapshot.
 
 ## MCP and headless access
 
 The MCP `run` tool and `GraphMatrixAPI` session tools use the same API in a
-standalone process. Live tools use the running window's IPC bridge. See the
-[MCP guide](mcp.md) and [CLI reference](cli.md).
+standalone process. Live tools use a running native window's sidecar IPC
+endpoint (same-user Unix socket on POSIX). See the [MCP guide](mcp.md) and
+[CLI reference](cli.md). Qt/PySide6 and Python `gpui-toolkit` APIs described in
+older docs are retired; see
+[historical/qt-python-host.md](historical/qt-python-host.md).

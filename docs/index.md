@@ -2,9 +2,12 @@
 
 ![GraphMatrix banner](../assets/banner-exploded-axo.svg){.gm-hero-banner}
 
-GraphMatrix is a cross-platform scientific data analysis and graphing GUI written
-in Python. It provides typed worksheets, publication-quality 2D graphs, analysis
-tools, scriptable automation, and an MCP server for AI assistants.
+GraphMatrix is a cross-platform scientific data analysis and graphing desktop
+application. The shipped desktop UI is the **native Rust/GPUI application**
+(`graphmatrix-gpui`); the scientific core runs in a **frozen Python sidecar**
+(`graphmatrix.bridge`) built on the Qt-free `graphmatrix.core`. It provides typed
+worksheets, publication-quality 2D and native 3D figures, analysis tools,
+scriptable automation, and an MCP server for AI assistants.
 
 ::::{grid} 1 2 2 3
 :gutter: 3
@@ -18,7 +21,7 @@ multi-column plotting.
 
 :::{grid-item-card} Graphs
 Simple, stack, stacked line, double-Y, X-twin, and grid layouts. Line, scatter,
-bar, area, step, error-bar, heatmap, contour, and 3D styles.
+bar, area, step, error-bar, heatmap, contour, and native 3D styles.
 
 [Plot gallery](gallery.md)
 :::
@@ -31,10 +34,10 @@ smoothing, baseline correction, derivatives, t-tests, ANOVA, and correlations.
 :::
 
 :::{grid-item-card} Export
-PDF, SVG, EPS, PNG, TIFF, and JPEG in physical units and DPI. Exports follow the
-on-screen theme, journal presets, and graph layout.
+PDF, SVG, EPS, PNG, TIFF, and JPEG in physical units and DPI. Native figure
+export uses the Rust renderer; CLI/MCP/bundles use matplotlib.
 
-[Usage guide](USAGE.md#5-export)
+[Usage guide](USAGE.md#7-reproducibility-and-export)
 :::
 
 :::{grid-item-card} Automation
@@ -46,7 +49,7 @@ command-line interface.
 
 :::{grid-item-card} MCP server
 Live control of the running window and standalone project sessions for AI
-assistants. Includes data, graph, export, and keybinding tools.
+assistants. Includes data, graph, export, UI, and keybinding tools.
 
 [MCP guide](mcp.md)
 :::
@@ -90,26 +93,36 @@ fill and a reference line.
 
 - [Installation](installation.md): install from source, requirements, and optional
   extras.
+- [Development](development.md): bootstrap script, system libraries per OS,
+  tests/lint/type checks, MCP/live smoke, and clean-checkout verification.
+- [Native GPUI frontend](GPUI.md): process model, sidecar protocol, workspaces,
+  export paths, and current limitations.
 - [Features](features.md): complete feature map grouped by workflow area.
-- [Feature reference](reference.md): exhaustive menus, shortcuts, graph types,
-  plot styles, analysis operations, formats, preferences, and environment tables.
-- [Usage guide](USAGE.md): every window, menu, workflow, and shortcut.
+- [Feature reference](reference.md): menus, shortcuts, graph types, plot styles,
+  analysis operations, formats, preferences, environment, and limits.
+- [Usage guide](USAGE.md): workspaces, workflows, scripting examples, MCP, and
+  project safety.
 - [Plot gallery](gallery.md): executable examples that build figures with
   GraphMatrix and export them to PNG.
 - [Interactive notebooks](interactive.md): marimo pages for parameter exploration.
 - [Scripting and plugins](scripting.md): GraphMatrixAPI, core analysis modules,
-  recipes, batch processing, reports, importers, and the plugin system.
+  recipes, batch processing, reports, importers, and plugin status.
 - [MCP server](mcp.md): live tools, standalone sessions, and keybinding control.
-- [CLI reference](cli.md): commands, flags, and full pipeline step reference.
-- [Diagnostics and limitations](troubleshooting.md): logs, state files, headless
-  setup, file safety, and known limits.
-- [Packaging](PACKAGING.md): build distributable bundles.
+- [CLI reference](cli.md): commands, flags, and pipeline step reference.
+- [Diagnostics and limitations](troubleshooting.md): logs, state files, sidecar
+  troubleshooting, file safety, and known limits.
+- [Packaging](PACKAGING.md): build artifacts, checksums, SBOM, smoke gates, and
+  platform notes.
+- [Historical: Qt/Python host](historical/qt-python-host.md): retired
+  PySide6/PyVista and Python `gpui-toolkit` details (not current instructions).
+- [RUST_GPUI](RUST_GPUI.md): implementation notes for the native frontend.
 
 ```{toctree}
 :hidden:
 :maxdepth: 2
 
 installation
+development
 features
 reference
 USAGE
@@ -122,5 +135,6 @@ troubleshooting
 PACKAGING
 GPUI
 RUST_GPUI
+historical/qt-python-host
 TRADING_PLOTTING_RESEARCH
 ```

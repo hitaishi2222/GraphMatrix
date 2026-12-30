@@ -9,8 +9,10 @@ from __future__ import annotations
 import contextlib
 import csv
 import ctypes
+import hashlib
 import io
 import json
+import os
 import platform
 import sys
 import threading
@@ -328,6 +330,8 @@ class BridgeRuntime:
             {"kind": "command", "text": "Paste range B12:C15", "time": "12:34"},
         ]
         self._project_history: list[str] = []
+        self._last_autosave = 0.0
+        self._autosave_interval = 1.0
         # UI selection and per-column fill/props preserved across snapshot re-syncs.
         self.ws_ui: dict[str, Any] = self._default_ws_ui()
         self.export_options: dict[str, Any] = {}
@@ -862,7 +866,111 @@ class BridgeRuntime:
         self.demo["revision"] = self.revision
         with contextlib.suppress(Exception):
             self.state.revision += 1
+        self._autosave_if_enabled()
         return self.revision
+
+    # -- autosave / recovery -------------------------------------------------
+    @staticmethod
+    def _state_dir() -> Path:
+        base = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local" / "state"))
+        return base / "graphmatrix"
+
+    def _recovery_paths(self, project_path: str | None = None) -> tuple[Path, Path]:
+        raw = str(
+            project_path
+            if project_path is not None
+            else (self.state.project_path or "")
+        )
+        key = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+        folder = self._state_dir() / "autosave"
+        folder.mkdir(parents=True, exist_ok=True)
+        return folder / f"{key}.rsproj", folder / f"{key}.json"
+
+    def _autosave_if_enabled(self) -> None:
+        if not bool(self.prefs.get("autosave", True)):
+            return
+        if not bool(getattr(self.state, "dirty", False)):
+            return
+        path = self.state.project_path
+        if not path:
+            return
+        now = time.monotonic()
+        interval = max(0.1, float(self.prefs.get("autosave_interval_min", 1) or 1))
+        # The preference is in minutes; use a bounded cadence for recovery
+        # writes so a crash cannot lose more than a few seconds of work.
+        cadence = min(self._autosave_interval, max(0.25, interval * 60.0))
+        if now - self._last_autosave < cadence:
+            return
+        self._last_autosave = now
+        with contextlib.suppress(Exception):
+            recovery, meta_path = self._recovery_paths(path)
+            self.state.project.save(recovery)
+            meta = {
+                "path": str(path),
+                "revision": int(self.revision),
+                "saved_at": time.time(),
+                "name": self.state.project.name,
+            }
+            tmp = meta_path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(meta), encoding="utf-8")
+            os.replace(tmp, meta_path)
+
+    def _clear_recovery(self, project_path: str | None = None) -> None:
+        with contextlib.suppress(Exception):
+            recovery, meta = self._recovery_paths(project_path)
+            recovery.unlink(missing_ok=True)
+            meta.unlink(missing_ok=True)
+
+    def project_recovery_info(self, params: dict[str, Any]) -> dict[str, Any]:
+        path = params.get("path") or self.state.project_path or ""
+        if not path:
+            return {"available": False}
+        recovery, meta_path = self._recovery_paths(str(path))
+        if not recovery.is_file() or not meta_path.is_file():
+            return {"available": False}
+        try:
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {"available": False}
+        return {
+            "available": True,
+            "path": meta.get("path", str(path)),
+            "recovery_revision": meta.get("revision", 0),
+            "saved_at": meta.get("saved_at", 0),
+            "recovery": str(recovery),
+        }
+
+    def project_recover_autosave(self, params: dict[str, Any]) -> dict[str, Any]:
+        from graphmatrix.gpui.document import EditorState
+
+        path = params.get("path") or self.state.project_path or ""
+        recovery, meta_path = self._recovery_paths(str(path))
+        if not recovery.is_file() or not meta_path.is_file():
+            raise BridgeError("no autosave recovery is available for this project")
+        try:
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            state = EditorState.open(recovery)
+        except Exception as exc:
+            raise BridgeError(f"cannot recover autosave: {exc}") from exc
+        state.project_path = str(meta.get("path") or path)
+        state.dirty = True
+        self.state = state
+        self.demo_mode = False
+        self.last_analysis = None
+        self.analysis_history.clear()
+        self.analysis_selected_tool_snapshot = None
+        self.analysis_form_snapshot = None
+        self.analysis_toggles_snapshot = None
+        self.live_state = {"running": False, "source": "", "rows": 0}
+        self.ws_ui = self._default_ws_ui()
+        self._install_command_recorder()
+        self._bump()
+        return {
+            "revision": self.revision,
+            "path": self.state.project_path,
+            "recovered": True,
+            "snapshot": self.snapshot_full(),
+        }
 
     def _record_provenance(self, kind: str, text: str) -> None:
         self.provenance.append(
@@ -2901,7 +3009,9 @@ class BridgeRuntime:
         except Exception as exc:
             raise BridgeError(f"cannot save project: {exc}") from exc
         self.state.dirty = False
-        return {"revision": self.revision, "path": str(saved)}
+        self._clear_recovery(self.state.project_path)
+        self._bump()
+        return {"revision": self.revision, "path": str(saved), "saved": True}
 
     def project_save_as(self, params: dict[str, Any]) -> dict[str, Any]:
         return self.project_save(params)
@@ -2914,6 +3024,8 @@ class BridgeRuntime:
                 "undone": True,
                 "can_undo": True,
                 "can_redo": True,
+                "timeline": self.demo["timeline"],
+                "snapshot": self.snapshot_full(),
             }
         command = self.state.commands.undo()
         if command is not None:
@@ -2925,6 +3037,8 @@ class BridgeRuntime:
             "label": getattr(command, "label", None),
             "can_undo": self.state.commands.can_undo,
             "can_redo": self.state.commands.can_redo,
+            "timeline": self._timeline_from_state(self.demo["timeline"]),
+            "snapshot": self.snapshot_full(),
         }
 
     def editor_redo(self, _params: dict[str, Any]) -> dict[str, Any]:
@@ -2935,6 +3049,8 @@ class BridgeRuntime:
                 "redone": True,
                 "can_undo": True,
                 "can_redo": False,
+                "timeline": self.demo["timeline"],
+                "snapshot": self.snapshot_full(),
             }
         command = self.state.commands.redo()
         if command is not None:
@@ -2946,6 +3062,8 @@ class BridgeRuntime:
             "label": getattr(command, "label", None),
             "can_undo": self.state.commands.can_undo,
             "can_redo": self.state.commands.can_redo,
+            "timeline": self._timeline_from_state(self.demo["timeline"]),
+            "snapshot": self.snapshot_full(),
         }
 
     def session_set_active_sheet(self, params: dict[str, Any]) -> dict[str, Any]:
@@ -3178,6 +3296,7 @@ class BridgeRuntime:
     def graph_apply(self, params: dict[str, Any]) -> dict[str, Any]:
         from graphmatrix.core.commands import (
             AddAnnotationCommand,
+            MacroCommand,
             SetAttributesCommand,
             SetGraphTypeCommand,
         )
@@ -3373,17 +3492,18 @@ class BridgeRuntime:
                 fig["height_mm"] = float(settings["height_mm"])
                 fig["dpi"] = int(settings["dpi"])
         graph = self.state.active_graph
+        _pending_commands: list[Any] = []
         if graph is not None:
             if graph_type_value is not None:
                 try:
-                    self.state.commands.push(
+                    _pending_commands.append(
                         SetGraphTypeCommand(graph, graph_type_value)
                     )
                 except Exception:  # noqa: BLE001
                     graph.graph_type = graph_type_value
                     graph.sync_layout()
             if journal_value is not None:
-                self.state.commands.push(
+                _pending_commands.append(
                     ApplyJournalPresetCommand(graph, journal_value)
                 )
             if annotation_update is not None and graph.annotations:
@@ -3438,7 +3558,7 @@ class BridgeRuntime:
                     except (TypeError, ValueError):
                         pass
                 if ann_fields:
-                    self.state.commands.push(
+                    _pending_commands.append(
                         SetAttributesCommand(ann, "Edit Annotation", **ann_fields)
                     )
                     self.state.dirty = True
@@ -3447,7 +3567,6 @@ class BridgeRuntime:
                 "height_mm",
                 "dpi",
                 "paper_label",
-                "title",
                 "show_title",
                 "show_subtitle",
                 "legend_border",
@@ -3513,12 +3632,15 @@ class BridgeRuntime:
                 key: value for key, value in fields.items() if key in ui_layout_keys
             }
             if ui_layout_updates:
+                import copy as _copy
+
                 layout = getattr(graph, "layout", None)
+                old_layout = (
+                    _copy.deepcopy(layout) if isinstance(layout, dict) else None
+                )
                 if not isinstance(layout, dict):
                     layout = {}
                     graph.layout = layout
-                if "title" in ui_layout_updates:
-                    layout["title_override"] = ui_layout_updates.pop("title")
                 if "subtitle" in ui_layout_updates:
                     layout["subtitle"] = ui_layout_updates.pop("subtitle")
                 if "show_title" in ui_layout_updates:
@@ -3528,7 +3650,20 @@ class BridgeRuntime:
                         ui_layout_updates.pop("show_subtitle")
                     )
                 layout.update(ui_layout_updates)
+                from graphmatrix.gpui.document import MultiAttributeCommand
+
+                _pending_commands.append(
+                    MultiAttributeCommand(
+                        graph,
+                        {"layout": _copy.deepcopy(layout)},
+                        label="Edit Layout",
+                        old_fields={"layout": old_layout},
+                        already_applied=True,
+                    )
+                )
                 self.state.dirty = True
+            if "title" in fields and isinstance(getattr(graph, "layout", None), dict):
+                graph.layout.pop("title_override", None)
             layer_fields: dict[str, Any] = {}
             graph_fields: dict[str, Any] = {}
             for key, value in fields.items():
@@ -3562,7 +3697,7 @@ class BridgeRuntime:
                     graph_fields[key] = value
             try:
                 if graph_fields:
-                    self.state.commands.push(
+                    _pending_commands.append(
                         SetAttributesCommand(graph, "Edit Graph", **graph_fields)
                     )
                 targets = graph.layers
@@ -3581,7 +3716,7 @@ class BridgeRuntime:
                                     )
                                 layer_fields_for = dict(layer_fields)
                                 layer_fields_for["y_mode"] = mode
-                                self.state.commands.push(
+                                _pending_commands.append(
                                     SetAttributesCommand(
                                         target_layer,
                                         "Edit Layer Y Mode",
@@ -3598,7 +3733,7 @@ class BridgeRuntime:
                         layer_fields["y_mode"] = mode
                 if layer_fields:
                     for target_layer in targets:
-                        self.state.commands.push(
+                        _pending_commands.append(
                             SetAttributesCommand(
                                 target_layer, "Edit Axes", **layer_fields
                             )
@@ -3636,11 +3771,18 @@ class BridgeRuntime:
                         ann.x, ann.y = fx, fy
                     ann.bold = bool(annotation_update.get("bold", False))
                     ann.leader = bool(annotation_update.get("leader", False))
-                    self.state.commands.push(AddAnnotationCommand(graph, ann))
+                    _pending_commands.append(AddAnnotationCommand(graph, ann))
                 self.state.dirty = True
             except Exception as exc:
                 if not self.demo_mode:
                     raise BridgeError(f"graph.apply failed: {exc}") from exc
+            if _pending_commands:
+                if len(_pending_commands) == 1:
+                    self.state.commands.push(_pending_commands[0])
+                else:
+                    self.state.commands.push(
+                        MacroCommand(_pending_commands, label="Edit Figure")
+                    )
         self.revision = self._bump()
         self._record_provenance("command", f"Edit figure: {', '.join(fields.keys())}")
         return {"revision": self.revision, "figure": self.snapshot_full()["figure"]}
@@ -6450,7 +6592,12 @@ class BridgeRuntime:
             if not found:
                 raise BridgeError(f"unknown timeline step: {number}")
             self._record_provenance("command", f"Timeline goto step {number}")
-            return {"revision": self._bump(), "timeline": self.demo["timeline"]}
+            revision = self._bump()
+            return {
+                "revision": revision,
+                "timeline": self.demo["timeline"],
+                "snapshot": self.snapshot_full(),
+            }
         stack = self.state.commands
         try:
             node_id = int(raw if raw is not None else stack.current_id)
@@ -6465,7 +6612,11 @@ class BridgeRuntime:
         self._bump()
         timeline = self._timeline_from_state(self.demo["timeline"])
         timeline["selected"]["number"] = node_id
-        return {"revision": self.revision, "timeline": timeline}
+        return {
+            "revision": self.revision,
+            "timeline": timeline,
+            "snapshot": self.snapshot_full(),
+        }
 
     def versions_create(self, params: dict[str, Any]) -> dict[str, Any]:
         name = str(params.get("name") or f"v1.{len(self.versions) + 1}")
@@ -7148,6 +7299,8 @@ class BridgeRuntime:
             "project.open": self.project_open,
             "project.save": self.project_save,
             "project.save_as": self.project_save_as,
+            "project.recovery_info": self.project_recovery_info,
+            "project.recover_autosave": self.project_recover_autosave,
             "snapshot.full": lambda p: self.snapshot_full(),
             "snapshot.delta": lambda p: {
                 "revision": self.revision,
@@ -7248,8 +7401,22 @@ class BridgeRuntime:
         handler = table.get(method)
         if handler is None:
             raise BridgeError(f"method not found: {method}", code=-32601)
+        params = params or {}
+        if "base_revision" in params and params.get("base_revision") is not None:
+            try:
+                expected = int(params["base_revision"])
+            except (TypeError, ValueError) as exc:
+                raise BridgeError(
+                    f"invalid base_revision: {params.get('base_revision')!r}",
+                    code=-32602,
+                ) from exc
+            if expected != self.revision:
+                raise BridgeError(
+                    f"stale revision: base {expected}, current {self.revision}",
+                    code=-32002,
+                )
         try:
-            result = handler(params or {})
+            result = handler(params)
         except BridgeError:
             raise
         except Exception as exc:
@@ -7261,6 +7428,8 @@ class BridgeRuntime:
             not in {"app.handshake", "app.capabilities", "prefs.get", "prefs.set"}
         ):
             result["revision"] = self.revision
+        if isinstance(result, dict) and "request_id" in params:
+            result["request_id"] = params.get("request_id")
         return result
 
 

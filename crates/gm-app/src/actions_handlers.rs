@@ -1,15 +1,15 @@
 //! Console, timeline, modal and inline-edit interaction handlers.
 
-use gpui::{Context, Window};
 use gm_bridge::Plot;
+use gpui::{Context, Window};
 use serde_json::{Value, json};
 
+use crate::actions::{normalize_hex_color, palette_items};
 use crate::{
     Act, COLOR_PRESETS, ColorPickerState, ColorTarget, EditTarget, FontPickerState, FormAction,
     FormField, GraphMatrixApp, InfoModal, MarkerPickerState, Modal, ModalForm, PickerAction,
     PickerModal, Workspace,
 };
-use crate::actions::{normalize_hex_color, palette_items};
 
 impl GraphMatrixApp {
     // ------------------------------------------------------------------
@@ -22,7 +22,7 @@ impl GraphMatrixApp {
         self.snapshot.console.input.clear();
         self.snapshot.console.cursor_line = 1;
         self.snapshot.console.cursor_col = 0;
-        self.bridge_best_effort("console.clear", json!({}));
+        self.bridge_notify("console.clear", json!({}));
         self.status_message = Some("Console cleared".into());
         cx.notify();
     }
@@ -57,54 +57,90 @@ impl GraphMatrixApp {
     pub(crate) fn apply_console_response(&mut self, code: &str, value: Result<Value, String>) {
         let (stdout, stderr, error, result_repr, elapsed, points) = match value {
             Ok(value) => (
-                value.get("stdout").and_then(Value::as_str).unwrap_or("").to_string(),
-                value.get("stderr").and_then(Value::as_str).unwrap_or("").to_string(),
-                value.get("error").and_then(Value::as_str).map(str::to_string),
-                value.get("result").and_then(Value::as_str).map(str::to_string),
-                value.get("elapsed_ms").and_then(Value::as_f64).unwrap_or(0.0),
-                value.get("points").and_then(Value::as_str).map(str::to_string),
+                value
+                    .get("stdout")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                value
+                    .get("stderr")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                value
+                    .get("error")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+                value
+                    .get("result")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+                value
+                    .get("elapsed_ms")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.0),
+                value
+                    .get("points")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
             ),
             Err(err) => (String::new(), String::new(), Some(err), None, 0.0, None),
         };
         let lines: Vec<String> = code.lines().map(str::to_string).collect();
-        self.snapshot.console.transcript.push(gm_bridge::ConsoleBlock::Command {
-            lines,
-            cont: false,
-        });
+        self.snapshot
+            .console
+            .transcript
+            .push(gm_bridge::ConsoleBlock::Command { lines, cont: false });
         if let Some(err) = &error {
-            self.snapshot.console.transcript.push(gm_bridge::ConsoleBlock::Error {
-                text: err.clone(),
-            });
-        } else if let Some(repr) = &result_repr {
-            if stdout.trim() != repr.trim() {
-                self.snapshot.console.transcript.push(gm_bridge::ConsoleBlock::Command {
+            self.snapshot
+                .console
+                .transcript
+                .push(gm_bridge::ConsoleBlock::Error { text: err.clone() });
+        } else if let Some(repr) = &result_repr
+            && stdout.trim() != repr.trim()
+        {
+            self.snapshot
+                .console
+                .transcript
+                .push(gm_bridge::ConsoleBlock::Command {
                     lines: vec![repr.clone()],
                     cont: false,
                 });
-            }
         }
-        if !stdout.trim().is_empty() && Some(stdout.trim()) != result_repr.as_deref().map(str::trim) {
+        if !stdout.trim().is_empty() && Some(stdout.trim()) != result_repr.as_deref().map(str::trim)
+        {
             let out_lines: Vec<String> = stdout.lines().map(str::to_string).collect();
-            self.snapshot.console.transcript.push(gm_bridge::ConsoleBlock::Command {
-                lines: out_lines,
-                cont: false,
-            });
+            self.snapshot
+                .console
+                .transcript
+                .push(gm_bridge::ConsoleBlock::Command {
+                    lines: out_lines,
+                    cont: false,
+                });
         }
         if !stderr.trim().is_empty() {
             let err_lines: Vec<String> = stderr.lines().map(str::to_string).collect();
-            self.snapshot.console.transcript.push(gm_bridge::ConsoleBlock::Comment {
-                text: err_lines.join("\n"),
-            });
+            self.snapshot
+                .console
+                .transcript
+                .push(gm_bridge::ConsoleBlock::Comment {
+                    text: err_lines.join("\n"),
+                });
         }
         if error.is_none() && result_repr.is_none() && stdout.trim().is_empty() {
-            self.snapshot.console.transcript.push(gm_bridge::ConsoleBlock::Success {
-                text: format!("Ran in {elapsed:.1} ms"),
-            });
+            self.snapshot
+                .console
+                .transcript
+                .push(gm_bridge::ConsoleBlock::Success {
+                    text: format!("Ran in {elapsed:.1} ms"),
+                });
         }
         if !code.trim().is_empty() {
             self.snapshot.console.history.insert(
                 0,
-                gm_bridge::HistoryEntry { command: code.to_string() },
+                gm_bridge::HistoryEntry {
+                    command: code.to_string(),
+                },
             );
             if self.snapshot.console.history.len() > 24 {
                 self.snapshot.console.history.truncate(24);
@@ -115,16 +151,24 @@ impl GraphMatrixApp {
         self.snapshot.console.last_run_points = points.unwrap_or_else(|| "–".into());
         self.snapshot.console.cursor_line = 1;
         self.snapshot.console.cursor_col = 0;
-        if let Ok(result) = self.rpc("console.variables", json!({})) {
-            if let Some(vars) = result.get("variables").and_then(Value::as_array) {
-                self.snapshot.console.session.variables = vars
-                    .iter()
-                    .map(|v| gm_bridge::Variable {
-                        name: v.get("name").and_then(Value::as_str).unwrap_or("").to_string(),
-                        value_type: v.get("type").and_then(Value::as_str).unwrap_or("").to_string(),
-                    })
-                    .collect();
-            }
+        if let Ok(result) = self.rpc("console.variables", json!({}))
+            && let Some(vars) = result.get("variables").and_then(Value::as_array)
+        {
+            self.snapshot.console.session.variables = vars
+                .iter()
+                .map(|v| gm_bridge::Variable {
+                    name: v
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string(),
+                    value_type: v
+                        .get("type")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string(),
+                })
+                .collect();
         }
         self.snapshot.console.input.clear();
         self.update_console_suggestions();
@@ -186,7 +230,7 @@ impl GraphMatrixApp {
     }
 
     pub(crate) fn stop_console(&mut self, cx: &mut Context<Self>) {
-        self.bridge_best_effort("console.interrupt", json!({}));
+        self.bridge_notify("console.interrupt", json!({}));
         self.status_message = Some("Console interrupted".into());
         cx.notify();
     }
@@ -225,7 +269,11 @@ impl GraphMatrixApp {
                     self.apply_console_response(&code, Ok(result));
                     let status = format!(
                         "Ran {} {}",
-                        if card.kind == "macro" { "macro" } else { "script" },
+                        if card.kind == "macro" {
+                            "macro"
+                        } else {
+                            "script"
+                        },
                         card.name
                     );
                     if self.refresh_snapshot_from_bridge(cx) {
@@ -235,14 +283,19 @@ impl GraphMatrixApp {
                 }
                 Err(err) => {
                     self.notify_error(format!("Run script failed: {err}"), cx);
-                    return;
                 }
             }
         }
     }
 
     pub(crate) fn open_save_macro_modal(&mut self) {
-        let folder = self.snapshot.console.script_folder.trim().trim_end_matches('/').to_string();
+        let folder = self
+            .snapshot
+            .console
+            .script_folder
+            .trim()
+            .trim_end_matches('/')
+            .to_string();
         let default_path = if folder.is_empty() {
             "macro.py".to_string()
         } else {
@@ -256,14 +309,14 @@ impl GraphMatrixApp {
                     label: "Macro name".into(),
                     value: "macro".into(),
                     mono: false,
-                options: Vec::new(),
-            },
+                    options: Vec::new(),
+                },
                 FormField {
                     label: "Script path".into(),
                     value: default_path,
                     mono: true,
-                options: Vec::new(),
-            },
+                    options: Vec::new(),
+                },
             ],
             active: 0,
             action: FormAction::SaveMacro,
@@ -299,7 +352,8 @@ impl GraphMatrixApp {
                         .unwrap_or(0);
                     self.snapshot.console.session.recorder_state = "IDLE".into();
                     self.snapshot.console.macro_note = format!("Stopped · {count} commands");
-                    self.status_message = Some(format!("Macro recording stopped · {count} commands"));
+                    self.status_message =
+                        Some(format!("Macro recording stopped · {count} commands"));
                 }
                 Err(err) if self.bridge.is_some() => {
                     self.notify_error(format!("Stop macro failed: {err}"), cx);
@@ -336,17 +390,17 @@ impl GraphMatrixApp {
     pub(crate) fn goto_timeline_step(&mut self, number: &str, cx: &mut Context<Self>) {
         self.timeline_selected = number.to_string();
         if let Ok(result) = self.rpc("timeline.goto", json!({"step": number})) {
-            if let Some(timeline) = result.get("timeline") {
-                if let Ok(parsed) = serde_json::from_value::<gm_bridge::Timeline>(timeline.clone()) {
-                    self.snapshot.timeline = parsed;
-                }
+            if let Some(timeline) = result.get("timeline")
+                && let Ok(parsed) = serde_json::from_value::<gm_bridge::Timeline>(timeline.clone())
+            {
+                self.snapshot.timeline = parsed;
             }
             // Pull the rewound project state when available.
-            if let Ok(snap) = self.rpc("snapshot.full", json!({})) {
-                if let Ok(snapshot) = Self::snapshot_from_value(snap) {
-                    let open = Vec::new();
-                    self.apply_live_snapshot(snapshot, open, cx);
-                }
+            if let Ok(snap) = self.rpc("snapshot.full", json!({}))
+                && let Ok(snapshot) = Self::snapshot_from_value(snap)
+            {
+                let open = Vec::new();
+                self.apply_live_snapshot(snapshot, open, cx);
             }
         }
         let mut selected_step = None;
@@ -503,11 +557,11 @@ impl GraphMatrixApp {
     pub(crate) fn restore_version(&mut self, name: &str, cx: &mut Context<Self>) {
         match self.rpc("versions.restore", json!({"name": name})) {
             Ok(_) => {
-                if let Ok(snap) = self.rpc("snapshot.full", json!({})) {
-                    if let Ok(snapshot) = Self::snapshot_from_value(snap) {
-                        let open = Vec::new();
-                        self.apply_live_snapshot(snapshot, open, cx);
-                    }
+                if let Ok(snap) = self.rpc("snapshot.full", json!({}))
+                    && let Ok(snapshot) = Self::snapshot_from_value(snap)
+                {
+                    let open = Vec::new();
+                    self.apply_live_snapshot(snapshot, open, cx);
                 }
                 for v in self.snapshot.timeline.versions.iter_mut() {
                     v.current = v.name == name;
@@ -563,12 +617,18 @@ impl GraphMatrixApp {
         ];
         lines.push("MAIN BRANCH".into());
         for step in tl.steps.iter().rev().take(5) {
-            lines.push(format!("  {} · {} · {}", step.number, step.title, step.time));
+            lines.push(format!(
+                "  {} · {} · {}",
+                step.number, step.title, step.time
+            ));
         }
         lines.push(String::new());
         lines.push(tl.side_label.clone());
         for step in &tl.side_steps {
-            lines.push(format!("  {} · {} · {}", step.number, step.title, step.time));
+            lines.push(format!(
+                "  {} · {} · {}",
+                step.number, step.title, step.time
+            ));
         }
         lines.push(String::new());
         lines.push(format!("Current selection: step {}", tl.selected.number));
@@ -642,19 +702,18 @@ impl GraphMatrixApp {
             return;
         }
         if let Some(rest) = id.strip_prefix("form.cycle:") {
-            if let Ok(idx) = rest.parse::<usize>() {
-                if let Some(Modal::Form(f)) = self.modal.as_mut() {
-                    if let Some(field) = f.fields.get_mut(idx) {
-                        f.active = idx;
-                        if !field.options.is_empty() {
-                            let pos = field
-                                .options
-                                .iter()
-                                .position(|o| o == &field.value)
-                                .unwrap_or(0);
-                            field.value = field.options[(pos + 1) % field.options.len()].clone();
-                        }
-                    }
+            if let Ok(idx) = rest.parse::<usize>()
+                && let Some(Modal::Form(f)) = self.modal.as_mut()
+                && let Some(field) = f.fields.get_mut(idx)
+            {
+                f.active = idx;
+                if !field.options.is_empty() {
+                    let pos = field
+                        .options
+                        .iter()
+                        .position(|o| o == &field.value)
+                        .unwrap_or(0);
+                    field.value = field.options[(pos + 1) % field.options.len()].clone();
                 }
             }
             cx.notify();
@@ -662,17 +721,14 @@ impl GraphMatrixApp {
         }
         if let Some(rest) = id.strip_prefix("form.pick:") {
             let mut parts = rest.splitn(2, ':');
-            if let (Some(idx), Some(opt)) = (parts.next(), parts.next()) {
-                if let (Ok(idx), Ok(opt_idx)) = (idx.parse::<usize>(), opt.parse::<usize>()) {
-                    if let Some(Modal::Form(f)) = self.modal.as_mut() {
-                        if let Some(field) = f.fields.get_mut(idx) {
-                            if let Some(value) = field.options.get(opt_idx).cloned() {
-                                f.active = idx;
-                                field.value = value;
-                            }
-                        }
-                    }
-                }
+            if let (Some(idx), Some(opt)) = (parts.next(), parts.next())
+                && let (Ok(idx), Ok(opt_idx)) = (idx.parse::<usize>(), opt.parse::<usize>())
+                && let Some(Modal::Form(f)) = self.modal.as_mut()
+                && let Some(field) = f.fields.get_mut(idx)
+                && let Some(value) = field.options.get(opt_idx).cloned()
+            {
+                f.active = idx;
+                field.value = value;
             }
             cx.notify();
             return;
@@ -684,43 +740,39 @@ impl GraphMatrixApp {
             return;
         }
         if let Some(rest) = id.strip_prefix("prefs.field:") {
-            if let Ok(idx) = rest.parse::<usize>() {
-                if let Some(Modal::Preferences(p)) = self.modal.as_mut() {
-                    p.active_field = idx;
-                    p.active_toggle = None;
-                }
+            if let Ok(idx) = rest.parse::<usize>()
+                && let Some(Modal::Preferences(p)) = self.modal.as_mut()
+            {
+                p.active_field = idx;
+                p.active_toggle = None;
             }
             return;
         }
         if let Some(rest) = id.strip_prefix("prefs.cycle:") {
-            if let Ok(idx) = rest.parse::<usize>() {
-                if let Some(Modal::Preferences(p)) = self.modal.as_mut() {
-                    if let Some(field) = p.fields.get_mut(idx) {
-                        let options: [&str; 4] = match field.label.as_str() {
-                            "UI refresh rate (Hz)" => ["Native", "30", "60", "90"],
-                            _ => ["classic-dark", "classic-light", "dark", "light"],
-                        };
-                        let cur = options.iter().position(|o| *o == field.value).unwrap_or(0);
-                        field.value = options[(cur + 1) % options.len()].to_string();
-                    }
-                }
+            if let Ok(idx) = rest.parse::<usize>()
+                && let Some(Modal::Preferences(p)) = self.modal.as_mut()
+                && let Some(field) = p.fields.get_mut(idx)
+            {
+                let options: [&str; 4] = match field.label.as_str() {
+                    "UI refresh rate (Hz)" => ["Native", "30", "60", "90"],
+                    _ => ["classic-dark", "classic-light", "dark", "light"],
+                };
+                let cur = options.iter().position(|o| *o == field.value).unwrap_or(0);
+                field.value = options[(cur + 1) % options.len()].to_string();
             }
             return;
         }
         if let Some(rest) = id.strip_prefix("prefs.pick:") {
             let mut parts = rest.splitn(2, ':');
-            if let (Some(idx), Some(opt)) = (parts.next(), parts.next()) {
-                if let (Ok(idx), Ok(opt_idx)) = (idx.parse::<usize>(), opt.parse::<usize>()) {
-                    if let Some(Modal::Preferences(p)) = self.modal.as_mut() {
-                        if let Some(field) = p.fields.get_mut(idx) {
-                            if field.label == "UI refresh rate (Hz)" {
-                                let options = ["Native", "30", "60", "90"];
-                                if let Some(value) = options.get(opt_idx) {
-                                    field.value = (*value).to_string();
-                                }
-                            }
-                        }
-                    }
+            if let (Some(idx), Some(opt)) = (parts.next(), parts.next())
+                && let (Ok(idx), Ok(opt_idx)) = (idx.parse::<usize>(), opt.parse::<usize>())
+                && let Some(Modal::Preferences(p)) = self.modal.as_mut()
+                && let Some(field) = p.fields.get_mut(idx)
+                && field.label == "UI refresh rate (Hz)"
+            {
+                let options = ["Native", "30", "60", "90"];
+                if let Some(value) = options.get(opt_idx) {
+                    field.value = (*value).to_string();
                 }
             }
             cx.notify();
@@ -743,8 +795,8 @@ impl GraphMatrixApp {
                         label: "Path".into(),
                         value: self.snapshot.export.save_to.clone(),
                         mono: true,
-                options: Vec::new(),
-            }],
+                        options: Vec::new(),
+                    }],
                     active: 0,
                     action: FormAction::ExportDestination,
                     result: None,
@@ -759,6 +811,24 @@ impl GraphMatrixApp {
         let Some(modal) = self.modal.clone() else {
             return;
         };
+        let mutating_form = match &modal {
+            Modal::Form(form) => !matches!(
+                form.action,
+                FormAction::OpenProject
+                    | FormAction::NewProjectName
+                    | FormAction::SaveAs
+                    | FormAction::ImportData
+                    | FormAction::TemplateApply
+            ),
+            _ => false,
+        };
+        if mutating_form && !self.mutations_enabled() {
+            self.notify_error(
+                "Project edits are disabled while the Python sidecar is disconnected. Reconnect first.",
+                cx,
+            );
+            return;
+        }
         match modal {
             Modal::Preferences(_) => self.save_preferences(cx),
             Modal::Palette(p) => {
@@ -782,7 +852,10 @@ impl GraphMatrixApp {
                 match form.action {
                     FormAction::OpenProject => {
                         self.modal = None;
-                        self.open_project_path(values.first().map(String::as_str).unwrap_or(""), cx);
+                        self.open_project_path(
+                            values.first().map(String::as_str).unwrap_or(""),
+                            cx,
+                        );
                     }
                     FormAction::SaveAs => {
                         self.modal = None;
@@ -825,10 +898,8 @@ impl GraphMatrixApp {
                                     .and_then(Value::as_str)
                                     .unwrap_or(&path)
                                     .to_string();
-                                let count = result
-                                    .get("commands")
-                                    .and_then(Value::as_u64)
-                                    .unwrap_or(0);
+                                let count =
+                                    result.get("commands").and_then(Value::as_u64).unwrap_or(0);
                                 self.snapshot.console.scripts.push(gm_bridge::ScriptCard {
                                     name: name.clone(),
                                     meta: format!("macro · {count} commands"),
@@ -843,24 +914,28 @@ impl GraphMatrixApp {
                                     self.snapshot.console.script_files = entries
                                         .filter_map(|entry| entry.ok())
                                         .filter(|entry| {
-                                            entry
-                                                .path()
-                                                .extension()
-                                                .is_some_and(|ext| ext == "py")
+                                            entry.path().extension().is_some_and(|ext| ext == "py")
                                         })
-                                        .count() as u32;
+                                        .count()
+                                        as u32;
                                 }
                                 self.modal = None;
-                                self.status_message = Some(format!("Saved macro {name} → {saved_path}"));
+                                self.status_message =
+                                    Some(format!("Saved macro {name} → {saved_path}"));
                             }
                             Err(err) => self.notify_error(format!("Save macro failed: {err}"), cx),
                         }
                     }
                     FormAction::TemplateSave => {
                         let name = values.first().cloned().unwrap_or_default();
-                        let path = values.get(1).cloned().unwrap_or_else(|| "style.gmtemplate".into());
+                        let path = values
+                            .get(1)
+                            .cloned()
+                            .unwrap_or_else(|| "style.gmtemplate".into());
                         match self.rpc("template.save", json!({"name": name, "path": path})) {
-                            Ok(_) => self.status_message = Some(format!("Saved style template → {path}")),
+                            Ok(_) => {
+                                self.status_message = Some(format!("Saved style template → {path}"))
+                            }
                             Err(_) => {
                                 let content = format!(
                                     "# GraphMatrix style template\nname: {name}\ngraph_type: {}\njournal: {}\nx_label: {}\ny_label: {}\n",
@@ -870,8 +945,12 @@ impl GraphMatrixApp {
                                     self.active_figure().y_label
                                 );
                                 match std::fs::write(&path, content) {
-                                    Ok(()) => self.status_message = Some(format!("Saved style template → {path}")),
-                                    Err(err) => self.notify_error(format!("Template save failed: {err}"), cx),
+                                    Ok(()) => {
+                                        self.status_message =
+                                            Some(format!("Saved style template → {path}"))
+                                    }
+                                    Err(err) => self
+                                        .notify_error(format!("Template save failed: {err}"), cx),
                                 }
                             }
                         }
@@ -880,8 +959,12 @@ impl GraphMatrixApp {
                     FormAction::TemplateApply => {
                         let path = values.first().cloned().unwrap_or_default();
                         match self.rpc("template.apply", json!({"path": path})) {
-                            Ok(_) => self.status_message = Some(format!("Applied style template {path}")),
-                            Err(err) => self.notify_error(format!("Apply template failed: {err}"), cx),
+                            Ok(_) => {
+                                self.status_message = Some(format!("Applied style template {path}"))
+                            }
+                            Err(err) => {
+                                self.notify_error(format!("Apply template failed: {err}"), cx)
+                            }
                         }
                         self.modal = None;
                     }
@@ -921,13 +1004,20 @@ impl GraphMatrixApp {
                                     .collect();
                                 if pts.len() >= 2 {
                                     self.push_undo();
-                                    self.ensure_analysis_graph();
+                                    if !self.ensure_analysis_graph() {
+                                        self.notify_error("Could not create analysis graph", cx);
+                                        return;
+                                    }
                                     let xs: Vec<f64> = pts.iter().map(|p| p[0]).collect();
                                     let ys: Vec<f64> = pts.iter().map(|p| p[1]).collect();
                                     let book = self.snapshot.worksheet.book.clone();
                                     let sheet = self.snapshot.worksheet.sheet.clone();
                                     let (x_name, y_name) = self.add_curve_columns(
-                                        "Digitized", &xs, &ys, &book, &sheet,
+                                        "Digitized",
+                                        &xs,
+                                        &ys,
+                                        &book,
+                                        &sheet,
                                     );
                                     let color = "6B5BE0".to_string();
                                     {
@@ -955,7 +1045,7 @@ impl GraphMatrixApp {
                                         });
                                     }
                                     self.sync_figures();
-                                    self.bridge_best_effort(
+                                    if !self.mutate(
                                         "graph.add_plot",
                                         json!({
                                             "sheet": format!("{book}/{sheet}"),
@@ -968,7 +1058,11 @@ impl GraphMatrixApp {
                                             "color": color,
                                             "symbol": "o",
                                         }),
-                                    );
+                                        "Add digitized plot",
+                                        cx,
+                                    ) {
+                                        return;
+                                    }
                                     self.mark_dirty();
                                     self.workspace = Workspace::Figure;
                                     self.show_welcome = false;
@@ -1006,15 +1100,16 @@ impl GraphMatrixApp {
                         );
                         match result {
                             Ok(res) => {
-                                let live_data = res.get("live").cloned().unwrap_or_else(|| json!({}));
+                                let live_data =
+                                    res.get("live").cloned().unwrap_or_else(|| json!({}));
                                 let actual_rows = live_data
                                     .get("rows")
                                     .and_then(Value::as_u64)
                                     .unwrap_or(rows as u64);
-                                if let Ok(snap) = self.rpc("snapshot.full", json!({})) {
-                                    if let Ok(snapshot) = Self::snapshot_from_value(snap) {
-                                        self.apply_live_snapshot(snapshot, Vec::new(), cx);
-                                    }
+                                if let Ok(snap) = self.rpc("snapshot.full", json!({}))
+                                    && let Ok(snapshot) = Self::snapshot_from_value(snap)
+                                {
+                                    self.apply_live_snapshot(snapshot, Vec::new(), cx);
                                 }
                                 let live = &mut self.snapshot.project.live;
                                 live.source = source.clone();
@@ -1064,8 +1159,8 @@ impl GraphMatrixApp {
                             .map(str::to_string)
                             .collect();
                         let tool = values.get(1).cloned().unwrap_or_else(|| "peaks".into());
-                        let outcome = self
-                            .rpc("batch.analysis", json!({"sheets": sheets, "tool": tool}));
+                        let outcome =
+                            self.rpc("batch.analysis", json!({"sheets": sheets, "tool": tool}));
                         let message = match outcome {
                             Ok(result) => {
                                 let count = result
@@ -1171,9 +1266,7 @@ impl GraphMatrixApp {
                         } else {
                             "v"
                         };
-                        let value = values
-                            .first()
-                            .and_then(|v| v.trim().parse::<f64>().ok());
+                        let value = values.first().and_then(|v| v.trim().parse::<f64>().ok());
                         let Some(value) = value else {
                             if let Some(Modal::Form(f)) = self.modal.as_mut() {
                                 f.result = Some("Enter a valid numeric value".into());
@@ -1185,9 +1278,7 @@ impl GraphMatrixApp {
                         self.add_refline_with(axis, value, &label, cx);
                     }
                     FormAction::AxisWidth => {
-                        let parsed = values
-                            .first()
-                            .and_then(|v| v.trim().parse::<f64>().ok());
+                        let parsed = values.first().and_then(|v| v.trim().parse::<f64>().ok());
                         let Some(width) = parsed.filter(|w| w.is_finite() && *w > 0.0) else {
                             if let Some(Modal::Form(f)) = self.modal.as_mut() {
                                 f.result = Some("Enter a positive number".into());
@@ -1198,10 +1289,14 @@ impl GraphMatrixApp {
                         self.modal = None;
                         if self.has_graph() {
                             self.active_figure_mut().axis_width = width;
-                            self.bridge_best_effort(
+                            if !self.mutate(
                                 "graph.apply",
                                 json!({"fields": {"axis_width": width}}),
-                            );
+                                "Edit axis thickness",
+                                cx,
+                            ) {
+                                return;
+                            }
                             self.mark_dirty();
                             self.status_message = Some(format!("Axis thickness → {width:.2}"));
                         }
@@ -1232,7 +1327,8 @@ impl GraphMatrixApp {
                         return true;
                     }
                     "enter" => {
-                        if let Some(item) = items.get(p.selected.min(items.len().saturating_sub(1))) {
+                        if let Some(item) = items.get(p.selected.min(items.len().saturating_sub(1)))
+                        {
                             let act = item.act;
                             self.modal = None;
                             self.apply_act(act, cx);
@@ -1296,19 +1392,15 @@ impl GraphMatrixApp {
                         }
                         return true;
                     }
-                    "up" | "left" => {
-                        if !p.options.is_empty() {
-                            p.current = if p.current == 0 {
-                                p.options.len() - 1
-                            } else {
-                                p.current - 1
-                            };
-                        }
+                    "up" | "left" if !p.options.is_empty() => {
+                        p.current = if p.current == 0 {
+                            p.options.len() - 1
+                        } else {
+                            p.current - 1
+                        };
                     }
-                    "down" | "right" => {
-                        if !p.options.is_empty() {
-                            p.current = (p.current + 1) % p.options.len();
-                        }
+                    "down" | "right" if !p.options.is_empty() => {
+                        p.current = (p.current + 1) % p.options.len();
                     }
                     _ => {}
                 }
@@ -1366,35 +1458,35 @@ impl GraphMatrixApp {
                         }
                     }
                     "left" | "right" => {
-                        if let Some(field) = form.fields.get_mut(form.active) {
-                            if !field.options.is_empty() {
-                                let pos = field
-                                    .options
-                                    .iter()
-                                    .position(|o| o == &field.value)
-                                    .unwrap_or(0);
-                                let len = field.options.len();
-                                let next = if key == "left" {
-                                    (pos + len - 1) % len
-                                } else {
-                                    (pos + 1) % len
-                                };
-                                field.value = field.options[next].clone();
-                            }
+                        if let Some(field) = form.fields.get_mut(form.active)
+                            && !field.options.is_empty()
+                        {
+                            let pos = field
+                                .options
+                                .iter()
+                                .position(|o| o == &field.value)
+                                .unwrap_or(0);
+                            let len = field.options.len();
+                            let next = if key == "left" {
+                                (pos + len - 1) % len
+                            } else {
+                                (pos + 1) % len
+                            };
+                            field.value = field.options[next].clone();
                         }
                     }
                     "backspace" => {
-                        if let Some(field) = form.fields.get_mut(form.active) {
-                            if field.options.is_empty() {
-                                field.value.pop();
-                            }
+                        if let Some(field) = form.fields.get_mut(form.active)
+                            && field.options.is_empty()
+                        {
+                            field.value.pop();
                         }
                     }
                     "space" => {
-                        if let Some(field) = form.fields.get_mut(form.active) {
-                            if field.options.is_empty() {
-                                field.value.push(' ');
-                            }
+                        if let Some(field) = form.fields.get_mut(form.active)
+                            && field.options.is_empty()
+                        {
+                            field.value.push(' ');
                         }
                     }
                     _ => {
@@ -1406,20 +1498,19 @@ impl GraphMatrixApp {
                                     None
                                 }
                             });
-                            if let Some(text) = text {
-                                if let Some(field) = form.fields.get_mut(form.active) {
-                                    if field.options.is_empty() {
-                                        field.value.push_str(&text);
-                                    }
-                                }
+                            if let Some(text) = text
+                                && let Some(field) = form.fields.get_mut(form.active)
+                                && field.options.is_empty()
+                            {
+                                field.value.push_str(&text);
                             }
                         }
                     }
                 }
-                if !matches!(key, "enter" | "escape") {
-                    if let Some(Modal::Form(slot)) = self.modal.as_mut() {
-                        *slot = form;
-                    }
+                if !matches!(key, "enter" | "escape")
+                    && let Some(Modal::Form(slot)) = self.modal.as_mut()
+                {
+                    *slot = form;
                 }
                 cx.notify();
                 true
@@ -1437,7 +1528,7 @@ impl GraphMatrixApp {
                                 p.active_field = 0;
                             }
                         } else if p.active_field + 1 < p.fields.len()
-                            && !(p.active_field + 1 == 3 && !self.prefs.autosave)
+                            && (self.prefs.autosave || p.active_field + 1 != 3)
                         {
                             p.active_field += 1;
                         } else {
@@ -1466,10 +1557,10 @@ impl GraphMatrixApp {
                         }
                     }
                     "backspace" => {
-                        if p.active_toggle.is_none() {
-                            if let Some(field) = p.fields.get_mut(p.active_field) {
-                                field.value.pop();
-                            }
+                        if p.active_toggle.is_none()
+                            && let Some(field) = p.fields.get_mut(p.active_field)
+                        {
+                            field.value.pop();
                         }
                     }
                     _ => {
@@ -1481,18 +1572,18 @@ impl GraphMatrixApp {
                                     None
                                 }
                             });
-                            if let Some(text) = text {
-                                if let Some(field) = p.fields.get_mut(p.active_field) {
-                                    field.value.push_str(&text);
-                                }
+                            if let Some(text) = text
+                                && let Some(field) = p.fields.get_mut(p.active_field)
+                            {
+                                field.value.push_str(&text);
                             }
                         }
                     }
                 }
-                if !matches!(key, "enter" | "escape") {
-                    if let Some(Modal::Preferences(slot)) = self.modal.as_mut() {
-                        *slot = p;
-                    }
+                if !matches!(key, "enter" | "escape")
+                    && let Some(Modal::Preferences(slot)) = self.modal.as_mut()
+                {
+                    *slot = p;
                 }
                 cx.notify();
                 true
@@ -1562,10 +1653,14 @@ impl GraphMatrixApp {
                 let fig = self.active_figure_mut();
                 fig.annotation.text = text.clone();
                 let ann = fig.annotation.clone();
-                self.bridge_best_effort(
+                if !self.mutate(
                     "graph.apply",
                     json!({"fields": {"annotation": {"text": ann.text, "x": ann.x, "y": ann.y, "size": ann.size, "bold": ann.bold, "leader": ann.leader, "color": ann.color}}}),
-                );
+                    "Edit annotation",
+                    cx,
+                ) {
+                    return;
+                }
                 self.mark_dirty();
             }
             self.status_message = Some("Annotation text committed".into());
@@ -1583,11 +1678,9 @@ impl GraphMatrixApp {
                 let value = self.text_input.read(cx).value().to_string();
                 if let Some(modal) = self.modal.as_mut() {
                     match modal {
-                        Modal::Palette(p) => {
-                            if p.query != value {
-                                p.query = value;
-                                p.selected = 0;
-                            }
+                        Modal::Palette(p) if p.query != value => {
+                            p.query = value;
+                            p.selected = 0;
                         }
                         Modal::Form(f) => {
                             if let Some(field) = f.fields.get_mut(f.active) {
@@ -1595,10 +1688,10 @@ impl GraphMatrixApp {
                             }
                         }
                         Modal::Preferences(p) => {
-                            if p.active_toggle.is_none() {
-                                if let Some(field) = p.fields.get_mut(p.active_field) {
-                                    field.value = value;
-                                }
+                            if p.active_toggle.is_none()
+                                && let Some(field) = p.fields.get_mut(p.active_field)
+                            {
+                                field.value = value;
                             }
                         }
                         _ => {}
@@ -1613,16 +1706,12 @@ impl GraphMatrixApp {
                         picker.hex = value;
                     }
                 } else if self.annotation_editing.is_some() {
-                    if let Some(buffer) = self.annotation_editing.as_mut() {
-                        if *buffer != value {
-                            *buffer = value;
-                        }
+                    if let Some(buffer) = self.annotation_editing.as_mut()
+                        && *buffer != value
+                    {
+                        *buffer = value;
                     }
-                } else if self
-                    .editing
-                    .as_ref()
-                    .is_some_and(|edit| edit.text != value)
-                {
+                } else if self.editing.as_ref().is_some_and(|edit| edit.text != value) {
                     self.set_edit_text(value);
                 }
                 cx.notify();
@@ -1777,7 +1866,11 @@ impl GraphMatrixApp {
                 }
             });
             if let Some(add) = addition {
-                if edit.numeric && !add.chars().all(|c| c.is_ascii_digit() || ".+-eE".contains(c)) {
+                if edit.numeric
+                    && !add
+                        .chars()
+                        .all(|c| c.is_ascii_digit() || ".+-eE".contains(c))
+                {
                     return true;
                 }
                 if !edit.numeric && add.chars().next().map(|c| c.is_control()).unwrap_or(false) {
@@ -1855,6 +1948,13 @@ impl GraphMatrixApp {
             return;
         }
         self.context_menu = None;
+        if !self.mutations_enabled() && ui_click_requires_sidecar(id) {
+            self.notify_error(
+                "This edit is disabled while the Python sidecar is disconnected. Use Reconnect in the banner to continue.",
+                cx,
+            );
+            return;
+        }
         if let Some(edit) = self.editing.take() {
             self.commit_edit(edit, cx);
         }
@@ -1885,20 +1985,20 @@ impl GraphMatrixApp {
         }
         if let Some(rest) = id.strip_prefix("ws.cell:") {
             let mut parts = rest.split(':');
-            if let (Some(r), Some(c)) = (parts.next(), parts.next()) {
-                if let (Ok(r), Ok(c)) = (r.parse::<u32>(), c.parse::<u32>()) {
-                    self.select_cell(r, c, cx);
-                }
+            if let (Some(r), Some(c)) = (parts.next(), parts.next())
+                && let (Ok(r), Ok(c)) = (r.parse::<u32>(), c.parse::<u32>())
+            {
+                self.select_cell(r, c, cx);
             }
             return;
         }
         if let Some(rest) = id.strip_prefix("ws.cell_edit:") {
             let mut parts = rest.split(':');
-            if let (Some(r), Some(c)) = (parts.next(), parts.next()) {
-                if let (Ok(r), Ok(c)) = (r.parse::<u32>(), c.parse::<u32>()) {
-                    self.select_cell(r, c, cx);
-                    self.begin_edit_target(EditTarget::WorksheetCell(r, c));
-                }
+            if let (Some(r), Some(c)) = (parts.next(), parts.next())
+                && let (Ok(r), Ok(c)) = (r.parse::<u32>(), c.parse::<u32>())
+            {
+                self.select_cell(r, c, cx);
+                self.begin_edit_target(EditTarget::WorksheetCell(r, c));
             }
             cx.notify();
             return;
@@ -1911,43 +2011,43 @@ impl GraphMatrixApp {
         }
         if let Some(rest) = id.strip_prefix("ws.context_cell:") {
             let parts: Vec<&str> = rest.split(':').collect();
-            if parts.len() >= 4 {
-                if let (Ok(row), Ok(col), Ok(x), Ok(y)) = (
+            if parts.len() >= 4
+                && let (Ok(row), Ok(col), Ok(x), Ok(y)) = (
                     parts[0].parse::<u32>(),
                     parts[1].parse::<u32>(),
                     parts[2].parse::<f32>(),
                     parts[3].parse::<f32>(),
-                ) {
-                    self.worksheet_context_cell(row, col, x, y, cx);
-                }
+                )
+            {
+                self.worksheet_context_cell(row, col, x, y, cx);
             }
             cx.notify();
             return;
         }
         if let Some(rest) = id.strip_prefix("ws.context_row:") {
             let parts: Vec<&str> = rest.split(':').collect();
-            if parts.len() >= 3 {
-                if let (Ok(row), Ok(x), Ok(y)) = (
+            if parts.len() >= 3
+                && let (Ok(row), Ok(x), Ok(y)) = (
                     parts[0].parse::<u32>(),
                     parts[1].parse::<f32>(),
                     parts[2].parse::<f32>(),
-                ) {
-                    self.worksheet_context_row(row, x, y, cx);
-                }
+                )
+            {
+                self.worksheet_context_row(row, x, y, cx);
             }
             cx.notify();
             return;
         }
         if let Some(rest) = id.strip_prefix("ws.context_col:") {
             let parts: Vec<&str> = rest.split(':').collect();
-            if parts.len() >= 3 {
-                if let (Ok(col), Ok(x), Ok(y)) = (
+            if parts.len() >= 3
+                && let (Ok(col), Ok(x), Ok(y)) = (
                     parts[0].parse::<u32>(),
                     parts[1].parse::<f32>(),
                     parts[2].parse::<f32>(),
-                ) {
-                    self.worksheet_context_col(col, x, y, cx);
-                }
+                )
+            {
+                self.worksheet_context_col(col, x, y, cx);
             }
             cx.notify();
             return;
@@ -2141,15 +2241,17 @@ impl GraphMatrixApp {
                     plot.fill = !plot.fill;
                     fill = plot.fill;
                 }
-                self.bridge_best_effort(
+                if !self.mutate(
                     "graph.update_plot",
                     json!({"layer": layer, "index": within, "fill": fill}),
-                );
+                    "Toggle area fill",
+                    cx,
+                ) {
+                    return;
+                }
                 self.mark_dirty();
-                self.status_message = Some(format!(
-                    "Area fill {}",
-                    if fill { "on" } else { "off" }
-                ));
+                self.status_message =
+                    Some(format!("Area fill {}", if fill { "on" } else { "off" }));
             }
             cx.notify();
             return;
@@ -2171,10 +2273,14 @@ impl GraphMatrixApp {
                     plot.hidden = !plot.hidden;
                     hidden = plot.hidden;
                 }
-                self.bridge_best_effort(
+                if !self.mutate(
                     "graph.update_plot",
                     json!({"layer": layer, "index": within, "hidden": hidden}),
-                );
+                    "Toggle series visibility",
+                    cx,
+                ) {
+                    return;
+                }
                 self.mark_dirty();
                 self.status_message = Some(format!(
                     "Series {}",
@@ -2223,10 +2329,14 @@ impl GraphMatrixApp {
                         .count();
                     (li, within)
                 };
-                self.bridge_best_effort(
+                if !self.mutate(
                     "graph.update_plot",
                     json!({"layer": layer, "index": within, "hidden": any_visible}),
-                );
+                    "Toggle layer visibility",
+                    cx,
+                ) {
+                    return;
+                }
             }
             self.mark_dirty();
             let layer_name = layer_idx
@@ -2240,9 +2350,7 @@ impl GraphMatrixApp {
             cx.notify();
             return;
         }
-        if id == "fig.axis_style_l"
-            || id == "fig.axis_style_box"
-            || id == "fig.axis_style_two_line"
+        if id == "fig.axis_style_l" || id == "fig.axis_style_box" || id == "fig.axis_style_two_line"
         {
             if self.has_graph() {
                 self.push_undo();
@@ -2254,10 +2362,14 @@ impl GraphMatrixApp {
                     "l"
                 };
                 self.active_figure_mut().axis_style = style.to_string();
-                self.bridge_best_effort(
+                if !self.mutate(
                     "graph.apply",
                     json!({"fields": {"axis_style": style}}),
-                );
+                    "Change axis border",
+                    cx,
+                ) {
+                    return;
+                }
                 self.mark_dirty();
                 let label = match style {
                     "box" => "Rectangle axes",
@@ -2288,8 +2400,8 @@ impl GraphMatrixApp {
                         label: "Thickness".into(),
                         value: current,
                         mono: true,
-                options: Vec::new(),
-            }],
+                        options: Vec::new(),
+                    }],
                     active: 0,
                     action: FormAction::AxisWidth,
                     result: None,
@@ -2309,10 +2421,14 @@ impl GraphMatrixApp {
                     _ => "out",
                 };
                 self.active_figure_mut().tick_direction = direction.to_string();
-                self.bridge_best_effort(
+                if !self.mutate(
                     "graph.apply",
                     json!({"fields": {"tick_direction": direction}}),
-                );
+                    "Change tick direction",
+                    cx,
+                ) {
+                    return;
+                }
                 self.mark_dirty();
                 self.status_message = Some(format!("Tick direction → {direction}"));
             }
@@ -2346,10 +2462,14 @@ impl GraphMatrixApp {
                 let fig = self.active_figure_mut();
                 fig.title.clear();
                 fig.show_title = false;
-                self.bridge_best_effort(
+                if !self.mutate(
                     "graph.apply",
                     json!({"fields": {"title": "", "show_title": false}}),
-                );
+                    "Remove title",
+                    cx,
+                ) {
+                    return;
+                }
                 self.mark_dirty();
                 self.status_message = Some("Title removed".into());
             }
@@ -2362,10 +2482,14 @@ impl GraphMatrixApp {
                 let fig = self.active_figure_mut();
                 fig.subtitle.clear();
                 fig.show_subtitle = false;
-                self.bridge_best_effort(
+                if !self.mutate(
                     "graph.apply",
                     json!({"fields": {"subtitle": "", "show_subtitle": false}}),
-                );
+                    "Remove subtitle",
+                    cx,
+                ) {
+                    return;
+                }
                 self.mark_dirty();
                 self.status_message = Some("Subtitle removed".into());
             }
@@ -2378,10 +2502,14 @@ impl GraphMatrixApp {
                 let fig = self.active_figure_mut();
                 fig.legend_x = 486.0;
                 fig.legend_y = 88.0;
-                self.bridge_best_effort(
+                if !self.mutate(
                     "graph.apply",
                     json!({"fields": {"legend_x": 486.0, "legend_y": 88.0}}),
-                );
+                    "Reset legend position",
+                    cx,
+                ) {
+                    return;
+                }
                 self.mark_dirty();
                 self.status_message = Some("Legend position reset".into());
             }
@@ -2399,10 +2527,10 @@ impl GraphMatrixApp {
         }
         if let Some(rest) = id.strip_prefix("fig.move_layer:") {
             let mut parts = rest.splitn(2, ':');
-            if let (Some(from), Some(to)) = (parts.next(), parts.next()) {
-                if let (Ok(from), Ok(to)) = (from.parse::<usize>(), to.parse::<usize>()) {
-                    self.move_layer(from, to, cx);
-                }
+            if let (Some(from), Some(to)) = (parts.next(), parts.next())
+                && let (Ok(from), Ok(to)) = (from.parse::<usize>(), to.parse::<usize>())
+            {
+                self.move_layer(from, to, cx);
             }
             cx.notify();
             return;
@@ -2477,15 +2605,12 @@ impl GraphMatrixApp {
             return;
         }
         if let Some(rest) = id.strip_prefix("ana.toggle:") {
-            if let Ok(idx) = rest.parse::<usize>() {
-                if let Some(t) = self.snapshot.analysis.toggles.get_mut(idx) {
-                    t.on = !t.on;
-                    self.status_message = Some(format!(
-                        "{} {}",
-                        t.label,
-                        if t.on { "on" } else { "off" }
-                    ));
-                }
+            if let Ok(idx) = rest.parse::<usize>()
+                && let Some(t) = self.snapshot.analysis.toggles.get_mut(idx)
+            {
+                t.on = !t.on;
+                self.status_message =
+                    Some(format!("{} {}", t.label, if t.on { "on" } else { "off" }));
             }
             cx.notify();
             return;
@@ -2496,11 +2621,11 @@ impl GraphMatrixApp {
                 if let Some(field) = field {
                     if field.kind == "number" {
                         self.begin_edit_target(EditTarget::AnalysisParam(idx));
-                    } else if field.kind == "select" {
-                        if let Some(f) = self.snapshot.analysis.form.get(idx) {
-                            let field = f.clone();
-                            self.cycle_analysis_select_pub(idx, &field);
-                        }
+                    } else if field.kind == "select"
+                        && let Some(f) = self.snapshot.analysis.form.get(idx)
+                    {
+                        let field = f.clone();
+                        self.cycle_analysis_select_pub(idx, &field);
                     }
                 }
             }
@@ -2523,11 +2648,8 @@ impl GraphMatrixApp {
                     let next = names[(pos + 1) % names.len()].clone();
                     self.snapshot.analysis.results.curve_selector = next;
                     if let Some((_, xs, ys)) = self.selected_analysis_curve() {
-                        let points: Vec<[f64; 2]> = xs
-                            .iter()
-                            .zip(ys.iter())
-                            .map(|(x, y)| [*x, *y])
-                            .collect();
+                        let points: Vec<[f64; 2]> =
+                            xs.iter().zip(ys.iter()).map(|(x, y)| [*x, *y]).collect();
                         self.snapshot.analysis.results.preview_curve = points.clone();
                         let x_max = xs.iter().cloned().fold(0.0_f64, f64::max).max(1.0);
                         self.snapshot.analysis.results.preview_x_max = x_max;
@@ -2545,10 +2667,8 @@ impl GraphMatrixApp {
             if rest.parse::<usize>().is_ok() {
                 let targets = self.analysis_sheet_targets();
                 if !targets.is_empty() {
-                    let labels: Vec<String> = targets
-                        .iter()
-                        .map(|(b, s)| format!("{b} / {s}"))
-                        .collect();
+                    let labels: Vec<String> =
+                        targets.iter().map(|(b, s)| format!("{b} / {s}")).collect();
                     let current = self.snapshot.analysis.results.sheet_selector.clone();
                     let pos = labels.iter().position(|l| l == &current).unwrap_or(0);
                     self.snapshot.analysis.results.sheet_selector =
@@ -2593,8 +2713,8 @@ impl GraphMatrixApp {
                         label: "Rows".into(),
                         value: "1".into(),
                         mono: true,
-                options: Vec::new(),
-            }],
+                        options: Vec::new(),
+                    }],
                     active: 0,
                     action: FormAction::InsertRowsCount,
                     result: None,
@@ -2623,8 +2743,8 @@ impl GraphMatrixApp {
                         label: "Name".into(),
                         value: "Column".into(),
                         mono: false,
-                options: Vec::new(),
-            }],
+                        options: Vec::new(),
+                    }],
                     active: 0,
                     action: FormAction::InsertColumnNamed,
                     result: None,
@@ -2636,9 +2756,12 @@ impl GraphMatrixApp {
                 self.modal = Some(Modal::Form(ModalForm {
                     title: "Rename column".into(),
                     intro: "Enter a new column name.".into(),
-                    fields: vec![FormField { label: "Name".into(), value: current, mono: false,
-                options: Vec::new(),
-            }],
+                    fields: vec![FormField {
+                        label: "Name".into(),
+                        value: current,
+                        mono: false,
+                        options: Vec::new(),
+                    }],
                     active: 0,
                     action: FormAction::ColumnName,
                     result: None,
@@ -2649,9 +2772,12 @@ impl GraphMatrixApp {
                 self.modal = Some(Modal::Form(ModalForm {
                     title: "Column units".into(),
                     intro: "Units shown in the column header and tooltips.".into(),
-                    fields: vec![FormField { label: "Units".into(), value: current, mono: false,
-                options: Vec::new(),
-            }],
+                    fields: vec![FormField {
+                        label: "Units".into(),
+                        value: current,
+                        mono: false,
+                        options: Vec::new(),
+                    }],
                     active: 0,
                     action: FormAction::ColumnUnits,
                     result: None,
@@ -2662,9 +2788,12 @@ impl GraphMatrixApp {
                 self.modal = Some(Modal::Form(ModalForm {
                     title: "Column comment".into(),
                     intro: "Describe what this column holds.".into(),
-                    fields: vec![FormField { label: "Comment".into(), value: current, mono: false,
-                options: Vec::new(),
-            }],
+                    fields: vec![FormField {
+                        label: "Comment".into(),
+                        value: current,
+                        mono: false,
+                        options: Vec::new(),
+                    }],
                     active: 0,
                     action: FormAction::ColumnComment,
                     result: None,
@@ -2687,7 +2816,8 @@ impl GraphMatrixApp {
                     .to_string();
                 self.modal = Some(Modal::Form(ModalForm {
                     title: "Column type".into(),
-                    intro: "Choose the column role. Use - to disregard this column in analyses.".into(),
+                    intro: "Choose the column role. Use - to disregard this column in analyses."
+                        .into(),
                     fields: vec![FormField {
                         label: "Type".into(),
                         value: current,
@@ -2707,9 +2837,12 @@ impl GraphMatrixApp {
                 self.modal = Some(Modal::Form(ModalForm {
                     title: "Decimal places".into(),
                     intro: "Number of decimals shown for values in this column.".into(),
-                    fields: vec![FormField { label: "Decimals".into(), value: current, mono: true,
-                options: Vec::new(),
-            }],
+                    fields: vec![FormField {
+                        label: "Decimals".into(),
+                        value: current,
+                        mono: true,
+                        options: Vec::new(),
+                    }],
                     active: 0,
                     action: FormAction::ColumnDecimals,
                     result: None,
@@ -2726,7 +2859,8 @@ impl GraphMatrixApp {
                     .to_string();
                 self.modal = Some(Modal::Form(ModalForm {
                     title: "Column formula".into(),
-                    intro: "Expression evaluated over each row, e.g. =0.9*exp(-0.25*A)*sin(2.2*A)".into(),
+                    intro: "Expression evaluated over each row, e.g. =0.9*exp(-0.25*A)*sin(2.2*A)"
+                        .into(),
                     fields: vec![FormField {
                         label: "Formula".into(),
                         value: if current.is_empty() {
@@ -2735,8 +2869,8 @@ impl GraphMatrixApp {
                             current
                         },
                         mono: true,
-                options: Vec::new(),
-            }],
+                        options: Vec::new(),
+                    }],
                     active: 0,
                     action: FormAction::ColumnFormula,
                     result: None,
@@ -2749,15 +2883,24 @@ impl GraphMatrixApp {
                     title: "Fill column with values".into(),
                     intro: "Linear ramp from Start to Stop across the sheet rows.".into(),
                     fields: vec![
-                        FormField { label: "Start".into(), value: props.fill_start, mono: true,
-                options: Vec::new(),
-            },
-                        FormField { label: "Stop".into(), value: props.fill_stop, mono: true,
-                options: Vec::new(),
-            },
-                        FormField { label: "Values".into(), value: count, mono: true,
-                options: Vec::new(),
-            },
+                        FormField {
+                            label: "Start".into(),
+                            value: props.fill_start,
+                            mono: true,
+                            options: Vec::new(),
+                        },
+                        FormField {
+                            label: "Stop".into(),
+                            value: props.fill_stop,
+                            mono: true,
+                            options: Vec::new(),
+                        },
+                        FormField {
+                            label: "Values".into(),
+                            value: count,
+                            mono: true,
+                            options: Vec::new(),
+                        },
                     ],
                     active: 0,
                     action: FormAction::ColumnFill,
@@ -2891,7 +3034,7 @@ impl GraphMatrixApp {
             "ws.linked" => {
                 let linked = !self.snapshot.worksheet.linked;
                 self.snapshot.worksheet.linked = linked;
-                self.bridge_best_effort("worksheet.set_linked", json!({"linked": linked}));
+                self.view_sync("worksheet.set_linked", json!({"linked": linked}));
                 if linked {
                     let sel = self.snapshot.worksheet.selection.clone();
                     let sheet = format!(
@@ -2899,7 +3042,7 @@ impl GraphMatrixApp {
                         self.snapshot.worksheet.book, self.snapshot.worksheet.sheet
                     );
                     let selected_cols = self.selected_column_indices();
-                    self.bridge_best_effort(
+                    self.view_sync(
                         "worksheet.select",
                         json!({
                             "sheet": sheet,
@@ -2945,7 +3088,11 @@ impl GraphMatrixApp {
                         format!("Book: {}", self.snapshot.worksheet.book),
                         format!(
                             "Linked brushing: {}",
-                            if self.snapshot.worksheet.linked { "on" } else { "off" }
+                            if self.snapshot.worksheet.linked {
+                                "on"
+                            } else {
+                                "off"
+                            }
                         ),
                         "Right-click or use the toolbar for row/column operations.".into(),
                     ],
@@ -3055,12 +3202,12 @@ impl GraphMatrixApp {
             return;
         }
         if let Some(rest) = id.strip_prefix("con.api:") {
-            if let Ok(idx) = rest.parse::<usize>() {
-                if let Some(r) = self.snapshot.console.api_refs.get(idx).cloned() {
-                    self.snapshot.console.input = r.call;
-                    self.begin_console_input();
-                    cx.notify();
-                }
+            if let Ok(idx) = rest.parse::<usize>()
+                && let Some(r) = self.snapshot.console.api_refs.get(idx).cloned()
+            {
+                self.snapshot.console.input = r.call;
+                self.begin_console_input();
+                cx.notify();
             }
             return;
         }
@@ -3074,16 +3221,16 @@ impl GraphMatrixApp {
             return;
         }
         if let Some(rest) = id.strip_prefix("tl.affect:") {
-            if let Ok(idx) = rest.parse::<usize>() {
-                if let Some(item) = self.snapshot.timeline.selected.affects.get(idx).cloned() {
-                    if item.tone == "amber" || item.icon == "chart-spline" {
-                        self.workspace = Workspace::Figure;
-                    } else {
-                        self.workspace = Workspace::Worksheet;
-                    }
-                    self.status_message = Some(format!("Opened {}", item.title));
-                    cx.notify();
+            if let Ok(idx) = rest.parse::<usize>()
+                && let Some(item) = self.snapshot.timeline.selected.affects.get(idx).cloned()
+            {
+                if item.tone == "amber" || item.icon == "chart-spline" {
+                    self.workspace = Workspace::Figure;
+                } else {
+                    self.workspace = Workspace::Worksheet;
                 }
+                self.status_message = Some(format!("Opened {}", item.title));
+                cx.notify();
             }
             return;
         }
@@ -3092,16 +3239,16 @@ impl GraphMatrixApp {
             return;
         }
         if let Some(rest) = id.strip_prefix("exp.used_by:") {
-            if let Ok(idx) = rest.parse::<usize>() {
-                if let Some(item) = self.snapshot.explorer.used_by.get(idx).cloned() {
-                    if item.tone == "violet" {
-                        self.workspace = Workspace::Analysis;
-                    } else {
-                        self.workspace = Workspace::Figure;
-                    }
-                    self.status_message = Some(format!("Opened {}", item.title));
-                    cx.notify();
+            if let Ok(idx) = rest.parse::<usize>()
+                && let Some(item) = self.snapshot.explorer.used_by.get(idx).cloned()
+            {
+                if item.tone == "violet" {
+                    self.workspace = Workspace::Analysis;
+                } else {
+                    self.workspace = Workspace::Figure;
                 }
+                self.status_message = Some(format!("Opened {}", item.title));
+                cx.notify();
             }
             return;
         }
@@ -3125,11 +3272,10 @@ impl GraphMatrixApp {
                             .graphs
                             .iter()
                             .position(|g| g.name == label)
+                            && idx < self.figures.len()
                         {
-                            if idx < self.figures.len() {
-                                self.active_tab = idx;
-                                self.sync_figures();
-                            }
+                            self.active_tab = idx;
+                            self.sync_figures();
                         }
                     }
                     "sheet" | "workbook" | "project" | "group" | "script" => {}
@@ -3222,51 +3368,49 @@ impl GraphMatrixApp {
         }
         if let Some(rest) = id.strip_prefix("exp.action:") {
             match rest {
-                "open" => {
-                    match self.explorer_selected_kind.as_str() {
-                        "graph" => {
-                            if let Some(idx) = self
-                                .snapshot
-                                .project
-                                .graphs
-                                .iter()
-                                .position(|g| g.name == self.explorer_selected_name)
-                            {
-                                self.switch_graph(idx, cx);
-                            }
+                "open" => match self.explorer_selected_kind.as_str() {
+                    "graph" => {
+                        if let Some(idx) = self
+                            .snapshot
+                            .project
+                            .graphs
+                            .iter()
+                            .position(|g| g.name == self.explorer_selected_name)
+                        {
+                            self.switch_graph(idx, cx);
                         }
-                        "sheet" => {
-                            if let Some(idx) = self
-                                .snapshot
-                                .project
-                                .sheets
-                                .iter()
-                                .position(|s| s.name == self.explorer_selected_name)
-                            {
-                                self.switch_sheet(idx, cx);
-                            }
-                            self.workspace = Workspace::Worksheet;
-                            self.show_welcome = false;
-                        }
-                        "script" => {
-                            if let Some(idx) = self
-                                .snapshot
-                                .console
-                                .scripts
-                                .iter()
-                                .position(|s| s.name == self.explorer_selected_name)
-                            {
-                                self.selected_script = Some(idx);
-                            }
-                            self.workspace = Workspace::Console;
-                            self.show_welcome = false;
-                        }
-                        "workbook" => {
-                            self.workspace = Workspace::Explorer;
-                        }
-                        _ => {}
                     }
-                }
+                    "sheet" => {
+                        if let Some(idx) = self
+                            .snapshot
+                            .project
+                            .sheets
+                            .iter()
+                            .position(|s| s.name == self.explorer_selected_name)
+                        {
+                            self.switch_sheet(idx, cx);
+                        }
+                        self.workspace = Workspace::Worksheet;
+                        self.show_welcome = false;
+                    }
+                    "script" => {
+                        if let Some(idx) = self
+                            .snapshot
+                            .console
+                            .scripts
+                            .iter()
+                            .position(|s| s.name == self.explorer_selected_name)
+                        {
+                            self.selected_script = Some(idx);
+                        }
+                        self.workspace = Workspace::Console;
+                        self.show_welcome = false;
+                    }
+                    "workbook" => {
+                        self.workspace = Workspace::Explorer;
+                    }
+                    _ => {}
+                },
                 "rename" => self.open_rename_modal(),
                 "duplicate" => self.duplicate_selected(cx),
                 "delete" => self.open_delete_confirm(),
@@ -3282,11 +3426,14 @@ impl GraphMatrixApp {
         if let Some(rest) = id.strip_prefix("exp.plot_col:") {
             let _ = rest;
             self.worksheet_plot_selected_columns(cx);
-            return;
         }
     }
 
-    pub(crate) fn open_font_picker(&mut self, target: crate::QuickTarget, position: Option<(f32, f32)>) {
+    pub(crate) fn open_font_picker(
+        &mut self,
+        target: crate::QuickTarget,
+        position: Option<(f32, f32)>,
+    ) {
         self.editing = None;
         self.annotation_editing = None;
         self.quick_settings = None;
@@ -3303,6 +3450,9 @@ impl GraphMatrixApp {
     }
 
     pub(crate) fn apply_font(&mut self, target: &crate::QuickTarget, family: &str) {
+        if !self.require_mutations_silent("Change font") {
+            return;
+        }
         let key = match target {
             crate::QuickTarget::Title => "title_font",
             crate::QuickTarget::Subtitle => "subtitle_font",
@@ -3324,7 +3474,13 @@ impl GraphMatrixApp {
                 _ => return,
             }
         }
-        self.bridge_best_effort("graph.apply", json!({"fields": {key: family}}));
+        if !self.mutate_silent(
+            "graph.apply",
+            json!({"fields": {key: family}}),
+            "Change font",
+        ) {
+            return;
+        }
         self.mark_dirty();
         self.status_message = Some(format!("Font → {family}"));
     }
@@ -3364,11 +3520,7 @@ impl GraphMatrixApp {
         }
     }
 
-    pub(crate) fn open_color_picker(
-        &mut self,
-        target: ColorTarget,
-        position: Option<(f32, f32)>,
-    ) {
+    pub(crate) fn open_color_picker(&mut self, target: ColorTarget, position: Option<(f32, f32)>) {
         if self.prefs.color_slots.len() != 10 {
             self.prefs.color_slots.resize(10, String::new());
             self.prefs.color_slots.truncate(10);
@@ -3411,14 +3563,19 @@ impl GraphMatrixApp {
             self.notify_error("Invalid hex color — use #RRGGBB", cx);
             return;
         };
-        self.apply_color(&picker.target, &hex);
+        if !self.apply_color(&picker.target, &hex) {
+            return;
+        }
         self.color_picker = None;
         self.status_message = Some(format!("Color → #{hex}"));
         cx.notify();
     }
 
-    pub(crate) fn apply_color(&mut self, target: &ColorTarget, hex: &str) {
-        match target {
+    pub(crate) fn apply_color(&mut self, target: &ColorTarget, hex: &str) -> bool {
+        if !self.require_mutations_silent("Change color") {
+            return false;
+        }
+        let ok = match target {
             ColorTarget::Plot(idx) => {
                 let (layer, within) = self.plot_bridge_index(*idx);
                 if let Some(plot) = self.active_figure_mut().plots.get_mut(*idx) {
@@ -3427,29 +3584,35 @@ impl GraphMatrixApp {
                 if let Some(entry) = self.active_figure_mut().legend.get_mut(*idx) {
                     entry.color = hex.to_string();
                 }
-                self.bridge_best_effort(
+                self.mutate_silent(
                     "graph.update_plot",
                     json!({"layer": layer, "index": within, "color": hex}),
-                );
+                    "Change plot color",
+                )
             }
             ColorTarget::Annotation => {
                 let fig = self.active_figure_mut();
                 fig.annotation.color = hex.to_string();
                 let ann = fig.annotation.clone();
-                self.bridge_best_effort(
+                self.mutate_silent(
                     "graph.apply",
                     json!({"fields": {"annotation": {"text": ann.text, "x": ann.x, "y": ann.y, "size": ann.size, "bold": ann.bold, "leader": ann.leader, "color": ann.color, "leader_x": ann.leader_x, "leader_y": ann.leader_y}}}),
-                );
+                    "Change annotation color",
+                )
             }
             ColorTarget::Axis => {
                 self.active_figure_mut().axis_color = hex.to_string();
-                self.bridge_best_effort(
+                self.mutate_silent(
                     "graph.apply",
                     json!({"fields": {"axis_color": hex}}),
-                );
+                    "Change axis color",
+                )
             }
+        };
+        if ok {
+            self.mark_dirty();
         }
-        self.mark_dirty();
+        ok
     }
 
     pub(crate) fn handle_color_action(&mut self, id: &str, cx: &mut Context<Self>) {
@@ -3473,12 +3636,14 @@ impl GraphMatrixApp {
             return;
         }
         if let Some(rest) = id.strip_prefix("color.preset:") {
-            if let Ok(idx) = rest.parse::<usize>() {
-                if let Some(hex) = COLOR_PRESETS.get(idx) {
-                    self.apply_color(&picker.target, hex);
-                    self.color_picker = None;
-                    self.status_message = Some(format!("Color → #{hex}"));
+            if let Ok(idx) = rest.parse::<usize>()
+                && let Some(hex) = COLOR_PRESETS.get(idx)
+            {
+                if !self.apply_color(&picker.target, hex) {
+                    return;
                 }
+                self.color_picker = None;
+                self.status_message = Some(format!("Color → #{hex}"));
             }
             return;
         }
@@ -3507,25 +3672,25 @@ impl GraphMatrixApp {
                 self.status_message = Some(format!("Saved #{} to slot {}", hex, idx + 1));
             } else if let Some(slot) = self.prefs.color_slots.get(idx).cloned() {
                 if let Some(hex) = normalize_hex_color(&slot) {
-                    self.apply_color(&picker.target, &hex);
+                    if !self.apply_color(&picker.target, &hex) {
+                        return;
+                    }
                     self.color_picker = None;
                     self.status_message = Some(format!("Color → #{hex}"));
                 } else {
-                    self.status_message = Some(
-                        "Slot is empty — click Save current, then pick a slot".into(),
-                    );
+                    self.status_message =
+                        Some("Slot is empty — click Save current, then pick a slot".into());
                 }
             }
             return;
         }
-        if let Some(rest) = id.strip_prefix("color.clear:") {
-            if let Ok(idx) = rest.parse::<usize>() {
-                if let Some(slot) = self.prefs.color_slots.get_mut(idx) {
-                    slot.clear();
-                    crate::actions::save_preferences(&self.prefs);
-                    self.status_message = Some(format!("Cleared slot {}", idx + 1));
-                }
-            }
+        if let Some(rest) = id.strip_prefix("color.clear:")
+            && let Ok(idx) = rest.parse::<usize>()
+            && let Some(slot) = self.prefs.color_slots.get_mut(idx)
+        {
+            slot.clear();
+            crate::actions::save_preferences(&self.prefs);
+            self.status_message = Some(format!("Cleared slot {}", idx + 1));
         }
     }
 
@@ -3543,7 +3708,10 @@ impl GraphMatrixApp {
         self.status_message = Some("Pick a marker".into());
     }
 
-    pub(crate) fn apply_plot_symbol(&mut self, idx: usize, symbol: &str) {
+    pub(crate) fn apply_plot_symbol(&mut self, idx: usize, symbol: &str) -> bool {
+        if !self.require_mutations_silent("Change marker") {
+            return false;
+        }
         let token = gm_figure::marker_token(symbol).to_string();
         if let Some(plot) = self.active_figure_mut().plots.get_mut(idx) {
             plot.symbol = token.clone();
@@ -3563,48 +3731,60 @@ impl GraphMatrixApp {
         if let Some(entry) = self.active_figure_mut().legend.get_mut(idx) {
             entry.symbol = !token.is_empty();
         }
-        self.bridge_best_effort(
+        if !self.mutate_silent(
             "graph.update_plot",
             json!({"layer": layer, "index": within, "symbol": token}),
-        );
+            "Change marker",
+        ) {
+            return false;
+        }
         self.mark_dirty();
         self.status_message = Some(format!(
             "Marker → {}",
             if token.is_empty() { "none" } else { &token }
         ));
+        true
     }
 
-    pub(crate) fn apply_plot_line_style(&mut self, idx: usize, style: &str) {
+    pub(crate) fn apply_plot_line_style(&mut self, idx: usize, style: &str) -> bool {
+        if !self.require_mutations_silent("Change line style") {
+            return false;
+        }
         let Some((token, label)) = gm_figure::LINE_STYLE_OPTIONS
             .iter()
             .find(|(token, _)| *token == style)
             .copied()
         else {
-            return;
+            return false;
         };
         let (layer, within) = self.plot_bridge_index(idx);
         if let Some(plot) = self.active_figure_mut().plots.get_mut(idx) {
             plot.line_style = token.to_string();
         }
-        self.bridge_best_effort(
+        if !self.mutate_silent(
             "graph.update_plot",
             json!({"layer": layer, "index": within, "line_style": token}),
-        );
+            "Change line style",
+        ) {
+            return false;
+        }
         self.mark_dirty();
         self.status_message = Some(format!("Line style → {label}"));
+        true
     }
 
     pub(crate) fn handle_marker_action(&mut self, id: &str, _cx: &mut Context<Self>) {
         let Some(picker) = self.marker_picker.clone() else {
             return;
         };
-        if let Some(rest) = id.strip_prefix("marker.pick:") {
-            if let Ok(index) = rest.parse::<usize>() {
-                if let Some(token) = gm_figure::MARKER_TOKENS.get(index).copied() {
-                    self.apply_plot_symbol(picker.plot_index, token);
-                    self.marker_picker = None;
-                }
+        if let Some(rest) = id.strip_prefix("marker.pick:")
+            && let Ok(index) = rest.parse::<usize>()
+            && let Some(token) = gm_figure::MARKER_TOKENS.get(index).copied()
+        {
+            if !self.apply_plot_symbol(picker.plot_index, token) {
+                return;
             }
+            self.marker_picker = None;
         }
     }
 
@@ -3614,16 +3794,18 @@ impl GraphMatrixApp {
         };
         let target = qs.target;
         if action == "quick.series_line_menu" {
-            if matches!(target, crate::QuickTarget::PlotSeries(_)) {
-                if let Some(open) = self.quick_settings.as_mut() {
-                    open.line_menu_open = !open.line_menu_open;
-                }
+            if matches!(target, crate::QuickTarget::PlotSeries(_))
+                && let Some(open) = self.quick_settings.as_mut()
+            {
+                open.line_menu_open = !open.line_menu_open;
             }
             return;
         }
         if let Some(token) = action.strip_prefix("quick.series_line:") {
             if let crate::QuickTarget::PlotSeries(idx) = target {
-                self.apply_plot_line_style(idx, token);
+                if !self.apply_plot_line_style(idx, token) {
+                    return;
+                }
                 if let Some(open) = self.quick_settings.as_mut() {
                     open.line_menu_open = false;
                 }
@@ -3653,10 +3835,14 @@ impl GraphMatrixApp {
             if self.has_graph() {
                 self.push_undo();
                 self.active_figure_mut().axis_style = value.to_string();
-                self.bridge_best_effort(
+                if !self.mutate(
                     "graph.apply",
                     json!({"fields": {"axis_style": value}}),
-                );
+                    "Change axis border",
+                    cx,
+                ) {
+                    return;
+                }
                 self.mark_dirty();
                 self.status_message = Some(format!("Border style → {label}"));
             }
@@ -3679,10 +3865,14 @@ impl GraphMatrixApp {
             if self.has_graph() {
                 self.push_undo();
                 self.active_figure_mut().tick_direction = value.to_string();
-                self.bridge_best_effort(
+                if !self.mutate(
                     "graph.apply",
                     json!({"fields": {"tick_direction": value}}),
-                );
+                    "Change tick direction",
+                    cx,
+                ) {
+                    return;
+                }
                 self.mark_dirty();
                 self.status_message = Some(format!("Tick direction → {label}"));
             }
@@ -3693,16 +3883,11 @@ impl GraphMatrixApp {
         }
         match action {
             "quick.axis_color" => {
-                self.open_color_picker(
-                    ColorTarget::Axis,
-                    Some((qs.x + 258.0, qs.y + 34.0)),
-                );
-                return;
+                self.open_color_picker(ColorTarget::Axis, Some((qs.x + 258.0, qs.y + 34.0)));
             }
             "quick.axis_width" => {
                 self.begin_edit_target(EditTarget::AxisWidth);
                 self.status_message = Some("Edit axis thickness and press Enter".into());
-                return;
             }
             "quick.font_picker" => {
                 self.open_font_picker(target, Some((qs.x + 258.0, qs.y + 34.0)));
@@ -3733,12 +3918,23 @@ impl GraphMatrixApp {
                     }
                     _ => return,
                 };
-                self.bridge_best_effort("graph.apply", json!({"fields": {key: value}}));
+                if !self.mutate(
+                    "graph.apply",
+                    json!({"fields": {key: value}}),
+                    "Change font size",
+                    cx,
+                ) {
+                    return;
+                }
                 self.mark_dirty();
             }
             "quick.minor_ticks_down" | "quick.minor_ticks_up" => {
                 let is_x = matches!(target, crate::QuickTarget::XTicks);
-                let delta: i32 = if action == "quick.minor_ticks_up" { 1 } else { -1 };
+                let delta: i32 = if action == "quick.minor_ticks_up" {
+                    1
+                } else {
+                    -1
+                };
                 let base = {
                     let fig = self.active_figure();
                     if is_x {
@@ -3761,7 +3957,14 @@ impl GraphMatrixApp {
                         fig.y_minor_tick_count = value;
                     }
                 }
-                self.bridge_best_effort("graph.apply", json!({"fields": {key: value}}));
+                if !self.mutate(
+                    "graph.apply",
+                    json!({"fields": {key: value}}),
+                    "Change minor ticks",
+                    cx,
+                ) {
+                    return;
+                }
                 self.mark_dirty();
                 self.status_message = Some(format!("Minor ticks → {value}"));
             }
@@ -3771,7 +3974,11 @@ impl GraphMatrixApp {
                 let base = {
                     let fig = self.active_figure();
                     if is_x {
-                        if fig.x_tick_count == 0 { 5 } else { fig.x_tick_count }
+                        if fig.x_tick_count == 0 {
+                            5
+                        } else {
+                            fig.x_tick_count
+                        }
                     } else if fig.y_tick_count == 0 {
                         4
                     } else {
@@ -3788,7 +3995,14 @@ impl GraphMatrixApp {
                         fig.y_tick_count = value;
                     }
                 }
-                self.bridge_best_effort("graph.apply", json!({"fields": {key: value}}));
+                if !self.mutate(
+                    "graph.apply",
+                    json!({"fields": {key: value}}),
+                    "Change tick count",
+                    cx,
+                ) {
+                    return;
+                }
                 self.mark_dirty();
             }
             "quick.toggle_minor" => self.apply_act(Act::ToggleMinorTicks, cx),
@@ -3812,22 +4026,25 @@ impl GraphMatrixApp {
             "quick.series_size_down" | "quick.series_size_up" => {
                 if let crate::QuickTarget::PlotSeries(idx) = target {
                     let (layer, within) = self.plot_bridge_index(idx);
-                    let delta = if action == "quick.series_size_up" { 1.0 } else { -1.0 };
-                    let Some(value) = self
-                        .active_figure_mut()
-                        .plots
-                        .get_mut(idx)
-                        .map(|plot| {
-                            plot.symbol_size = (plot.symbol_size + delta).clamp(1.0, 40.0);
-                            plot.symbol_size
-                        })
-                    else {
+                    let delta = if action == "quick.series_size_up" {
+                        1.0
+                    } else {
+                        -1.0
+                    };
+                    let Some(value) = self.active_figure_mut().plots.get_mut(idx).map(|plot| {
+                        plot.symbol_size = (plot.symbol_size + delta).clamp(1.0, 40.0);
+                        plot.symbol_size
+                    }) else {
                         return;
                     };
-                    self.bridge_best_effort(
+                    if !self.mutate(
                         "graph.update_plot",
                         json!({"layer": layer, "index": within, "symbol_size": value}),
-                    );
+                        "Change marker size",
+                        cx,
+                    ) {
+                        return;
+                    }
                     self.mark_dirty();
                     self.status_message = Some(format!("Marker size → {value:.1}"));
                 }
@@ -3835,22 +4052,25 @@ impl GraphMatrixApp {
             "quick.series_width_down" | "quick.series_width_up" => {
                 if let crate::QuickTarget::PlotSeries(idx) = target {
                     let (layer, within) = self.plot_bridge_index(idx);
-                    let delta = if action == "quick.series_width_up" { 0.5 } else { -0.5 };
-                    let Some(value) = self
-                        .active_figure_mut()
-                        .plots
-                        .get_mut(idx)
-                        .map(|plot| {
-                            plot.line_width = (plot.line_width + delta).clamp(0.5, 20.0);
-                            plot.line_width
-                        })
-                    else {
+                    let delta = if action == "quick.series_width_up" {
+                        0.5
+                    } else {
+                        -0.5
+                    };
+                    let Some(value) = self.active_figure_mut().plots.get_mut(idx).map(|plot| {
+                        plot.line_width = (plot.line_width + delta).clamp(0.5, 20.0);
+                        plot.line_width
+                    }) else {
                         return;
                     };
-                    self.bridge_best_effort(
+                    if !self.mutate(
                         "graph.update_plot",
                         json!({"layer": layer, "index": within, "line_width": value}),
-                    );
+                        "Change line width",
+                        cx,
+                    ) {
+                        return;
+                    }
                     self.mark_dirty();
                     self.status_message = Some(format!("Line width → {value:.1}"));
                 }
@@ -3863,10 +4083,14 @@ impl GraphMatrixApp {
                         plot.hidden = !plot.hidden;
                         hidden = plot.hidden;
                     }
-                    self.bridge_best_effort(
+                    if !self.mutate(
                         "graph.update_plot",
                         json!({"layer": layer, "index": within, "hidden": hidden}),
-                    );
+                        "Toggle series visibility",
+                        cx,
+                    ) {
+                        return;
+                    }
                     self.mark_dirty();
                 }
             }
@@ -3878,10 +4102,14 @@ impl GraphMatrixApp {
                         plot.fill = !plot.fill;
                         fill = plot.fill;
                     }
-                    self.bridge_best_effort(
+                    if !self.mutate(
                         "graph.update_plot",
                         json!({"layer": layer, "index": within, "fill": fill}),
-                    );
+                        "Toggle area fill",
+                        cx,
+                    ) {
+                        return;
+                    }
                     self.mark_dirty();
                 }
             }
@@ -3893,6 +4121,68 @@ impl GraphMatrixApp {
                 }
             }
             _ => {}
+        }
+    }
+}
+
+fn ui_click_requires_sidecar(id: &str) -> bool {
+    id == "fig.add_layer"
+        || id == "fig.add_plot"
+        || id == "fig.ann_delete"
+        || id == "fig.ann_copy"
+        || id == "fig.remove_layer"
+        || id == "fig.axis_style_l"
+        || id == "fig.axis_style_box"
+        || id == "fig.axis_style_two_line"
+        || id == "fig.title_delete"
+        || id == "fig.subtitle_delete"
+        || id == "fig.legend_reset_pos"
+        || id == "fig.layer_eye"
+        || id.starts_with("fig.layer_eye:")
+        || id.starts_with("fig.plot_fill:")
+        || id.starts_with("fig.plot_delete:")
+        || id.starts_with("fig.plot_toggle:")
+        || id.starts_with("fig.move_layer:")
+        || id.starts_with("fig.remove_layer:")
+        || id.starts_with("fig.refline_delete:")
+        || id.starts_with("fig.tick_direction_")
+        || id.starts_with("fig.panel:")
+        || id.starts_with("quick.axis_style:")
+        || id.starts_with("quick.tick_direction:")
+        || id.starts_with("quick.series_line:")
+        || id == "ws.linked"
+        || id.starts_with("ws.col:")
+        || id.starts_with("ws.field:")
+        || id.starts_with("exp.action:")
+        || id.starts_with("exp.context:")
+        || id.starts_with("exp.field:")
+        || id.starts_with("exp.plot_col:")
+}
+
+#[cfg(test)]
+mod click_guard_tests {
+    use super::ui_click_requires_sidecar;
+
+    #[test]
+    fn mutating_click_ids_are_blocked_while_disconnected() {
+        for id in [
+            "fig.plot_fill:0",
+            "fig.plot_toggle:2",
+            "fig.layer_eye",
+            "fig.title_delete",
+            "ws.linked",
+            "exp.action:delete",
+        ] {
+            assert!(ui_click_requires_sidecar(id), "{id}");
+        }
+        for id in [
+            "workspace:timeline",
+            "ws.tab:1",
+            "fig.section:2",
+            "quick.close",
+            "banner-reconnect",
+        ] {
+            assert!(!ui_click_requires_sidecar(id), "{id}");
         }
     }
 }

@@ -8,7 +8,7 @@ use gpui::{
     rgb,
 };
 
-use gm_bridge::{Metric, Worksheet};
+use gm_bridge::{CellSelection, Metric, Worksheet};
 use gm_ui::{
     ActionDispatch, BadgeTone, FONT_MONO, FONT_SANS, TextInputState, Theme, badge, click_action,
     icon, micro_small, one_line, select_box,
@@ -18,7 +18,7 @@ const ROW_H: f32 = 24.0;
 const HEADER_H: f32 = 45.0;
 const ROW_HEADER_W: f32 = 52.0;
 
-fn column_width(w: &Worksheet, index: usize) -> f32 {
+pub fn column_width(w: &Worksheet, index: usize) -> f32 {
     w.columns
         .get(index)
         .map(|c| c.width.max(60.0))
@@ -27,6 +27,155 @@ fn column_width(w: &Worksheet, index: usize) -> f32 {
 
 pub fn column_left(w: &Worksheet, index: usize) -> f32 {
     ROW_HEADER_W + (0..index).map(|i| column_width(w, i)).sum::<f32>()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CellHit {
+    pub row: u32,
+    pub row_slot: usize,
+    pub column: usize,
+}
+
+pub fn row_top(slot: usize) -> f32 {
+    HEADER_H + slot as f32 * ROW_H
+}
+
+/// Hit-test a viewport-local point (including the column header strip) against
+/// the scrolled worksheet grid. Returns the row number and visible row slot.
+pub fn hit_test_grid(
+    w: &Worksheet,
+    x: f32,
+    y: f32,
+    scroll_x: f32,
+    scroll_y: f32,
+) -> Option<CellHit> {
+    if x < ROW_HEADER_W || y < HEADER_H {
+        return None;
+    }
+    let content_x = x + scroll_x;
+    let content_y = y - HEADER_H + scroll_y;
+    if content_x < ROW_HEADER_W || content_y < 0.0 {
+        return None;
+    }
+    let row_slot = (content_y / ROW_H).floor() as usize;
+    let row = w.rows.get(row_slot)?;
+    let mut left = ROW_HEADER_W;
+    for index in 0..w.columns.len() {
+        let width = column_width(w, index);
+        if content_x >= left && content_x < left + width {
+            return Some(CellHit {
+                row: row.index,
+                row_slot,
+                column: index,
+            });
+        }
+        left += width;
+    }
+    None
+}
+
+pub fn visible_row_slots(w: &Worksheet, scroll_y: f32, view_h: f32) -> std::ops::Range<usize> {
+    let rows_h = (view_h.max(40.0) - HEADER_H).max(0.0);
+    let len = w.rows.len();
+    if rows_h <= 0.0 || len == 0 {
+        return 0..0;
+    }
+    let scroll_y = scroll_y.max(0.0);
+    let start = ((scroll_y / ROW_H).floor() as usize).min(len);
+    let end = (((scroll_y + rows_h) / ROW_H).ceil() as usize)
+        .min(len)
+        .max(start);
+    start..end
+}
+
+pub fn max_scroll(w: &Worksheet, view_h: f32) -> f32 {
+    let content_h = w.rows.len() as f32 * ROW_H;
+    let view_h = view_h.max(40.0);
+    (content_h - view_h).max(0.0)
+}
+
+pub fn scroll_thumb(w: &Worksheet, scroll_y: f32, view_h: f32) -> Option<(f32, f32)> {
+    let content_h = w.rows.len() as f32 * ROW_H;
+    let view_h = view_h.max(40.0);
+    let max_scroll = max_scroll(w, view_h);
+    if max_scroll > 0.5 && content_h > view_h {
+        let track_h = (view_h - 8.0).max(24.0);
+        let thumb_h = (view_h / content_h * track_h).clamp(28.0, track_h);
+        let progress = (scroll_y / max_scroll).clamp(0.0, 1.0);
+        let top = HEADER_H + 4.0 + progress * (track_h - thumb_h);
+        Some((top, thumb_h))
+    } else {
+        None
+    }
+}
+
+pub fn column_is_selected(sel: &CellSelection, index: usize) -> bool {
+    if sel.column_selection {
+        if sel.selected_columns.is_empty() {
+            index >= sel.col_start as usize && index <= sel.col_end as usize
+        } else {
+            sel.selected_columns.contains(&(index as u32))
+        }
+    } else {
+        index == sel.active_col as usize
+    }
+}
+
+pub fn row_is_selected(sel: &CellSelection, row: u32) -> bool {
+    !sel.column_selection && row >= sel.row_start && row <= sel.row_end
+}
+
+pub fn column_in_selection_span(sel: &CellSelection, col: usize) -> bool {
+    if sel.column_selection && !sel.selected_columns.is_empty() {
+        sel.selected_columns.contains(&(col as u32))
+    } else {
+        col >= sel.col_start as usize && col <= sel.col_end as usize
+    }
+}
+
+pub fn cell_is_active(sel: &CellSelection, row: u32, col: usize) -> bool {
+    row == sel.active_row && col == sel.active_col as usize
+}
+
+pub fn cell_is_tinted(sel: &CellSelection, row: u32, col: usize) -> bool {
+    !cell_is_active(sel, row, col)
+        && column_in_selection_span(sel, col)
+        && (sel.column_selection || row_is_selected(sel, row))
+}
+
+pub fn column_letter(index: usize) -> String {
+    let mut n = index + 1;
+    let mut letters = Vec::new();
+    while n > 0 {
+        let rem = (n - 1) % 26;
+        letters.push((b'A' + rem as u8) as char);
+        n = (n - 1) / 26;
+    }
+    letters.iter().rev().collect()
+}
+
+pub fn active_cell_address(w: &Worksheet) -> String {
+    let letter = w
+        .columns
+        .get(w.selection.active_col as usize)
+        .map(|c| c.letter.clone())
+        .unwrap_or_else(|| column_letter(w.selection.active_col as usize));
+    format!("{letter}{}", w.selection.active_row.max(1))
+}
+
+pub fn cell_value(w: &Worksheet, row: u32, col: usize) -> Option<&str> {
+    w.rows
+        .iter()
+        .find(|r| r.index == row)
+        .and_then(|r| r.cells.get(col))
+        .map(String::as_str)
+}
+
+pub fn cell_status_line(w: &Worksheet) -> String {
+    format!(
+        "Cell {} · {}  |  {} cols × {} rows",
+        w.active_cell, w.formula_value, w.numeric_count, w.total_rows
+    )
 }
 
 fn role_color(role: &str, th: Theme) -> (gpui::Rgba, gpui::Rgba) {
@@ -62,6 +211,7 @@ pub fn render_main_with_focus(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn render_main_scrolled(
     w: &Worksheet,
     th: Theme,
@@ -370,23 +520,13 @@ pub fn render_main_scrolled(
     );
     for (index, column) in w.columns.iter().enumerate() {
         let width = column_width(w, index);
-        let selected_col = if sel.column_selection {
-            if sel.selected_columns.is_empty() {
-                index >= sel.col_start as usize && index <= sel.col_end as usize
-            } else {
-                sel.selected_columns.contains(&(index as u32))
-            }
-        } else {
-            index == sel.active_col as usize
-        };
+        let selected_col = column_is_selected(sel, index);
         let bg = if selected_col {
             if th.light {
                 th.accent_soft()
             } else {
                 rgb(0x16222F)
             }
-        } else if th.light {
-            th.bg_column_header()
         } else {
             th.bg_column_header()
         };
@@ -514,11 +654,9 @@ pub fn render_main_scrolled(
     let mut row_els: Vec<AnyElement> = Vec::new();
     for row in &w.rows {
         let r = row.index;
-        let row_selected = !sel.column_selection && r >= sel.row_start && r <= sel.row_end;
+        let row_selected = row_is_selected(sel, r);
         let row_header_selected = row_selected && sel.row_start == sel.row_end;
-        let row_brushed = w.linked
-            && (brushed_rows.contains(&r)
-                || (!sel.column_selection && r >= sel.row_start && r <= sel.row_end));
+        let row_brushed = w.linked && (brushed_rows.contains(&r) || row_selected);
         let r_idx = row.index;
         let row_num_color = if row_brushed {
             th.amber()
@@ -584,13 +722,8 @@ pub fn render_main_scrolled(
         );
         for (c_index, column) in w.columns.iter().enumerate() {
             let width = column_width(w, c_index);
-            let in_cols = if sel.column_selection && !sel.selected_columns.is_empty() {
-                sel.selected_columns.contains(&(c_index as u32))
-            } else {
-                c_index >= sel.col_start as usize && c_index <= sel.col_end as usize
-            };
-            let active = r == sel.active_row && c_index == sel.active_col as usize;
-            let tinted = !active && in_cols && (sel.column_selection || row_selected);
+            let active = cell_is_active(sel, r, c_index);
+            let tinted = cell_is_tinted(sel, r, c_index);
             let dispatch_cell_right = dispatch.clone();
             let mut cell = div()
                 .id(SharedString::from(format!("ws-cell-{r}-{c_index}")))
@@ -623,7 +756,7 @@ pub fn render_main_scrolled(
                 } else {
                     FONT_MONO
                 })
-                .text_size(px(if column.role == "-" { 10.5 } else { 10.5 }))
+                .text_size(px(10.5))
                 .line_height(px(14.0))
                 .whitespace_nowrap();
             if active {
@@ -634,9 +767,7 @@ pub fn render_main_scrolled(
                     .font_weight(FontWeight(600.0))
                     .text_color(th.text_primary());
             } else if row_brushed {
-                cell = cell
-                    .bg(th.amber_soft())
-                    .text_color(th.text_primary());
+                cell = cell.bg(th.amber_soft()).text_color(th.text_primary());
             } else if tinted {
                 cell = cell
                     .bg(th.bg_selection_tint())
@@ -720,18 +851,7 @@ pub fn render_main_scrolled(
                 .flex_col()
                 .children(row_els),
         );
-    let content_h = (w.rows.len() as f32 * ROW_H).max(0.0);
-    let view_h = view_h.max(40.0);
-    let max_scroll = (content_h - view_h).max(0.0);
-    let scroll_thumb = if max_scroll > 0.5 && content_h > view_h {
-        let track_h = (view_h - 8.0).max(24.0);
-        let thumb_h = (view_h / content_h * track_h).clamp(28.0, track_h);
-        let progress = (scroll_y / max_scroll).clamp(0.0, 1.0);
-        let top = HEADER_H + 4.0 + progress * (track_h - thumb_h);
-        Some((top, thumb_h))
-    } else {
-        None
-    };
+    let scroll_thumb = scroll_thumb(w, scroll_y, view_h);
     let mut grid = div()
         .flex_1()
         .w_full()
@@ -863,10 +983,7 @@ pub fn render_main_scrolled(
                 .font_family(FONT_MONO)
                 .text_size(px(9.5))
                 .text_color(th.text_tertiary())
-                .child(format!(
-                    "Cell {} · {}  |  {} cols × {} rows",
-                    w.active_cell, w.formula_value, w.numeric_count, w.total_rows
-                )),
+                .child(cell_status_line(w)),
         );
 
     div()
@@ -1533,4 +1650,269 @@ fn panel_action(
         .text_color(th.text_primary())
         .child(icon(icon_name, 12.0, th.text_secondary()))
         .child(label)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gm_bridge::demo_snapshot;
+
+    #[test]
+    fn column_width_clamps_to_minimum_and_defaults_when_missing() {
+        let mut worksheet = demo_snapshot().worksheet;
+        assert_eq!(column_width(&worksheet, 0), 96.0);
+        assert_eq!(column_width(&worksheet, 1), 122.0);
+        assert_eq!(column_width(&worksheet, 99), 100.0);
+        worksheet.columns[0].width = 12.0;
+        worksheet.columns[1].width = -5.0;
+        assert_eq!(column_width(&worksheet, 0), 60.0);
+        assert_eq!(column_width(&worksheet, 1), 60.0);
+    }
+
+    #[test]
+    fn column_left_accumulates_row_header_and_clamped_widths() {
+        let worksheet = demo_snapshot().worksheet;
+        assert_eq!(column_left(&worksheet, 0), ROW_HEADER_W);
+        let mut expected = ROW_HEADER_W;
+        for index in 0..worksheet.columns.len() {
+            assert_eq!(column_left(&worksheet, index), expected);
+            expected += column_width(&worksheet, index);
+        }
+        assert_eq!(column_left(&worksheet, 1), 148.0);
+        assert_eq!(column_left(&worksheet, 2), 270.0);
+        assert_eq!(column_left(&worksheet, 7), expected);
+        for index in 0..worksheet.columns.len() - 1 {
+            assert!(column_left(&worksheet, index) < column_left(&worksheet, index + 1));
+        }
+    }
+
+    #[test]
+    fn hit_test_grid_respects_headers_columns_and_scroll_offsets() {
+        let worksheet = demo_snapshot().worksheet;
+        assert_eq!(hit_test_grid(&worksheet, 51.9, 45.0, 0.0, 0.0), None);
+        assert_eq!(hit_test_grid(&worksheet, 52.0, 44.9, 0.0, 0.0), None);
+        assert_eq!(hit_test_grid(&worksheet, -1.0, 45.0, 0.0, 0.0), None);
+        assert_eq!(
+            hit_test_grid(&worksheet, 52.0, 45.0, 0.0, 0.0),
+            Some(CellHit {
+                row: 1,
+                row_slot: 0,
+                column: 0
+            })
+        );
+        assert_eq!(
+            hit_test_grid(&worksheet, 147.99, 45.0, 0.0, 0.0),
+            Some(CellHit {
+                row: 1,
+                row_slot: 0,
+                column: 0
+            })
+        );
+        assert_eq!(
+            hit_test_grid(&worksheet, 148.0, 45.0, 0.0, 0.0),
+            Some(CellHit {
+                row: 1,
+                row_slot: 0,
+                column: 1
+            })
+        );
+        assert_eq!(
+            hit_test_grid(&worksheet, 52.0, row_top(3), 0.0, 0.0),
+            Some(CellHit {
+                row: 4,
+                row_slot: 3,
+                column: 0
+            })
+        );
+        assert_eq!(
+            hit_test_grid(&worksheet, 898.99, 45.0, 0.0, 0.0).map(|hit| hit.column),
+            Some(6)
+        );
+        assert_eq!(hit_test_grid(&worksheet, 899.0, 45.0, 0.0, 0.0), None);
+
+        assert_eq!(
+            hit_test_grid(&worksheet, 52.0, 45.0, 0.0, ROW_H),
+            Some(CellHit {
+                row: 2,
+                row_slot: 1,
+                column: 0
+            })
+        );
+        assert_eq!(
+            hit_test_grid(&worksheet, 52.0, 45.0, 96.0, 0.0),
+            Some(CellHit {
+                row: 1,
+                row_slot: 0,
+                column: 1
+            })
+        );
+        assert_eq!(
+            hit_test_grid(
+                &worksheet,
+                52.0,
+                45.0,
+                0.0,
+                ROW_H * worksheet.rows.len() as f32
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn row_top_and_visible_row_slots_follow_scroll_and_view_height() {
+        assert_eq!(row_top(0), HEADER_H);
+        assert_eq!(row_top(2), HEADER_H + ROW_H * 2.0);
+        let worksheet = demo_snapshot().worksheet;
+        assert_eq!(visible_row_slots(&worksheet, 0.0, 600.0), 0..24);
+        assert_eq!(visible_row_slots(&worksheet, ROW_H, 600.0), 1..24);
+        assert_eq!(visible_row_slots(&worksheet, 10_000.0, 600.0), 24..24);
+        assert_eq!(visible_row_slots(&worksheet, 0.0, 40.0), 0..0);
+
+        let mut tall = worksheet;
+        while tall.rows.len() < 100 {
+            let next = tall.rows.len() as u32 + 1;
+            tall.rows.push(gm_bridge::Row {
+                index: next,
+                cells: vec![String::new(); tall.columns.len()],
+                note: String::new(),
+            });
+        }
+        assert_eq!(visible_row_slots(&tall, 240.0, 600.0), 10..34);
+    }
+
+    #[test]
+    fn scroll_thumb_tracks_content_overflow_and_clamps_extremes() {
+        let mut worksheet = demo_snapshot().worksheet;
+        assert_eq!(max_scroll(&worksheet, 600.0), 0.0);
+        assert_eq!(scroll_thumb(&worksheet, 0.0, 600.0), None);
+        assert_eq!(max_scroll(&worksheet, 400.0), 176.0);
+        let (top0, thumb_h) = scroll_thumb(&worksheet, 0.0, 400.0).unwrap();
+        assert_eq!(top0, HEADER_H + 4.0);
+        assert!((thumb_h - 272.222).abs() < 0.01);
+        let (top_mid, _) = scroll_thumb(&worksheet, 88.0, 400.0).unwrap();
+        let (top_end, _) = scroll_thumb(&worksheet, 176.0, 400.0).unwrap();
+        let (top_clamped, _) = scroll_thumb(&worksheet, 999.0, 400.0).unwrap();
+        assert!(top0 < top_mid && top_mid < top_end);
+        assert_eq!(top_end, top_clamped);
+        assert!((top_end - (HEADER_H + 4.0 + 392.0 - thumb_h)).abs() < 0.01);
+
+        let small_overflow = Worksheet {
+            rows: vec![gm_bridge::Row::default(); 25],
+            ..worksheet.clone()
+        };
+        assert!((max_scroll(&small_overflow, 599.7) - 0.3).abs() < 1e-4);
+        assert_eq!(scroll_thumb(&small_overflow, 0.0, 599.7), None);
+
+        worksheet.rows.clear();
+        assert_eq!(max_scroll(&worksheet, 600.0), 0.0);
+        assert_eq!(scroll_thumb(&worksheet, 0.0, 600.0), None);
+    }
+
+    #[test]
+    fn cell_selection_helpers_cover_range_and_column_modes() {
+        let worksheet = demo_snapshot().worksheet;
+        let range = worksheet.selection.clone();
+        assert!(!column_is_selected(&range, 0));
+        assert!(column_is_selected(&range, 1));
+        assert!(!column_is_selected(&range, 2));
+        assert!(!row_is_selected(&range, 11));
+        assert!(row_is_selected(&range, 12));
+        assert!(row_is_selected(&range, 15));
+        assert!(!row_is_selected(&range, 16));
+        assert!(!column_in_selection_span(&range, 0));
+        assert!(column_in_selection_span(&range, 1));
+        assert!(column_in_selection_span(&range, 2));
+        assert!(!column_in_selection_span(&range, 3));
+        assert!(cell_is_active(&range, 12, 1));
+        assert!(!cell_is_active(&range, 13, 1));
+        assert!(!cell_is_active(&range, 12, 2));
+        assert!(!cell_is_tinted(&range, 12, 1));
+        assert!(cell_is_tinted(&range, 12, 2));
+        assert!(cell_is_tinted(&range, 15, 1));
+        assert!(!cell_is_tinted(&range, 11, 1));
+        assert!(!cell_is_tinted(&range, 13, 0));
+
+        let mut columns = range.clone();
+        columns.column_selection = true;
+        columns.selected_columns = vec![0, 2];
+        columns.active_row = 5;
+        columns.active_col = 2;
+        assert!(column_is_selected(&columns, 0));
+        assert!(!column_is_selected(&columns, 1));
+        assert!(column_is_selected(&columns, 2));
+        assert!(column_in_selection_span(&columns, 0));
+        assert!(!column_in_selection_span(&columns, 1));
+        assert!(!row_is_selected(&columns, 5));
+        assert!(cell_is_active(&columns, 5, 2));
+        assert!(!cell_is_tinted(&columns, 5, 2));
+        assert!(cell_is_tinted(&columns, 99, 0));
+        assert!(!cell_is_tinted(&columns, 99, 1));
+
+        let mut span = range;
+        span.column_selection = true;
+        span.selected_columns.clear();
+        span.col_start = 1;
+        span.col_end = 2;
+        assert!(!column_is_selected(&span, 0));
+        assert!(column_is_selected(&span, 1));
+        assert!(column_is_selected(&span, 2));
+        assert!(!column_is_selected(&span, 3));
+        assert!(!row_is_selected(&span, 12));
+        assert!(cell_is_tinted(&span, 99, 1));
+    }
+
+    #[test]
+    fn column_letters_and_active_cell_align_with_cell_values_and_status_line() {
+        assert_eq!(column_letter(0), "A");
+        assert_eq!(column_letter(25), "Z");
+        assert_eq!(column_letter(26), "AA");
+        assert_eq!(column_letter(27), "AB");
+        assert_eq!(column_letter(51), "AZ");
+        assert_eq!(column_letter(52), "BA");
+        assert_eq!(column_letter(701), "ZZ");
+        assert_eq!(column_letter(702), "AAA");
+
+        let worksheet = demo_snapshot().worksheet;
+        assert_eq!(active_cell_address(&worksheet), "B12");
+        assert_eq!(active_cell_address(&worksheet), worksheet.active_cell);
+        assert_eq!(
+            worksheet.columns[worksheet.selection.active_col as usize].letter,
+            "B"
+        );
+        assert_eq!(worksheet.meta_title, "Column B · Signal");
+        assert_eq!(cell_value(&worksheet, 12, 1), Some("0.8178"));
+        assert_eq!(cell_value(&worksheet, 1, 0), Some("0.0000"));
+        assert_eq!(cell_value(&worksheet, 999, 1), None);
+        assert_eq!(cell_value(&worksheet, 12, 99), None);
+        assert_eq!(
+            cell_status_line(&worksheet),
+            "Cell B12 · 0.4602  |  3 cols × 240 rows"
+        );
+    }
+
+    #[test]
+    fn role_colors_follow_theme_roles_and_default_to_secondary() {
+        for theme in [Theme::dark(), Theme::light()] {
+            assert_eq!(
+                role_color("X", theme),
+                (theme.accent_text(), theme.accent_soft())
+            );
+            assert_eq!(
+                role_color("Y", theme),
+                (theme.violet(), theme.violet_soft())
+            );
+            assert_eq!(
+                role_color("-", theme),
+                (theme.text_secondary(), theme.bg_elevated())
+            );
+            assert_eq!(
+                role_color("Z", theme),
+                (theme.text_secondary(), theme.bg_elevated())
+            );
+        }
+        assert_ne!(
+            role_color("X", Theme::dark()),
+            role_color("X", Theme::light())
+        );
+    }
 }

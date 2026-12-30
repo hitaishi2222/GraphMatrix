@@ -193,10 +193,26 @@ pub fn empty_snapshot() -> AppSnapshot {
             fill_preview: "Linear ramp".into(),
         },
         metrics: vec![
-            Metric { label: "MIN".into(), value: "–".into(), caption: String::new() },
-            Metric { label: "MAX".into(), value: "–".into(), caption: String::new() },
-            Metric { label: "MEAN".into(), value: "–".into(), caption: String::new() },
-            Metric { label: "STD DEV".into(), value: "–".into(), caption: String::new() },
+            Metric {
+                label: "MIN".into(),
+                value: "–".into(),
+                caption: String::new(),
+            },
+            Metric {
+                label: "MAX".into(),
+                value: "–".into(),
+                caption: String::new(),
+            },
+            Metric {
+                label: "MEAN".into(),
+                value: "–".into(),
+                caption: String::new(),
+            },
+            Metric {
+                label: "STD DEV".into(),
+                value: "–".into(),
+                caption: String::new(),
+            },
         ],
         selection: CellSelection {
             row_start: 1,
@@ -210,8 +226,8 @@ pub fn empty_snapshot() -> AppSnapshot {
         },
     };
 
-    let tree_row = |label: &str, kind: &str, depth: u32, expanded: bool, meta: &str, icon: &str| {
-        TreeRow {
+    let tree_row =
+        |label: &str, kind: &str, depth: u32, expanded: bool, meta: &str, icon: &str| TreeRow {
             label: label.into(),
             kind: kind.into(),
             depth,
@@ -220,8 +236,7 @@ pub fn empty_snapshot() -> AppSnapshot {
             meta: meta.into(),
             icon: icon.into(),
             accent: kind == "sheet",
-        }
-    };
+        };
     snap.explorer = Explorer {
         tree: vec![
             tree_row("Untitled", "project", 0, true, "", "folder"),
@@ -235,10 +250,26 @@ pub fn empty_snapshot() -> AppSnapshot {
             kind: "WORKSHEET".into(),
             book: "Book1".into(),
             metrics: vec![
-                Metric { label: "ROWS".into(), value: "50".into(), caption: String::new() },
-                Metric { label: "COLUMNS".into(), value: "2".into(), caption: String::new() },
-                Metric { label: "NUMERIC".into(), value: "2".into(), caption: String::new() },
-                Metric { label: "FORMULAS".into(), value: "0".into(), caption: String::new() },
+                Metric {
+                    label: "ROWS".into(),
+                    value: "50".into(),
+                    caption: String::new(),
+                },
+                Metric {
+                    label: "COLUMNS".into(),
+                    value: "2".into(),
+                    caption: String::new(),
+                },
+                Metric {
+                    label: "NUMERIC".into(),
+                    value: "2".into(),
+                    caption: String::new(),
+                },
+                Metric {
+                    label: "FORMULAS".into(),
+                    value: "0".into(),
+                    caption: String::new(),
+                },
             ],
             columns: vec![
                 ObjectColumn {
@@ -261,11 +292,31 @@ pub fn empty_snapshot() -> AppSnapshot {
                 },
             ],
             properties: vec![
-                PropertyRow { label: "Type".into(), value: "Worksheet".into(), mono: false },
-                PropertyRow { label: "Workbook".into(), value: "Book1".into(), mono: false },
-                PropertyRow { label: "Rows".into(), value: "50".into(), mono: true },
-                PropertyRow { label: "Columns".into(), value: "2".into(), mono: true },
-                PropertyRow { label: "Formulas".into(), value: "0".into(), mono: true },
+                PropertyRow {
+                    label: "Type".into(),
+                    value: "Worksheet".into(),
+                    mono: false,
+                },
+                PropertyRow {
+                    label: "Workbook".into(),
+                    value: "Book1".into(),
+                    mono: false,
+                },
+                PropertyRow {
+                    label: "Rows".into(),
+                    value: "50".into(),
+                    mono: true,
+                },
+                PropertyRow {
+                    label: "Columns".into(),
+                    value: "2".into(),
+                    mono: true,
+                },
+                PropertyRow {
+                    label: "Formulas".into(),
+                    value: "0".into(),
+                    mono: true,
+                },
             ],
         },
         recent: Vec::new(),
@@ -352,7 +403,12 @@ mod empty_snapshot_tests {
         assert_eq!(snap.worksheet.columns[0].name, "X");
         assert_eq!(snap.worksheet.columns[1].name, "Y");
         assert_eq!(snap.worksheet.rows.len(), 50);
-        assert!(snap.worksheet.rows.iter().all(|r| r.cells.iter().all(String::is_empty)));
+        assert!(
+            snap.worksheet
+                .rows
+                .iter()
+                .all(|r| r.cells.iter().all(String::is_empty))
+        );
         assert!(snap.figure.plots.is_empty());
     }
 }

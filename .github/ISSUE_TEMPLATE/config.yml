@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security vulnerability (private)
+    url: https://github.com/hitaishi2222/GraphMatrix/security/advisories/new
+    about: Report vulnerabilities privately via GitHub private vulnerability reporting; see SECURITY.md for the full process and scope.
+  - name: Usage and troubleshooting documentation
+    url: https://github.com/hitaishi2222/GraphMatrix/tree/main/docs
+    about: Read USAGE.md, troubleshooting.md, development.md, and the MCP/CLI guides before opening an issue.
+  - name: Contributing and development guide
+    url: https://github.com/hitaishi2222/GraphMatrix/blob/main/CONTRIBUTING.md
+    about: Setup, architecture boundaries, test commands, and the PR checklist.

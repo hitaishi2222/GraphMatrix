@@ -259,11 +259,12 @@ impl GraphMatrixApp {
     }
 
     fn render_figure_toolbar(&self, cx: &mut gpui::Context<Self>, th: Theme) -> Vec<AnyElement> {
-        let mut items: Vec<AnyElement> = Vec::new();
-        items.push(icon_btn(cx, "fig-save", "save", th, Act::SaveProject, true).into_any_element());
-        items.push(icon_btn(cx, "fig-undo", "undo-2", th, Act::Undo, true).into_any_element());
-        items.push(icon_btn(cx, "fig-redo", "redo-2", th, Act::Redo, true).into_any_element());
-        items.push(vline(20.0, th.border_subtle()).into_any_element());
+        let mut items: Vec<AnyElement> = vec![
+            icon_btn(cx, "fig-save", "save", th, Act::SaveProject, true).into_any_element(),
+            icon_btn(cx, "fig-undo", "undo-2", th, Act::Undo, true).into_any_element(),
+            icon_btn(cx, "fig-redo", "redo-2", th, Act::Redo, true).into_any_element(),
+            vline(20.0, th.border_subtle()).into_any_element(),
+        ];
         for (tool, label, icon_name) in [
             (Tool::Select, "Select", "mouse-pointer-2"),
             (Tool::Pan, "Pan", "hand"),
@@ -1721,6 +1722,87 @@ impl GraphMatrixApp {
                     .child(message),
             )
             .into_any_element()
+    }
+
+    pub(crate) fn render_connection_banner(&self, cx: &mut gpui::Context<Self>) -> Div {
+        let th = self.theme();
+        let msg = self
+            .connection_error
+            .clone()
+            .unwrap_or_else(|| "Python sidecar disconnected".into());
+        let mut row = div()
+            .h(px(36.0))
+            .w_full()
+            .flex_none()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(10.0))
+            .px(px(14.0))
+            .bg(th.danger_soft())
+            .border_b_1()
+            .border_color(th.danger())
+            .child(icon("activity", 14.0, th.danger()))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .child(one_line(msg, 11.5, 500.0, th.danger())),
+            );
+        let recovery = self.recovery_info.as_ref().and_then(|info| {
+            if info
+                .get("available")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false)
+            {
+                let rev = info
+                    .get("recovery_revision")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0);
+                Some(format!("Recover autosave (rev {rev})"))
+            } else {
+                None
+            }
+        });
+        if let Some(label) = recovery {
+            row = row.child(
+                button("banner-recover", label, None, ButtonKind::Outline, th)
+                    .on_click(on(cx, Act::RecoverAutosave)),
+            );
+        }
+        row.child(
+            button(
+                "banner-reconnect",
+                "Reconnect",
+                Some("activity"),
+                ButtonKind::Filled,
+                th,
+            )
+            .on_click(on(cx, Act::ReconnectBridge)),
+        )
+    }
+
+    pub(crate) fn render_demo_banner(&self) -> Div {
+        let th = self.theme();
+        div()
+            .h(px(30.0))
+            .w_full()
+            .flex_none()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(8.0))
+            .px(px(14.0))
+            .bg(th.amber_soft())
+            .border_b_1()
+            .border_color(th.amber())
+            .child(icon("activity", 13.0, th.amber()))
+            .child(one_line(
+                "DEMO MODE — embedded snapshot only; edits stay local and are not saved to a project",
+                11.0,
+                500.0,
+                th.amber(),
+            ))
     }
 
     pub(crate) fn render_status_bar(&self) -> Div {

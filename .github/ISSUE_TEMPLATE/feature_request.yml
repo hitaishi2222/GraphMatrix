@@ -1,0 +1,72 @@
+name: Feature request
+description: Suggest a capability or workflow improvement for GraphMatrix.
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Describe the scientific workflow problem first, then the proposed
+        solution. Check `ROADMAP.md` and existing issues to see whether the idea
+        is already planned or intentionally out of scope.
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Worksheets / data model / formulas
+        - Import / export / Origin import
+        - Graphs / figure editing / 3D
+        - Analysis / fitting / recipes / digitizing
+        - Console / scripting / CLI / pipelines
+        - MCP / live automation
+        - Native GPUI UI / accessibility / preferences
+        - Documentation / packaging / developer tooling
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: GraphMatrix version / commit
+      description: Version or commit you are using, if relevant.
+      placeholder: "0.0.5 / abc1234"
+  - type: input
+    id: platform
+    attributes:
+      label: Platform(s)
+      description: OS/architecture/desktop where you need this, if platform-specific.
+      placeholder: "Linux x86_64 Wayland, Windows x64, macOS ..."
+  - type: textarea
+    id: problem
+    attributes:
+      label: Workflow problem
+      description: What are you trying to do, what is hard or impossible today, and who benefits?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: Describe the behavior you would like (UI, API, CLI/MCP, project format, export). Include small examples if useful.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Current workarounds or other designs you considered.
+  - type: textarea
+    id: data
+    attributes:
+      label: Reproduction / sample data
+      description: A small synthetic example or file format/schema that exercises the request. Do not attach private data.
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checks
+      options:
+        - label: I searched existing issues and ROADMAP.md for this or a related request.
+          required: true
+        - label: I am not requesting full Origin write compatibility, a general spreadsheet, or a web/cloud product (listed non-goals) unless this explains why that scope should change.
+          required: false

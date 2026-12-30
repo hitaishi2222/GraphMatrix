@@ -307,10 +307,10 @@ fn panel_figure(fig: &Figure, panel_index: usize, multi: bool) -> Figure {
             out.show_legend = meta.show_legend;
             out.reflines = meta.reflines.clone();
         }
-    } else if out.y2_label.trim().is_empty() {
-        if let Some(meta) = fig.panels.get(panel_index) {
-            out.y2_label = meta.y2_label.clone();
-        }
+    } else if out.y2_label.trim().is_empty()
+        && let Some(meta) = fig.panels.get(panel_index)
+    {
+        out.y2_label = meta.y2_label.clone();
     }
     if multi {
         out.plots = fig
@@ -1529,6 +1529,7 @@ pub fn workspace_grid_canvas(theme: Theme) -> impl IntoElement {
 }
 
 /// Compact dark preview chart used by the Analysis workspace.
+#[allow(clippy::too_many_arguments)]
 pub fn paint_analysis_preview(
     window: &mut Window,
     bounds: Bounds<Pixels>,
