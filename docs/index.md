@@ -113,6 +113,8 @@ fill and a reference line.
   troubleshooting, file safety, and known limits.
 - [Packaging](PACKAGING.md): build artifacts, checksums, SBOM, smoke gates, and
   platform notes.
+- [Release checklist](RELEASE_CHECKLIST.md): automated gates and manual
+  desktop/installer checks with reasons.
 - [Historical: Qt/Python host](historical/qt-python-host.md): retired
   PySide6/PyVista and Python `gpui-toolkit` details (not current instructions).
 - [RUST_GPUI](RUST_GPUI.md): implementation notes for the native frontend.
@@ -133,6 +135,7 @@ mcp
 cli
 troubleshooting
 PACKAGING
+RELEASE_CHECKLIST
 GPUI
 RUST_GPUI
 historical/qt-python-host
