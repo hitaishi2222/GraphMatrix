@@ -26,6 +26,11 @@ fn step_icon(name: &str) -> &'static str {
     }
 }
 
+fn pluralize_step_count(text: &str) -> String {
+    text.replace("1 steps", "1 step")
+        .replace("1 branches", "1 branch")
+}
+
 fn step_row(
     step: &TimelineStep,
     th: Theme,
@@ -365,6 +370,23 @@ fn history_card(
                 || s.number.to_lowercase().contains(&q)
         })
         .count();
+    let matches_filter = |s: &TimelineStep| -> bool {
+        q.is_empty()
+            || s.title.to_lowercase().contains(&q)
+            || s.subtitle.to_lowercase().contains(&q)
+            || s.number.to_lowercase().contains(&q)
+    };
+    let main_steps: Vec<&TimelineStep> = tl.steps.iter().filter(|s| matches_filter(s)).collect();
+    let side_steps: Vec<&TimelineStep> = tl
+        .side_steps
+        .iter()
+        .filter(|s| matches_filter(s))
+        .collect();
+    let main_label = format!(
+        "MAIN BRANCH · {} {}",
+        main_steps.len(),
+        if main_steps.len() == 1 { "STEP" } else { "STEPS" }
+    );
     let mut rows: Vec<AnyElement> = Vec::new();
     rows.push(
         div()
@@ -377,7 +399,7 @@ fn history_card(
             .child(
                 div()
                     .pl(px(52.0))
-                    .child(micro_small("MAIN BRANCH · STEPS 9–19", th.text_tertiary())),
+                    .child(micro_small(&main_label, th.text_tertiary())),
             )
             .child(
                 div()
@@ -389,16 +411,6 @@ fn history_card(
             )
             .into_any_element(),
     );
-    let main_steps: Vec<&TimelineStep> = tl
-        .steps
-        .iter()
-        .filter(|s| {
-            q.is_empty()
-                || s.title.to_lowercase().contains(&q)
-                || s.subtitle.to_lowercase().contains(&q)
-                || s.number.to_lowercase().contains(&q)
-        })
-        .collect();
     for (i, step) in main_steps.iter().enumerate() {
         let is_first = i == 0;
         let is_last = i + 1 == main_steps.len();
@@ -406,49 +418,46 @@ fn history_card(
             step_row(step, th, is_first, is_last, false, false, dispatch).into_any_element(),
         );
     }
-    // Side branch header.
-    rows.push(
-        div()
-            .h(px(30.0))
-            .w_full()
-            .flex()
-            .flex_row()
-            .items_center()
-            .child(div().w(px(52.0)))
-            .child(icon("git-branch", 12.0, th.violet()))
-            .child(div().w(px(8.0)))
-            .child(micro_small(&tl.side_label, th.violet()))
-            .child(div().w(px(10.0)))
-            .child(one_line(
-                tl.side_detail.clone(),
-                10.0,
-                400.0,
-                th.text_tertiary(),
-            ))
-            .child(div().flex_1())
-            .child(badge(
-                format!("{} steps", tl.side_steps.len()),
-                BadgeTone::Violet,
-                th,
-                20.0,
-            ))
-            .child(div().w(px(6.0)))
-            .into_any_element(),
-    );
-    let side_steps: Vec<&TimelineStep> = tl
-        .side_steps
-        .iter()
-        .filter(|s| {
-            q.is_empty()
-                || s.title.to_lowercase().contains(&q)
-                || s.subtitle.to_lowercase().contains(&q)
-                || s.number.to_lowercase().contains(&q)
-        })
-        .collect();
-    for (i, step) in side_steps.iter().enumerate() {
-        let is_first = i == 0;
-        let is_last = i + 1 == side_steps.len();
-        rows.push(step_row(step, th, is_first, is_last, true, false, dispatch).into_any_element());
+    if !side_steps.is_empty() {
+        rows.push(
+            div()
+                .h(px(30.0))
+                .w_full()
+                .flex()
+                .flex_row()
+                .items_center()
+                .child(div().w(px(52.0)))
+                .child(icon("git-branch", 12.0, th.violet()))
+                .child(div().w(px(8.0)))
+                .child(micro_small(&tl.side_label, th.violet()))
+                .child(div().w(px(10.0)))
+                .child(one_line(
+                    tl.side_detail.clone(),
+                    10.0,
+                    400.0,
+                    th.text_tertiary(),
+                ))
+                .child(div().flex_1())
+                .child(badge(
+                    format!(
+                        "{} {}",
+                        side_steps.len(),
+                        if side_steps.len() == 1 { "step" } else { "steps" }
+                    ),
+                    BadgeTone::Violet,
+                    th,
+                    20.0,
+                ))
+                .child(div().w(px(6.0)))
+                .into_any_element(),
+        );
+        for (i, step) in side_steps.iter().enumerate() {
+            let is_first = i == 0;
+            let is_last = i + 1 == side_steps.len();
+            rows.push(
+                step_row(step, th, is_first, is_last, true, false, dispatch).into_any_element(),
+            );
+        }
     }
 
     let footer = div()
@@ -471,7 +480,7 @@ fn history_card(
                 .font_family(FONT_MONO)
                 .text_size(px(9.5))
                 .text_color(th.text_muted())
-                .child(tl.steps_badge.clone()),
+                .child(pluralize_step_count(&tl.steps_badge)),
         );
 
     div()
@@ -858,7 +867,7 @@ pub fn render_with_focus(
                 .flex_row()
                 .items_center()
                 .gap(px(8.0))
-                .child(badge(tl.steps_badge.clone(), BadgeTone::Neutral, th, 20.0))
+                .child(badge(pluralize_step_count(&tl.steps_badge), BadgeTone::Neutral, th, 20.0))
                 .child(badge(tl.versions_badge.clone(), BadgeTone::Violet, th, 20.0)),
         );
 

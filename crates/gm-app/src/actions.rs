@@ -238,6 +238,222 @@ pub(crate) fn graph_type_label(id: &str) -> &'static str {
     }
 }
 
+pub(crate) const GRAPH_TYPE_IDS: [&str; 6] = [
+    "simple",
+    "stack",
+    "stack-line",
+    "double-y",
+    "x-twin",
+    "grid",
+];
+
+pub(crate) const GRAPH_TYPE_LABELS: [&str; 6] = [
+    "Simple panel",
+    "Stack (vertical)",
+    "Stacked line",
+    "Double Y (2Y)",
+    "X-Twin",
+    "Grid (m × n)",
+];
+
+/// Canonical core journal presets (must match `core.journals.journal_names()`).
+pub(crate) const JOURNAL_NAMES: [&str; 8] = [
+    "Default",
+    "Nature (single column)",
+    "Nature (double column)",
+    "Science (single column)",
+    "Science (double column)",
+    "APS (single column)",
+    "IEEE (single column)",
+    "IEEE (double column)",
+];
+
+pub(crate) fn journal_canonical(value: &str) -> Option<&'static str> {
+    let raw = value.trim();
+    if raw.is_empty() {
+        return Some("Default");
+    }
+    let lower = raw.to_lowercase().replace('_', " ");
+    if lower.starts_with("default") || lower == "none" {
+        return Some("Default");
+    }
+    if lower.contains("nature") {
+        let double = lower.contains("double") || lower.contains("2 column") || lower.contains("· 2");
+        return Some(if double {
+            "Nature (double column)"
+        } else {
+            "Nature (single column)"
+        });
+    }
+    if lower.contains("science") {
+        let double = lower.contains("double") || lower.contains("2 column") || lower.contains("· 2");
+        return Some(if double {
+            "Science (double column)"
+        } else {
+            "Science (single column)"
+        });
+    }
+    if lower.contains("aps") || lower.contains("american physical") {
+        return Some("APS (single column)");
+    }
+    if lower.contains("ieee") {
+        let double = lower.contains("double") || lower.contains("2 column") || lower.contains("· 2");
+        return Some(if double {
+            "IEEE (double column)"
+        } else {
+            "IEEE (single column)"
+        });
+    }
+    None
+}
+
+/// Display label for a stored/snapshot journal value: canonical names are kept
+/// consistent across the picker, inspector and status line.
+pub(crate) fn journal_display_label(value: &str) -> String {
+    match journal_canonical(value) {
+        Some(canonical) => canonical.to_string(),
+        None => value.trim().to_string(),
+    }
+}
+
+pub(crate) fn journal_preset_metrics(canonical: &str) -> Option<(f64, f64, u32)> {
+    match canonical {
+        "Default" => Some((100.0, 75.0, 300)),
+        "Nature (single column)" => Some((89.0, 70.0, 600)),
+        "Nature (double column)" => Some((183.0, 120.0, 600)),
+        "Science (single column)" => Some((55.0, 45.0, 600)),
+        "Science (double column)" => Some((120.0, 90.0, 600)),
+        "APS (single column)" => Some((85.0, 65.0, 600)),
+        "IEEE (single column)" => Some((88.0, 66.0, 600)),
+        "IEEE (double column)" => Some((181.0, 120.0, 600)),
+        _ => None,
+    }
+}
+
+pub(crate) const PAPER_OPTIONS: [&str; 10] = [
+    "Light · 100 × 75 mm",
+    "Dark · 100 × 75 mm",
+    "Light · 180 × 120 mm",
+    "Dark · 180 × 120 mm",
+    "White · 180 × 120 mm",
+    "Light · 90 × 60 mm",
+    "Dark · 90 × 60 mm",
+    "A4 portrait · 210 × 297 mm",
+    "A4 landscape · 297 × 210 mm",
+    "Letter · 216 × 279 mm",
+];
+
+pub(crate) fn paper_dimensions(label: &str) -> (f64, f64) {
+    match label {
+        l if l.contains("100 × 75") || l.contains("100 x 75") => (100.0, 75.0),
+        l if l.contains("90 × 60") || l.contains("90 x 60") => (90.0, 60.0),
+        l if l.contains("A4") => {
+            if l.to_lowercase().contains("landscape") {
+                (297.0, 210.0)
+            } else {
+                (210.0, 297.0)
+            }
+        }
+        l if l.contains("Letter") => (216.0, 279.0),
+        _ => (180.0, 120.0),
+    }
+}
+
+pub(crate) const COLUMN_ROLE_OPTIONS: [&str; 10] = [
+    "X", "Y", "YErr", "XErr", "Z", "Label", "Group", "Date", "Text", "-",
+];
+
+pub(crate) fn canonical_column_role(value: &str) -> Option<&'static str> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "x" => Some("X"),
+        "y" => Some("Y"),
+        "yerr" | "y_err" | "y error" | "y-error" => Some("YErr"),
+        "xerr" | "x_err" | "x error" | "x-error" => Some("XErr"),
+        "z" => Some("Z"),
+        "label" => Some("Label"),
+        "group" => Some("Group"),
+        "date" | "datetime" | "date/time" => Some("Date"),
+        "text" => Some("Text"),
+        "-" | "disregard" | "none" | "" => Some("-"),
+        _ => None,
+    }
+}
+
+/// The 14 signal operations exposed by `core.analysis.signal.operations()`.
+pub(crate) const SIGNAL_OPERATIONS: [&str; 14] = [
+    "Smooth (Savitzky-Golay)",
+    "Moving Average",
+    "Low-pass Filter",
+    "High-pass Filter",
+    "FFT Spectrum",
+    "Derivative",
+    "Integrate",
+    "Interpolate",
+    "Baseline (polynomial)",
+    "Baseline (linear)",
+    "Baseline (ALS)",
+    "Baseline (rolling ball)",
+    "Baseline (rubber band)",
+    "Baseline (median)",
+];
+
+pub(crate) const NLS_MODELS: [&str; 10] = [
+    "Exponential Decay",
+    "Exponential Growth",
+    "Gaussian",
+    "Log-Normal",
+    "Lorentzian",
+    "Power Law",
+    "Pseudo-Voigt",
+    "Sigmoid",
+    "Sinusoid",
+    "Step",
+];
+
+/// Map stored/snapshot journal display labels onto canonical core preset names.
+pub(crate) fn normalize_snapshot_journals(snapshot: &mut AppSnapshot) {
+    if let Some(canonical) = journal_canonical(&snapshot.figure.journal) {
+        snapshot.figure.journal = canonical.to_string();
+    }
+    for fig in snapshot.figures.iter_mut() {
+        if let Some(canonical) = journal_canonical(&fig.journal) {
+            fig.journal = canonical.to_string();
+        }
+    }
+}
+
+/// Upgrade legacy demo API quick-reference entries to real GraphMatrixAPI calls.
+pub(crate) fn ensure_console_api_refs(snapshot: &mut AppSnapshot) {
+    let legacy = snapshot.console.api_refs.is_empty()
+        || snapshot.console.api_refs.iter().any(|r| {
+            matches!(
+                r.call.as_str(),
+                "api.project" | "api.analyze()" | "api.add_columns()" | "api.plot()"
+            )
+        }) && snapshot.console.api_refs.len() <= 4;
+    if !legacy {
+        return;
+    }
+    let refs = [
+        ("api.analyze(\"linear\")", "Run analysis"),
+        ("api.describe_project()", "Inspect project"),
+        ("api.create_graph(\"Graph\")", "Create graph"),
+        ("api.add_plot(\"Graph 1\", \"Book1/Sheet1\", \"X\", \"Y\")", "Add plot"),
+        ("api.set_property(\"Graph 1\", \"x_label\", \"X\")", "Edit graph property"),
+        ("api.project", "Current project"),
+        ("api.undo_to(0)", "Jump timeline"),
+        ("api.add_columns(\"Book1/Sheet1\", {\"Fit\": [1, 2]})", "Add result columns"),
+        ("api.export_graph(\"Graph 1\", \"figure.png\")", "Export figure"),
+    ];
+    snapshot.console.api_refs = refs
+        .into_iter()
+        .map(|(call, description)| gm_bridge::ApiRef {
+            call: call.into(),
+            description: description.into(),
+        })
+        .collect();
+}
+
 pub(crate) const PLOT_STYLE_IDS: [&str; 12] = [
     "line",
     "scatter",
@@ -403,6 +619,13 @@ impl GraphMatrixApp {
     pub(crate) fn rpc(&mut self, method: &str, params: Value) -> Result<Value, String> {
         match self.bridge.as_mut() {
             Some(bridge) => bridge.request(method, params),
+            None => Err("Python bridge unavailable".into()),
+        }
+    }
+
+    pub(crate) fn rpc_start(&mut self, method: &str, params: Value) -> Result<u64, String> {
+        match self.bridge.as_mut() {
+            Some(bridge) => bridge.send_request(method, params),
             None => Err("Python bridge unavailable".into()),
         }
     }
@@ -579,7 +802,7 @@ impl GraphMatrixApp {
         }
         let path = expand_home(path);
         self.recent_projects.retain(|p| p != &path);
-        self.recent_projects.insert(0, path);
+        self.recent_projects.insert(0, path.clone());
         self.recent_projects.truncate(5);
         if let Some(store) = recent_store_path() {
             if let Some(parent) = store.parent() {
@@ -589,6 +812,14 @@ impl GraphMatrixApp {
                 let _ = std::fs::write(store, text);
             }
         }
+        let current_path = {
+            let project_path = self.snapshot.project.path.trim();
+            if project_path.is_empty() {
+                path.to_string()
+            } else {
+                project_path.to_string()
+            }
+        };
         self.snapshot.project.recent = self
             .recent_projects
             .iter()
@@ -600,7 +831,7 @@ impl GraphMatrixApp {
                     .to_string(),
                 path: p.clone(),
                 when: "Recent".into(),
-                open: false,
+                open: p == &current_path || p == &path,
                 icon: "chart-spline".into(),
             })
             .collect();
@@ -836,6 +1067,7 @@ impl GraphMatrixApp {
                 label: "Project path".into(),
                 value: default_path,
                 mono: true,
+                options: Vec::new(),
             }],
             active: 0,
             action: FormAction::SaveAs,
@@ -993,6 +1225,7 @@ impl GraphMatrixApp {
                 label: "CSV path".into(),
                 value: default_path,
                 mono: true,
+                options: Vec::new(),
             }],
             active: 0,
             action: FormAction::ExportWorksheetCsv,
@@ -1635,9 +1868,37 @@ impl GraphMatrixApp {
                 "selected_columns": [],
             }),
         );
+        self.refresh_linked_selection_snapshot(cx);
         self.explorer_selected_kind = "sheet".into();
         self.explorer_selected_name = self.snapshot.worksheet.sheet.clone();
         cx.notify();
+    }
+
+    pub(crate) fn refresh_linked_selection_snapshot(&mut self, cx: &mut Context<Self>) {
+        if self.snapshot.worksheet.linked && self.bridge.is_some() {
+            self.refresh_snapshot_from_bridge(cx);
+        }
+    }
+
+    pub(crate) fn sync_worksheet_active_cell(&mut self) {
+        let ws = &mut self.snapshot.worksheet;
+        let col_idx = ws.selection.active_col as usize;
+        let row = ws.selection.active_row.max(1);
+        let letter = ws
+            .columns
+            .get(col_idx)
+            .map(|c| c.letter.clone())
+            .unwrap_or_else(|| column_letter(col_idx));
+        ws.active_cell = format!("{letter}{row}");
+        let value = ws
+            .rows
+            .iter()
+            .find(|r| r.index == row)
+            .and_then(|r| r.cells.get(col_idx))
+            .cloned()
+            .unwrap_or_default();
+        ws.formula_value = value.clone();
+        ws.formula_text = value;
     }
 
     pub(crate) fn selected_column_index(&self) -> usize {
@@ -1692,7 +1953,14 @@ impl GraphMatrixApp {
         };
         let ws_mut = &mut self.snapshot.worksheet;
         ws_mut.column_props.name = col.name.clone();
-        ws_mut.column_props.kind = if col.kind == "Text" { "text".into() } else { "numeric".into() };
+        ws_mut.column_props.role = crate::actions::canonical_column_role(&col.role)
+            .unwrap_or(if col.role.trim().is_empty() { "-" } else { col.role.as_str() })
+            .to_string();
+        ws_mut.column_props.kind = if col.kind == "Text" {
+            "text".into()
+        } else {
+            "numeric".into()
+        };
         ws_mut.column_props.units = col.units.clone();
         ws_mut.column_props.decimals = decimals.clone();
         ws_mut.column_props.comment = col.comment.clone();
@@ -1987,17 +2255,13 @@ impl GraphMatrixApp {
             .map(|c| c.letter.clone())
             .unwrap_or_else(|| "A".into());
         let normalized = if field == "col_type" {
-            let raw = value.trim();
-            match raw.to_lowercase().as_str() {
-                "x" => "X",
-                "y" => "Y",
-                "text" => "Text",
-                "label" => "Label",
-                "-" | "disregard" => "Disregard",
-                "z" => "Z",
-                _ => raw,
+            match crate::actions::canonical_column_role(value) {
+                Some(role) => role.to_string(),
+                None => {
+                    self.notify_error(format!("Unknown column type: {}", value.trim()), cx);
+                    return;
+                }
             }
-            .to_string()
         } else {
             value.to_string()
         };
@@ -2045,10 +2309,9 @@ impl GraphMatrixApp {
             }
             "col_type" => {
                 if let Some(col) = self.snapshot.worksheet.columns.get_mut(col_idx) {
-                    col.role = if normalized == "Disregard" { "-".into() } else { normalized.clone() };
-                    col.kind = if normalized == "Text" || normalized == "Label" { "Text".into() } else { "Float64".into() };
+                    col.role = normalized.clone();
                 }
-                self.snapshot.worksheet.column_props.kind = if normalized == "Text" { "text".into() } else { "numeric".into() };
+                self.snapshot.worksheet.column_props.role = normalized.clone();
             }
             _ => {}
         }
@@ -2304,6 +2567,7 @@ impl GraphMatrixApp {
                     "selected_columns": selected,
                 }),
             );
+            self.refresh_linked_selection_snapshot(cx);
             self.status_message = Some(if selected.len() == 1 {
                 format!("Column {} selected · {} rows", info.name, total)
             } else {
@@ -2369,20 +2633,22 @@ impl GraphMatrixApp {
             "{}/{}",
             self.snapshot.worksheet.book, self.snapshot.worksheet.sheet
         );
+        let selected = self.snapshot.worksheet.selection.clone();
         self.bridge_best_effort(
             "worksheet.select",
             json!({
                 "sheet": sheet_label,
                 "active_row": row,
                 "active_col": 0,
-                "row_start": row,
-                "row_end": row,
+                "row_start": selected.row_start,
+                "row_end": selected.row_end,
                 "col_start": 0,
                 "col_end": col_count.saturating_sub(1),
                 "column_selection": false,
                 "selected_columns": [],
             }),
         );
+        self.refresh_linked_selection_snapshot(cx);
         self.status_message = Some(format!("Row {row} selected"));
         cx.notify();
     }
@@ -2421,7 +2687,7 @@ impl GraphMatrixApp {
         self.snapshot.worksheet.selection.row_start = at_row;
         self.snapshot.worksheet.selection.row_end = at_row + count - 1;
         self.snapshot.worksheet.selection.column_selection = false;
-        self.snapshot.worksheet.active_cell = format!("A{at_row}");
+        self.sync_worksheet_active_cell();
         self.worksheet_recompute_counts();
         self.mark_dirty();
         self.refresh_sheet_cache();
@@ -2492,6 +2758,7 @@ impl GraphMatrixApp {
         self.snapshot.worksheet.selection.row_start = start.min(remaining).max(1);
         self.snapshot.worksheet.selection.row_end = start.min(remaining).max(1);
         self.snapshot.worksheet.selection.active_row = start.min(remaining).max(1);
+        self.sync_worksheet_active_cell();
         self.worksheet_recompute_counts();
         self.mark_dirty();
         self.refresh_sheet_cache();
@@ -3453,12 +3720,37 @@ impl GraphMatrixApp {
     }
 
     pub(crate) fn delete_active_sheet(&mut self, cx: &mut Context<Self>) {
+        let name = self.snapshot.worksheet.sheet.clone();
+        self.delete_sheet_named(&name, cx);
+    }
+
+    pub(crate) fn delete_sheet_named(&mut self, name: &str, cx: &mut Context<Self>) {
+        let name = name.trim().to_string();
+        if name.is_empty() {
+            self.notify_error("No worksheet selected", cx);
+            return;
+        }
         if self.snapshot.project.sheets.len() <= 1 {
             self.notify_error("Cannot delete the only worksheet", cx);
             return;
         }
-        let name = self.snapshot.worksheet.sheet.clone();
-        let book = self.snapshot.worksheet.book.clone();
+        let Some((idx, book)) = self
+            .snapshot
+            .project
+            .sheets
+            .iter()
+            .enumerate()
+            .find(|(_, s)| s.name == name)
+            .map(|(i, s)| (i, s.book.clone()))
+        else {
+            self.notify_error(format!("Worksheet not found: {name}"), cx);
+            return;
+        };
+        let book = if book.trim().is_empty() {
+            self.snapshot.worksheet.book.clone()
+        } else {
+            book
+        };
         if self.bridge.is_some() {
             if let Err(err) = self.rpc(
                 "worksheet.remove",
@@ -3469,24 +3761,21 @@ impl GraphMatrixApp {
             }
         }
         self.push_undo();
-        let idx = self
-            .snapshot
-            .project
-            .sheets
-            .iter()
-            .position(|s| s.name == name)
-            .unwrap_or(self.snapshot.project.active_sheet);
         self.snapshot.project.sheets.remove(idx.min(self.snapshot.project.sheets.len() - 1));
         self.snapshot.worksheet.sheet_names.retain(|s| s != &name);
         self.sheet_cache.remove(&name);
         let next_idx = idx.min(self.snapshot.project.sheets.len() - 1);
         self.snapshot.project.active_sheet = next_idx;
-        self.snapshot.worksheet.sheet = self.snapshot.project.sheets[next_idx].name.clone();
+        let next_name = self.snapshot.project.sheets[next_idx].name.clone();
+        let next_book = self.snapshot.project.sheets[next_idx].book.clone();
         self.snapshot.worksheet = self
             .sheet_cache
-            .get(&self.snapshot.project.sheets[next_idx].name)
+            .get(&next_name)
             .cloned()
-            .unwrap_or_else(|| self.synthesize_sheet(&self.snapshot.project.sheets[next_idx].name));
+            .unwrap_or_else(|| self.synthesize_sheet(&next_name));
+        if !next_book.trim().is_empty() {
+            self.snapshot.worksheet.book = next_book;
+        }
         self.refresh_selected_column_props();
         self.mark_dirty();
         self.status_message = Some(format!("Deleted worksheet {name}"));
@@ -3494,22 +3783,35 @@ impl GraphMatrixApp {
     }
 
     pub(crate) fn rename_selected(&mut self, new_name: &str, cx: &mut Context<Self>) {
-        let new_name = new_name.trim();
-        if new_name.is_empty() {
+        let mut new_name_owned = new_name.trim().to_string();
+        if new_name_owned.is_empty() {
             self.notify_error("Name cannot be empty", cx);
             return;
         }
         let old = self.explorer_selected_name.clone();
         let kind = self.explorer_selected_kind.clone();
+        if kind == "script" && old.ends_with(".py") && !new_name_owned.ends_with(".py") {
+            new_name_owned.push_str(".py");
+        }
+        let new_name = new_name_owned.as_str();
         if self.bridge.is_some() {
             let result = match kind.as_str() {
                 "sheet" => {
                     let old_sheet = self.snapshot.worksheet.sheet.clone();
                     let target = if old.is_empty() { old_sheet.clone() } else { old.clone() };
+                    let target_book = self
+                        .snapshot
+                        .project
+                        .sheets
+                        .iter()
+                        .find(|s| s.name == target)
+                        .map(|s| s.book.clone())
+                        .filter(|b| !b.trim().is_empty())
+                        .unwrap_or_else(|| self.snapshot.worksheet.book.clone());
                     self.rpc(
                         "worksheet.rename",
                         json!({
-                            "sheet": format!("{}/{}", self.snapshot.worksheet.book, target),
+                            "sheet": format!("{}/{}", target_book, target),
                             "new_name": new_name,
                         }),
                     )
@@ -3522,6 +3824,20 @@ impl GraphMatrixApp {
                     "graph.rename",
                     json!({"graph": old, "new_name": new_name}),
                 ),
+                "script" => {
+                    let folder = expand_home(self.snapshot.console.script_folder.trim());
+                    if !folder.is_empty() {
+                        let old_path = std::path::Path::new(&folder).join(&old);
+                        let new_path = std::path::Path::new(&folder).join(new_name);
+                        if old_path.is_file() && old_path != new_path {
+                            if let Err(err) = std::fs::rename(&old_path, &new_path) {
+                                self.notify_error(format!("Rename script failed: {err}"), cx);
+                                return;
+                            }
+                        }
+                    }
+                    Ok(json!({}))
+                }
                 _ => Ok(json!({})),
             };
             if let Err(err) = result {
@@ -3532,22 +3848,26 @@ impl GraphMatrixApp {
         self.push_undo();
         match kind.as_str() {
             "sheet" => {
-                let old_sheet = self.snapshot.worksheet.sheet.clone();
-                let target = if old.is_empty() { old_sheet.clone() } else { old.clone() };
+                let active_sheet = self.snapshot.worksheet.sheet.clone();
+                let target = if old.is_empty() { active_sheet.clone() } else { old.clone() };
+                let renamed_active = target == active_sheet;
                 for s in self.snapshot.project.sheets.iter_mut() {
-                    if s.name == target || s.name == old_sheet {
+                    if s.name == target || (renamed_active && s.name == active_sheet) {
                         s.name = new_name.to_string();
                     }
                 }
                 for n in self.snapshot.worksheet.sheet_names.iter_mut() {
-                    if *n == target || *n == old_sheet {
+                    if *n == target || (renamed_active && *n == active_sheet) {
                         *n = new_name.to_string();
                     }
                 }
-                if let Some(cached) = self.sheet_cache.remove(&old_sheet) {
+                let cache_key = if renamed_active { active_sheet.clone() } else { target.clone() };
+                if let Some(cached) = self.sheet_cache.remove(&cache_key) {
                     self.sheet_cache.insert(new_name.to_string(), cached);
                 }
-                self.snapshot.worksheet.sheet = new_name.to_string();
+                if renamed_active {
+                    self.snapshot.worksheet.sheet = new_name.to_string();
+                }
                 self.snapshot.explorer.object.title = new_name.to_string();
                 self.explorer_selected_name = new_name.to_string();
                 for row in self.snapshot.explorer.tree.iter_mut() {
@@ -3571,7 +3891,16 @@ impl GraphMatrixApp {
                 self.snapshot.explorer.object.title = new_name.to_string();
             }
             "graph" => {
-                if let Some(fig) = self.figures.get_mut(self.active_tab) {
+                let fig_idx = self
+                    .snapshot
+                    .project
+                    .graphs
+                    .iter()
+                    .position(|g| g.name == old)
+                    .or_else(|| self.figures.iter().position(|f| f.name == old))
+                    .unwrap_or(self.active_tab)
+                    .min(self.figures.len().saturating_sub(1));
+                if let Some(fig) = self.figures.get_mut(fig_idx) {
                     fig.name = new_name.to_string();
                     fig.title = new_name.to_string();
                 }
@@ -3617,10 +3946,29 @@ impl GraphMatrixApp {
     }
 
     pub(crate) fn duplicate_selected(&mut self, cx: &mut Context<Self>) {
+        let kind = self.explorer_selected_kind.clone();
+        if matches!(kind.as_str(), "workbook" | "project" | "group") {
+            self.notify_error("Duplicating this object type is not supported", cx);
+            return;
+        }
         self.push_undo();
-        match self.explorer_selected_kind.as_str() {
+        match kind.as_str() {
             "graph" => {
-                let old_name = self.active_figure().name.clone();
+                let selected = self.explorer_selected_name.clone();
+                let idx = self
+                    .snapshot
+                    .project
+                    .graphs
+                    .iter()
+                    .position(|g| g.name == selected)
+                    .or_else(|| self.figures.iter().position(|f| f.name == selected))
+                    .unwrap_or(self.active_tab)
+                    .min(self.figures.len().saturating_sub(1));
+                let old_name = self
+                    .figures
+                    .get(idx)
+                    .map(|f| f.name.clone())
+                    .unwrap_or_else(|| self.active_figure().name.clone());
                 let mut new_name = format!("{} copy", old_name);
                 if self.bridge.is_some() {
                     match self.rpc("graph.duplicate", json!({"graph": old_name})) {
@@ -3635,37 +3983,101 @@ impl GraphMatrixApp {
                         }
                     }
                 }
-                let mut copy = self.active_figure().clone();
+                let source = self
+                    .figures
+                    .get(idx)
+                    .cloned()
+                    .unwrap_or_else(|| self.active_figure().clone());
+                let mut copy = source;
                 copy.name = new_name.clone();
-                copy.title = new_name;
+                copy.title = new_name.clone();
                 copy.id = format!("graph-{}", self.figures.len() + 1);
                 self.figures.push(copy);
                 self.active_tab = self.figures.len() - 1;
+                self.explorer_selected_kind = "graph".into();
+                self.explorer_selected_name = new_name.clone();
                 self.sync_figures();
-                self.status_message = Some("Duplicated graph".into());
+                self.status_message = Some(format!("Duplicated graph → {new_name}"));
             }
             "script" => {
-                if let Some(card) = self.snapshot.console.scripts.get(self.selected_script.unwrap_or(0)).cloned() {
+                let idx = self
+                    .snapshot
+                    .console
+                    .scripts
+                    .iter()
+                    .position(|s| s.name == self.explorer_selected_name)
+                    .or(self.selected_script)
+                    .unwrap_or(0);
+                if let Some(card) = self.snapshot.console.scripts.get(idx).cloned() {
+                    let mut copy_name = format!("{} copy", card.name);
+                    if card.name.ends_with(".py") && !copy_name.ends_with(".py") {
+                        copy_name.push_str(".py");
+                    }
+                    let folder = expand_home(self.snapshot.console.script_folder.trim());
+                    if !folder.is_empty() {
+                        let old_path = std::path::Path::new(&folder).join(&card.name);
+                        let new_path = std::path::Path::new(&folder).join(&copy_name);
+                        if old_path.is_file() {
+                            if let Err(err) = std::fs::copy(&old_path, &new_path) {
+                                self.notify_error(format!("Duplicate script failed: {err}"), cx);
+                                return;
+                            }
+                        }
+                    }
                     let mut copy = card.clone();
-                    copy.name = format!("{} copy", card.name);
+                    copy.name = copy_name;
                     copy.active = false;
                     self.snapshot.console.scripts.push(copy);
+                    if self.bridge.is_some() {
+                        self.refresh_snapshot_from_bridge(cx);
+                        self.status_message = Some("Duplicated script".into());
+                        cx.notify();
+                        return;
+                    }
                     self.status_message = Some("Duplicated script".into());
                 }
             }
             _ => {
-                let old_sheet = self.snapshot.worksheet.sheet.clone();
-                let book = self.snapshot.worksheet.book.clone();
-                let mut copy_sheet = format!("{} copy", old_sheet);
+                let current_name = self.snapshot.worksheet.sheet.clone();
+                let target_name = if !self.explorer_selected_name.trim().is_empty() {
+                    self.explorer_selected_name.clone()
+                } else {
+                    current_name.clone()
+                };
+                let target_book = self
+                    .snapshot
+                    .project
+                    .sheets
+                    .iter()
+                    .find(|s| s.name == target_name)
+                    .map(|s| s.book.clone())
+                    .filter(|b| !b.trim().is_empty())
+                    .unwrap_or_else(|| self.snapshot.worksheet.book.clone());
+                let mut copy_sheet = format!("{} copy", target_name);
                 if self.bridge.is_some() {
                     match self.rpc(
                         "worksheet.duplicate",
-                        json!({"sheet": format!("{book}/{old_sheet}")}),
+                        json!({"sheet": format!("{target_book}/{target_name}")}),
                     ) {
                         Ok(result) => {
                             if let Some(name) = result.get("name").and_then(Value::as_str) {
                                 copy_sheet = name.to_string();
                             }
+                            self.refresh_snapshot_from_bridge(cx);
+                            if let Some(idx) = self
+                                .snapshot
+                                .project
+                                .sheets
+                                .iter()
+                                .position(|s| s.name == copy_sheet)
+                            {
+                                self.switch_sheet(idx, cx);
+                            }
+                            self.mark_dirty();
+                            self.status_message =
+                                Some(format!("Duplicated worksheet → {copy_sheet}"));
+                            cx.notify();
+                            return;
                         }
                         Err(err) => {
                             self.notify_error(format!("Duplicate sheet failed: {err}"), cx);
@@ -3673,20 +4085,22 @@ impl GraphMatrixApp {
                         }
                     }
                 }
-                let ws = self.snapshot.worksheet.clone();
-                let book_for_copy = if book.trim().is_empty() {
-                    ws.book.clone()
+                let ws = if target_name == current_name {
+                    self.snapshot.worksheet.clone()
                 } else {
-                    book.clone()
+                    self.sheet_cache
+                        .get(&target_name)
+                        .cloned()
+                        .unwrap_or_else(|| self.synthesize_sheet(&target_name))
                 };
                 let ws_clone = {
                     let mut w = ws.clone();
-                    w.book = book_for_copy.clone();
+                    w.book = target_book.clone();
                     w.sheet = copy_sheet.clone();
                     w
                 };
                 self.snapshot.project.sheets.push(gm_bridge::SheetRef {
-                    book: book_for_copy,
+                    book: target_book,
                     name: copy_sheet.clone(),
                     rows: ws_clone.total_rows,
                     cols: ws_clone.columns.len() as u32,
@@ -3705,46 +4119,95 @@ impl GraphMatrixApp {
     }
 
     pub(crate) fn delete_selected_object(&mut self, cx: &mut Context<Self>) {
-        self.push_undo();
-        if self.explorer_selected_kind == "graph" && self.figures.len() > 1 {
-            let idx = self.active_tab.min(self.figures.len() - 1);
-            let name = self.figures[idx].name.clone();
-            self.bridge_best_effort("graph.remove", json!({"index": idx, "name": name}));
-            self.figures.remove(idx);
-            self.active_tab = idx.min(self.figures.len() - 1);
-            self.sync_figures();
-            self.status_message = Some("Deleted graph".into());
-            cx.notify();
-        } else if self.explorer_selected_kind == "script" {
-            let old = self.explorer_selected_name.clone();
-            self.snapshot.console.scripts.retain(|s| s.name != old);
-            self.snapshot
-                .explorer
-                .tree
-                .retain(|r| !(r.kind == "script" && r.label == old));
-            if self.selected_script.unwrap_or(0) >= self.snapshot.console.scripts.len() {
-                self.selected_script = None;
-            }
-            self.status_message = Some(format!("Deleted script {old}"));
-            cx.notify();
-        } else if self.explorer_selected_kind == "workbook" {
-            let name = self.explorer_selected_name.clone();
-            if self.bridge.is_some() {
-                if let Err(err) = self.rpc("workbook.remove", json!({"workbook": name})) {
-                    self.notify_error(format!("Delete workbook failed: {err}"), cx);
+        let kind = self.explorer_selected_kind.clone();
+        let selected = self.explorer_selected_name.clone();
+        match kind.as_str() {
+            "graph" => {
+                if self.figures.is_empty() {
+                    self.notify_error("No graph to delete", cx);
                     return;
                 }
-                if let Ok(snap) = self.rpc("snapshot.full", json!({})) {
-                    if let Ok(snapshot) = Self::snapshot_from_value(snap) {
-                        self.apply_live_snapshot(snapshot, Vec::new(), cx);
-                    }
+                let idx = self
+                    .snapshot
+                    .project
+                    .graphs
+                    .iter()
+                    .position(|g| g.name == selected)
+                    .or_else(|| self.figures.iter().position(|f| f.name == selected))
+                    .unwrap_or(self.active_tab.min(self.figures.len() - 1))
+                    .min(self.figures.len() - 1);
+                self.push_undo();
+                let name = self.figures[idx].name.clone();
+                self.bridge_best_effort(
+                    "graph.remove",
+                    json!({"index": idx, "name": name}),
+                );
+                self.figures.remove(idx);
+                if self.figures.is_empty() {
+                    self.active_tab = 0;
+                    self.selected_plot = None;
+                    self.selected_annotation = false;
+                    self.annotation_editing = None;
+                    self.active_panel = 0;
+                    self.snapshot.figure = self.empty_figure.clone();
+                    self.snapshot.figures.clear();
+                    self.snapshot.project.graphs.clear();
+                    self.snapshot.project.active_graph = 0;
+                    self.explorer_selected_kind = "sheet".into();
+                    self.explorer_selected_name = self.snapshot.worksheet.sheet.clone();
+                } else {
+                    self.active_tab = idx.min(self.figures.len() - 1);
+                    self.sync_figures();
+                    let next_name = self.active_figure().name.clone();
+                    self.explorer_selected_kind = "graph".into();
+                    self.explorer_selected_name = next_name;
                 }
+                self.refresh_explorer_object();
+                self.mark_dirty();
+                self.status_message = Some(format!("Deleted graph {name}"));
             }
-            self.status_message = Some(format!("Deleted workbook {name}"));
-            cx.notify();
-        } else {
-            self.delete_active_sheet(cx);
+            "script" => {
+                self.push_undo();
+                if self.bridge.is_some() {
+                    if let Err(err) = self.rpc("console.script.delete", json!({"name": selected})) {
+                        self.notify_error(format!("Delete script failed: {err}"), cx);
+                        return;
+                    }
+                    self.refresh_snapshot_from_bridge(cx);
+                    self.selected_script = None;
+                    self.status_message = Some(format!("Deleted script {selected}"));
+                    cx.notify();
+                    return;
+                }
+                self.snapshot.console.scripts.retain(|s| s.name != selected);
+                self.snapshot
+                    .explorer
+                    .tree
+                    .retain(|r| !(r.kind == "script" && r.label == selected));
+                if self.selected_script.unwrap_or(0) >= self.snapshot.console.scripts.len() {
+                    self.selected_script = None;
+                }
+                self.status_message = Some(format!("Deleted script {selected}"));
+            }
+            "workbook" => {
+                self.push_undo();
+                if self.bridge.is_some() {
+                    if let Err(err) = self.rpc("workbook.remove", json!({"workbook": selected})) {
+                        self.notify_error(format!("Delete workbook failed: {err}"), cx);
+                        return;
+                    }
+                    self.refresh_snapshot_from_bridge(cx);
+                }
+                self.status_message = Some(format!("Deleted workbook {selected}"));
+            }
+            "sheet" => self.delete_sheet_named(&selected, cx),
+            "project" | "group" => {
+                self.notify_error("Select a graph, worksheet, script or workbook to delete", cx);
+                return;
+            }
+            _ => self.delete_active_sheet(cx),
         }
+        cx.notify();
     }
 
     pub(crate) fn switch_graph(&mut self, index: usize, cx: &mut Context<Self>) {
@@ -3779,10 +4242,17 @@ impl GraphMatrixApp {
         fig.title = String::new();
         fig.subtitle = String::new();
         fig.graph_type = "simple".into();
-        fig.journal = "Nature · 1 column".into();
-        fig.paper_label = "Light · 180 × 120 mm".into();
-        fig.width_mm = 180.0;
-        fig.height_mm = 120.0;
+        fig.layout_rows = 1;
+        fig.layout_cols = 1;
+        fig.panel_gap_x = 12.0;
+        fig.panel_gap_y = 12.0;
+        fig.y_delta = 0.0;
+        fig.stack_offset = 1.2;
+        fig.y_mode = "absolute".into();
+        fig.journal = "Default".into();
+        fig.paper_label = "Light · 100 × 75 mm".into();
+        fig.width_mm = 100.0;
+        fig.height_mm = 75.0;
         fig.dpi = 300;
         fig.x_label = "X".into();
         fig.y_label = "Y".into();
@@ -4043,6 +4513,71 @@ line_width: 2.0,
             EditTarget::FigureXMax => self.start_edit(target, format!("{}", self.active_figure().x_range[1]), true, true),
             EditTarget::FigureYMin => self.start_edit(target, format!("{}", self.active_figure().y_range[0]), true, true),
             EditTarget::FigureYMax => self.start_edit(target, format!("{}", self.active_figure().y_range[1]), true, true),
+            EditTarget::FigureLayoutRows => {
+                self.start_edit(target, self.active_figure().layout_rows.max(1).to_string(), true, true)
+            }
+            EditTarget::FigureLayoutCols => {
+                self.start_edit(target, self.active_figure().layout_cols.max(1).to_string(), true, true)
+            }
+            EditTarget::FigurePanelGapX => {
+                self.start_edit(target, format!("{}", self.active_figure().panel_gap_x), true, true)
+            }
+            EditTarget::FigurePanelGapY => {
+                self.start_edit(target, format!("{}", self.active_figure().panel_gap_y), true, true)
+            }
+            EditTarget::FigureYDelta => {
+                self.start_edit(target, format!("{}", self.active_figure().y_delta), true, true)
+            }
+            EditTarget::FigureStackOffset => {
+                self.start_edit(target, format!("{}", self.active_figure().stack_offset), true, true)
+            }
+            EditTarget::LayerYMode(idx) => {
+                let fig = self.active_figure();
+                let current = fig
+                    .layer_y_modes
+                    .get(*idx)
+                    .filter(|m| !m.trim().is_empty())
+                    .cloned()
+                    .or_else(|| {
+                        fig.panels
+                            .get(*idx)
+                            .map(|p| p.y_mode.clone())
+                            .filter(|m| !m.trim().is_empty())
+                    })
+                    .unwrap_or_else(|| {
+                        if fig.y_mode.trim().is_empty() {
+                            "absolute".into()
+                        } else {
+                            fig.y_mode.clone()
+                        }
+                    });
+                let next = if current.eq_ignore_ascii_case("normalized") {
+                    "absolute"
+                } else {
+                    "normalized"
+                };
+                let idx = *idx;
+                let mode = next.to_string();
+                {
+                    let fig = self.active_figure_mut();
+                    while fig.layer_y_modes.len() <= idx {
+                        fig.layer_y_modes.push("absolute".into());
+                    }
+                    fig.layer_y_modes[idx] = mode.clone();
+                    if let Some(panel) = fig.panels.get_mut(idx) {
+                        panel.y_mode = mode.clone();
+                    }
+                    if idx == 0 || fig.layer_y_modes.len() == 1 {
+                        fig.y_mode = mode.clone();
+                    }
+                }
+                self.bridge_best_effort(
+                    "graph.apply",
+                    json!({"layer": idx, "fields": {"y_mode": mode}}),
+                );
+                self.mark_dirty();
+                self.status_message = Some(format!("Layer {} Y mode → {mode}", idx + 1));
+            }
             EditTarget::AnnotationSize => self.start_edit(target, format!("{}", self.active_figure().annotation.size), true, true),
             EditTarget::AnnotationColor => self.start_edit(target, self.active_figure().annotation.color.clone(), false, true),
             EditTarget::AxisWidth => self.start_edit(target, format!("{}", self.active_figure().axis_width), true, true),
@@ -4124,28 +4659,42 @@ line_width: 2.0,
     }
 
     fn cycle_analysis_select(&mut self, idx: usize, field: &gm_bridge::FormItem) {
+        let numeric_options = |app: &GraphMatrixApp| -> Vec<String> {
+            app.snapshot
+                .worksheet
+                .columns
+                .iter()
+                .filter(|c| c.kind != "Text")
+                .map(|c| format!("{} · {}", c.name, c.units))
+                .collect()
+        };
+        let field_name = |value: &str| -> String {
+            value.split('·').next().unwrap_or("").trim().to_string()
+        };
         let options: Vec<String> = match field.label.as_str() {
             "Sheet" => self
                 .analysis_sheet_targets()
                 .iter()
                 .map(|(b, s)| format!("{b} / {s}"))
                 .collect(),
-            "X column" => self
-                .snapshot
-                .worksheet
-                .columns
-                .iter()
-                .filter(|c| c.kind != "Text")
-                .map(|c| format!("{} · {}", c.name, c.units))
-                .collect(),
-            "Y column" => self
-                .snapshot
-                .worksheet
-                .columns
-                .iter()
-                .filter(|c| c.kind != "Text" && c.name != field.value.split('·').next().unwrap_or("").trim())
-                .map(|c| format!("{} · {}", c.name, c.units))
-                .collect(),
+            "X column" => numeric_options(self),
+            "Y column" => {
+                let x_name = self
+                    .snapshot
+                    .analysis
+                    .form
+                    .iter()
+                    .find(|f| f.label == "X column")
+                    .map(|f| field_name(&f.value))
+                    .unwrap_or_default();
+                numeric_options(self)
+                    .into_iter()
+                    .filter(|opt| field_name(opt) != x_name)
+                    .collect()
+            }
+            "Detect" if self.analysis_tool == "deconv" => {
+                vec!["Gaussian".into(), "Lorentzian".into()]
+            }
             "Detect" => vec![
                 "Prominence & width".into(),
                 "Gaussian".into(),
@@ -4163,25 +4712,91 @@ line_width: 2.0,
                 "Savitzky–Golay (11, 3)".into(),
                 "Moving average · 5".into(),
             ],
-            "Method" if matches!(self.analysis_tool.as_str(), "smooth" | "signals") => vec![
-                "Savitzky–Golay".into(),
-                "Moving Average".into(),
-                "Low-pass Filter".into(),
-                "High-pass Filter".into(),
-                "FFT Spectrum".into(),
+            "Model" => crate::actions::NLS_MODELS
+                .iter()
+                .map(|s| s.to_string())
+                .collect(),
+            "Loss" => vec![
+                "linear".into(),
+                "soft_l1".into(),
+                "huber".into(),
+                "cauchy".into(),
+                "arctan".into(),
             ],
+            "Fit" => vec!["Ordinary least squares".into(), "Through origin".into()],
+            "Summary" => vec![
+                "Full statistics".into(),
+                "Summary table".into(),
+                "Basic".into(),
+            ],
+            "Bins" => vec![
+                "Sturges".into(),
+                "Scott".into(),
+                "Freedman–Diaconis".into(),
+                "Manual / bin count".into(),
+            ],
+            "Window" => vec!["Selected range".into(), "Full range".into()],
+            "Test" => vec!["One-way ANOVA".into(), "Two-sample t-test".into()],
+            "Scope" => vec![
+                "All sheets".into(),
+                "Active sheet".into(),
+                "Current workbook".into(),
+            ],
+            "Method" if self.analysis_tool == "correlate" => {
+                vec!["Pearson".into(), "Spearman".into()]
+            }
+            "Method" if matches!(self.analysis_tool.as_str(), "smooth" | "signals") => {
+                crate::actions::SIGNAL_OPERATIONS
+                    .iter()
+                    .map(|s| s.to_string())
+                    .collect()
+            }
+            "Method" => vec!["Default".into()],
             _ => vec![field.value.clone()],
         };
         if options.is_empty() {
             return;
         }
-        let current = options
+        let next = match options
             .iter()
             .position(|o| o == &field.value)
-            .unwrap_or(0);
-        let next = options[(current + 1) % options.len()].clone();
+            .or_else(|| {
+                options
+                    .iter()
+                    .position(|o| o.eq_ignore_ascii_case(field.value.trim()))
+            }) {
+            Some(current) => options[(current + 1) % options.len()].clone(),
+            None => options[0].clone(),
+        };
         if let Some(item) = self.snapshot.analysis.form.get_mut(idx) {
             item.value = next.clone();
+        }
+        // Keep Y distinct from X when the X selector changes.
+        if field.label == "X column" {
+            let x_name = field_name(&next);
+            let y_name = self
+                .snapshot
+                .analysis
+                .form
+                .iter()
+                .find(|f| f.label == "Y column")
+                .map(|f| field_name(&f.value))
+                .unwrap_or_default();
+            if y_name == x_name {
+                let replacement = numeric_options(self)
+                    .into_iter()
+                    .find(|opt| field_name(opt) != x_name);
+                if let (Some(replacement), Some(y_item)) = (
+                    replacement,
+                    self.snapshot
+                        .analysis
+                        .form
+                        .iter_mut()
+                        .find(|f| f.label == "Y column"),
+                ) {
+                    y_item.value = replacement;
+                }
+            }
         }
         self.status_message = Some(format!("{} → {}", field.label, next));
     }
@@ -4311,6 +4926,73 @@ line_width: 2.0,
                     }
                 }
             }
+            EditTarget::FigureLayoutRows => {
+                if let Ok(v) = text.trim().parse::<u32>() {
+                    let rows = v.clamp(1, 12);
+                    let fig = self.active_figure_mut();
+                    fig.layout_rows = rows;
+                    if fig.graph_type.eq_ignore_ascii_case("grid") {
+                        let cols = fig.layout_cols.max(1);
+                        let needed = (rows * cols) as usize;
+                        while fig.panels.len() < needed {
+                            let mut panel = gm_bridge::FigurePanel::default();
+                            panel.x_range = fig.x_range;
+                            panel.y_range = fig.y_range;
+                            panel.y2_range = fig.y_range;
+                            panel.name = format!("Panel {}", fig.panels.len() + 1);
+                            fig.panels.push(panel);
+                        }
+                    }
+                }
+            }
+            EditTarget::FigureLayoutCols => {
+                if let Ok(v) = text.trim().parse::<u32>() {
+                    let cols = v.clamp(1, 12);
+                    let fig = self.active_figure_mut();
+                    fig.layout_cols = cols;
+                    if fig.graph_type.eq_ignore_ascii_case("grid") {
+                        let rows = fig.layout_rows.max(1);
+                        let needed = (rows * cols) as usize;
+                        while fig.panels.len() < needed {
+                            let mut panel = gm_bridge::FigurePanel::default();
+                            panel.x_range = fig.x_range;
+                            panel.y_range = fig.y_range;
+                            panel.y2_range = fig.y_range;
+                            panel.name = format!("Panel {}", fig.panels.len() + 1);
+                            fig.panels.push(panel);
+                        }
+                    }
+                }
+            }
+            EditTarget::FigurePanelGapX => {
+                if let Ok(v) = text.trim().parse::<f64>() {
+                    if v.is_finite() {
+                        self.active_figure_mut().panel_gap_x = v.clamp(0.0, 50.0);
+                    }
+                }
+            }
+            EditTarget::FigurePanelGapY => {
+                if let Ok(v) = text.trim().parse::<f64>() {
+                    if v.is_finite() {
+                        self.active_figure_mut().panel_gap_y = v.clamp(0.0, 50.0);
+                    }
+                }
+            }
+            EditTarget::FigureYDelta => {
+                if let Ok(v) = text.trim().parse::<f64>() {
+                    if v.is_finite() {
+                        self.active_figure_mut().y_delta = v;
+                    }
+                }
+            }
+            EditTarget::FigureStackOffset => {
+                if let Ok(v) = text.trim().parse::<f64>() {
+                    if v.is_finite() && v > 0.0 {
+                        self.active_figure_mut().stack_offset = v.clamp(0.01, 100.0);
+                    }
+                }
+            }
+            EditTarget::LayerYMode(_) => {}
             EditTarget::AnnotationSize => {
                 if let Ok(v) = text.parse::<f64>() {
                     self.active_figure_mut().annotation.size = v;
@@ -4429,6 +5111,16 @@ line_width: 2.0,
     }
 
     pub(crate) fn commit_edit(&mut self, edit: InlineEdit, cx: &mut Context<Self>) {
+        let layout_target = matches!(
+            edit.target,
+            EditTarget::FigureLayoutRows
+                | EditTarget::FigureLayoutCols
+                | EditTarget::FigurePanelGapX
+                | EditTarget::FigurePanelGapY
+                | EditTarget::FigureYDelta
+                | EditTarget::FigureStackOffset
+                | EditTarget::LayerYMode(_)
+        );
         match &edit.target {
             EditTarget::FigureTitle => {
                 self.bridge_best_effort(
@@ -4488,6 +5180,147 @@ line_width: 2.0,
                     _ => json!({"y_max": edit.text.parse::<f64>().unwrap_or(1.0)}),
                 };
                 self.bridge_best_effort("graph.apply", json!({ "fields": fields }));
+            }
+            EditTarget::FigureLayoutRows | EditTarget::FigureLayoutCols => {
+                let parsed = edit.text.trim().parse::<u32>();
+                let Ok(raw) = parsed else {
+                    if let Ok(original) = edit.original.trim().parse::<u32>() {
+                        let fig = self.active_figure_mut();
+                        if matches!(edit.target, EditTarget::FigureLayoutRows) {
+                            fig.layout_rows = original.clamp(1, 12);
+                        } else {
+                            fig.layout_cols = original.clamp(1, 12);
+                        }
+                    }
+                    self.notify_error("Grid rows/columns must be a whole number (1–12)", cx);
+                    self.editing = None;
+                    return;
+                };
+                let value = raw.clamp(1, 12);
+                {
+                    let fig = self.active_figure_mut();
+                    if matches!(edit.target, EditTarget::FigureLayoutRows) {
+                        fig.layout_rows = value;
+                    } else {
+                        fig.layout_cols = value;
+                    }
+                    if fig.graph_type.eq_ignore_ascii_case("grid") {
+                        let needed = (fig.layout_rows.max(1) * fig.layout_cols.max(1)) as usize;
+                        while fig.panels.len() < needed {
+                            let mut panel = gm_bridge::FigurePanel::default();
+                            panel.x_range = fig.x_range;
+                            panel.y_range = fig.y_range;
+                            panel.y2_range = fig.y_range;
+                            panel.name = format!("Panel {}", fig.panels.len() + 1);
+                            fig.panels.push(panel);
+                        }
+                    }
+                }
+                let (rows, cols) = {
+                    let fig = self.active_figure();
+                    (fig.layout_rows, fig.layout_cols)
+                };
+                self.bridge_best_effort(
+                    "graph.apply",
+                    json!({"fields": {
+                        "layout_rows": rows,
+                        "layout_cols": cols,
+                    }}),
+                );
+                self.status_message = Some(format!("Grid layout → {rows} × {cols}"));
+            }
+            EditTarget::FigurePanelGapX | EditTarget::FigurePanelGapY => {
+                let parsed = edit.text.trim().parse::<f64>();
+                let Some(raw) = parsed.ok().filter(|v| v.is_finite()) else {
+                    if let Ok(original) = edit.original.trim().parse::<f64>() {
+                        let fig = self.active_figure_mut();
+                        if matches!(edit.target, EditTarget::FigurePanelGapX) {
+                            fig.panel_gap_x = original.clamp(0.0, 50.0);
+                        } else {
+                            fig.panel_gap_y = original.clamp(0.0, 50.0);
+                        }
+                    }
+                    self.notify_error("Panel gap must be a number between 0 and 50", cx);
+                    self.editing = None;
+                    return;
+                };
+                let value = raw.clamp(0.0, 50.0);
+                let key = if matches!(edit.target, EditTarget::FigurePanelGapX) {
+                    "panel_gap_x"
+                } else {
+                    "panel_gap_y"
+                };
+                {
+                    let fig = self.active_figure_mut();
+                    if key == "panel_gap_x" {
+                        fig.panel_gap_x = value;
+                    } else {
+                        fig.panel_gap_y = value;
+                    }
+                }
+                self.bridge_best_effort("graph.apply", json!({"fields": {key: value}}));
+                self.status_message = Some(format!("{} → {value:.1}%", if key == "panel_gap_x" { "Panel gap X" } else { "Panel gap Y" }));
+            }
+            EditTarget::FigureYDelta => {
+                let parsed = edit.text.trim().parse::<f64>();
+                let Some(value) = parsed.ok().filter(|v| v.is_finite()) else {
+                    if let Ok(original) = edit.original.trim().parse::<f64>() {
+                        self.active_figure_mut().y_delta = original;
+                    }
+                    self.notify_error("Stack y delta must be a finite number", cx);
+                    self.editing = None;
+                    return;
+                };
+                self.active_figure_mut().y_delta = value;
+                self.bridge_best_effort("graph.apply", json!({"fields": {"y_delta": value}}));
+                self.status_message = Some(format!("Stack y delta → {value}"));
+            }
+            EditTarget::FigureStackOffset => {
+                let parsed = edit.text.trim().parse::<f64>();
+                let Some(value) = parsed.ok().filter(|v| v.is_finite() && *v > 0.0) else {
+                    if let Ok(original) = edit.original.trim().parse::<f64>() {
+                        if original.is_finite() && original > 0.0 {
+                            self.active_figure_mut().stack_offset = original.clamp(0.01, 100.0);
+                        }
+                    }
+                    self.notify_error("Stack pitch must be a positive number", cx);
+                    self.editing = None;
+                    return;
+                };
+                let value = value.clamp(0.01, 100.0);
+                self.active_figure_mut().stack_offset = value;
+                self.bridge_best_effort("graph.apply", json!({"fields": {"stack_offset": value}}));
+                self.status_message = Some(format!("Stack pitch → {value}"));
+            }
+            EditTarget::LayerYMode(idx) => {
+                let mode = match edit.text.trim().to_ascii_lowercase().as_str() {
+                    "normalized" => "normalized",
+                    "absolute" => "absolute",
+                    _ => {
+                        self.notify_error("Y mode must be absolute or normalized", cx);
+                        self.editing = None;
+                        return;
+                    }
+                };
+                let idx = *idx;
+                {
+                    let fig = self.active_figure_mut();
+                    while fig.layer_y_modes.len() <= idx {
+                        fig.layer_y_modes.push("absolute".into());
+                    }
+                    fig.layer_y_modes[idx] = mode.into();
+                    if let Some(panel) = fig.panels.get_mut(idx) {
+                        panel.y_mode = mode.into();
+                    }
+                    if idx == 0 || fig.layer_y_modes.len() == 1 {
+                        fig.y_mode = mode.into();
+                    }
+                }
+                self.bridge_best_effort(
+                    "graph.apply",
+                    json!({"layer": idx, "fields": {"y_mode": mode}}),
+                );
+                self.status_message = Some(format!("Layer {} Y mode → {mode}", idx + 1));
             }
             EditTarget::WorksheetCell(row, col) => {
                 let cell = format!(
@@ -4606,7 +5439,12 @@ line_width: 2.0,
             _ => {}
         }
         self.mark_dirty();
-        let _ = cx;
+        if layout_target && self.bridge.is_some() {
+            let status = self.status_message.clone();
+            if self.refresh_snapshot_from_bridge(cx) {
+                self.status_message = status;
+            }
+        }
     }
 
     pub(crate) fn cancel_edit(&mut self) {

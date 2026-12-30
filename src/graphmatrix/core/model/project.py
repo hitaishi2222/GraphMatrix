@@ -118,6 +118,27 @@ class Project:
                 return item
         return None
 
+    # -- history (attached by GraphMatrixAPI / the editor) -------------------
+    def undo(self) -> bool:
+        stack = getattr(self, "_commands", None)
+        if stack is None:
+            raise RuntimeError("no command history attached to this project")
+        return stack.undo() is not None
+
+    def redo(self) -> bool:
+        stack = getattr(self, "_commands", None)
+        if stack is None:
+            raise RuntimeError("no command history attached to this project")
+        return stack.redo() is not None
+
+    def undo_to(self, step: int) -> dict[str, Any]:
+        """Jump the attached command timeline to node ``step``."""
+        stack = getattr(self, "_commands", None)
+        if stack is None:
+            raise RuntimeError("no command history attached to this project")
+        node = stack.goto(int(step))
+        return {"step": node.id, "label": node.label}
+
     # -- versions ------------------------------------------------------------
     def create_version(self, name: str, note: str = "") -> dict[str, Any]:
         name = name.strip()

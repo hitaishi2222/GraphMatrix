@@ -153,13 +153,42 @@ def serve(
                     }
                 )
                 continue
-            if message.get("method") == "ipc.action_result":
+            method_name = message.get("method")
+            if method_name == "ipc.action_result":
                 params = message.get("params") or {}
                 if ipc is not None:
                     ipc.resolve_action_result(params)
                 write_locked(
                     {"id": message.get("id"), "ok": True, "result": {"ok": True}}
                 )
+                continue
+            if method_name == "console.interrupt":
+                # Handled without runtime_lock so Stop works while a console
+                # execution (which holds runtime_lock) is still running.
+                response = handle_message(registry, message)
+                write_locked(response)
+                continue
+            if method_name in ("console.run", "console.run_script", "macro.run"):
+                runtime._console_started.clear()
+
+                def _run_console(msg: dict[str, Any] = message) -> None:
+                    try:
+                        with runtime_lock:
+                            response = handle_message(registry, msg)
+                        write_locked(response)
+                    except Exception as exc:  # noqa: BLE001
+                        print(
+                            f"graphmatrix.bridge: console write error: {exc}",
+                            file=sys.stderr,
+                            flush=True,
+                        )
+
+                threading.Thread(
+                    target=_run_console, name="gm-console-rpc", daemon=True
+                ).start()
+                # Let the console worker enter the runtime before reading the
+                # next frame, so an immediate interrupt cannot race its start.
+                runtime._console_started.wait(1.0)
                 continue
             with runtime_lock:
                 response = handle_message(registry, message)

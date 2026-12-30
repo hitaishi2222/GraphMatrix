@@ -1,3 +1,4 @@
+#![recursion_limit = "512"]
 //! GraphMatrix native shell: window chrome, workspaces, interactions and
 //! dialogs for the Precision Instrument design system.
 
@@ -463,6 +464,13 @@ pub enum EditTarget {
     FigureXMax,
     FigureYMin,
     FigureYMax,
+    FigureLayoutRows,
+    FigureLayoutCols,
+    FigurePanelGapX,
+    FigurePanelGapY,
+    FigureYDelta,
+    FigureStackOffset,
+    LayerYMode(usize),
     AnnotationSize,
     AnnotationColor,
     AxisWidth,
@@ -505,6 +513,8 @@ pub struct FormField {
     pub label: String,
     pub value: String,
     pub mono: bool,
+    /// Non-empty for select/choice fields; the value is one of these options.
+    pub options: Vec<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -732,6 +742,7 @@ pub struct GraphMatrixApp {
     pub recent_projects: Vec<String>,
     pub recent_dismissed: bool,
     pub bridge: Option<BridgeClient>,
+    pub pending_console: Option<(u64, String)>,
     pub workspace: Workspace,
     pub light: bool,
     pub inspector_open: bool,
@@ -893,6 +904,8 @@ impl GraphMatrixApp {
         cx: &mut Context<Self>,
     ) -> Self {
         let mut snapshot = snapshot;
+        crate::actions::ensure_console_api_refs(&mut snapshot);
+        crate::actions::normalize_snapshot_journals(&mut snapshot);
         let empty_figure = snapshot.figure.clone();
         let figures: Vec<Figure> = if !snapshot.figures.is_empty() {
             let mut figs = snapshot.figures.clone();
@@ -1001,7 +1014,7 @@ impl GraphMatrixApp {
                 available_fonts.push(bundled.to_string());
             }
         }
-        let app = Self {
+        let mut app = Self {
             snapshot,
             figures,
             empty_figure,
@@ -1009,6 +1022,7 @@ impl GraphMatrixApp {
             recent_projects,
             recent_dismissed: false,
             bridge,
+            pending_console: None,
             workspace,
             light: options.light,
             inspector_open: !options.inspector_collapsed,
@@ -1076,6 +1090,19 @@ impl GraphMatrixApp {
             input_key: None,
             input_active: false,
         };
+        if !app.figures.is_empty() {
+            // Keep a truly blank fallback for when the last graph is closed.
+            app.empty_figure = app.blank_figure(0, "");
+        }
+        if app.snapshot.worksheet.column_props.role.trim().is_empty() {
+            let idx = app.snapshot.worksheet.selection.active_col as usize;
+            if let Some(col) = app.snapshot.worksheet.columns.get(idx) {
+                app.snapshot.worksheet.column_props.role =
+                    crate::actions::canonical_column_role(&col.role)
+                        .unwrap_or(if col.role.trim().is_empty() { "-" } else { &col.role })
+                        .to_string();
+            }
+        }
         if app.bridge.is_some() {
             cx.spawn_in(window, async move |this, cx| {
                 loop {
@@ -1666,6 +1693,7 @@ impl GraphMatrixApp {
                             "selected_columns": sel_copy.selected_columns,
                         }),
                     );
+                    self.refresh_linked_selection_snapshot(cx);
                 } else {
                     self.select_cell(new_row, new_col, cx);
                 }

@@ -308,7 +308,7 @@ pub fn render_main_scrolled(
                 .id("ws-formula-apply")
                 .cursor_pointer()
                 .hover(move |s| s.bg(th.accent_soft()))
-                .on_click(click_action(dispatch, "ws.formula.apply"))
+                .on_click(click_action(dispatch, "ws.cell_formula.apply"))
                 .size(px(28.0))
                 .rounded(px(6.0))
                 .bg(th.accent_soft())
@@ -510,18 +510,26 @@ pub fn render_main_scrolled(
     );
 
     // Visible rows.
+    let brushed_rows: std::collections::HashSet<u32> = w.brushed_rows.iter().copied().collect();
     let mut row_els: Vec<AnyElement> = Vec::new();
     for row in &w.rows {
         let r = row.index;
         let row_selected = !sel.column_selection && r >= sel.row_start && r <= sel.row_end;
         let row_header_selected = row_selected && sel.row_start == sel.row_end;
+        let row_brushed = w.linked
+            && (brushed_rows.contains(&r)
+                || (!sel.column_selection && r >= sel.row_start && r <= sel.row_end));
         let r_idx = row.index;
-        let row_num_color = if row_selected {
+        let row_num_color = if row_brushed {
+            th.amber()
+        } else if row_selected {
             th.accent_text()
         } else {
             th.text_muted()
         };
-        let row_num_bg = if row_selected {
+        let row_num_bg = if row_brushed {
+            th.amber_soft()
+        } else if row_selected {
             th.bg_selection_row()
         } else {
             th.bg_row_header()
@@ -624,6 +632,10 @@ pub fn render_main_scrolled(
                     .border(px(1.5))
                     .border_color(th.accent())
                     .font_weight(FontWeight(600.0))
+                    .text_color(th.text_primary());
+            } else if row_brushed {
+                cell = cell
+                    .bg(th.amber_soft())
                     .text_color(th.text_primary());
             } else if tinted {
                 cell = cell
@@ -970,14 +982,25 @@ pub fn render_inspector_with_focus(
                     div()
                         .id("ws-col-type")
                         .cursor_pointer()
-                        .on_click(click_action(dispatch, "ws.col_type"))
+                        .on_click(click_action(dispatch, "ws.col_type_modal"))
                         .flex_1()
                         .child(select_box(
-                            format!(
-                                "{} · {}",
-                                p.kind.chars().next().unwrap_or('Y').to_uppercase(),
-                                p.kind
-                            ),
+                            {
+                                let raw = if p.role.trim().is_empty() {
+                                    w.columns
+                                        .get(w.selection.active_col as usize)
+                                        .map(|c| c.role.clone())
+                                        .unwrap_or_else(|| "-".into())
+                                } else {
+                                    p.role.clone()
+                                };
+                                let role = raw.trim();
+                                if role.is_empty() || role == "Disregard" {
+                                    "-".to_string()
+                                } else {
+                                    role.to_string()
+                                }
+                            },
                             th,
                         )),
                 ),
@@ -1208,7 +1231,7 @@ pub fn render_inspector_with_focus(
                             div()
                                 .id("ws-formula-display")
                                 .cursor_pointer()
-                                .on_click(click_action(dispatch, "ws.field:formula"))
+                                .on_click(click_action(dispatch, "ws.col_formula"))
                                 .rounded(px(6.0))
                                 .border_1()
                                 .border_color(th.border_subtle())

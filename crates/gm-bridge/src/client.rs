@@ -4,7 +4,7 @@ use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError, channel};
 use std::thread;
 use std::time::Duration;
 
@@ -188,16 +188,7 @@ impl BridgeClient {
     }
 
     pub fn request(&mut self, method: &str, params: Value) -> Result<Value, String> {
-        let id = self.next_id;
-        self.next_id += 1;
-        let message = json!({"id": id, "method": method, "params": params});
-        let bytes = serde_json::to_vec(&message).map_err(|e| e.to_string())?;
-        let len = (bytes.len() as u32).to_le_bytes();
-        self.stdin
-            .write_all(&len)
-            .and_then(|_| self.stdin.write_all(&bytes))
-            .and_then(|_| self.stdin.flush())
-            .map_err(|e| format!("write bridge request: {e}"))?;
+        let id = self.send_request(method, params)?;
         let deadline = Duration::from_secs(15);
         loop {
             match self.rx.recv_timeout(deadline) {
@@ -221,6 +212,48 @@ impl BridgeClient {
                 }
                 Err(RecvTimeoutError::Disconnected) => {
                     return Err("bridge sidecar disconnected".into());
+                }
+            }
+        }
+    }
+
+    /// Write a request without waiting for its response. The caller polls with
+    /// [`BridgeClient::poll_response`], which lets the UI keep repainting and
+    /// accept an interrupt (Console Stop) while long-running work is in flight.
+    pub fn send_request(&mut self, method: &str, params: Value) -> Result<u64, String> {
+        let id = self.next_id;
+        self.next_id += 1;
+        let message = json!({"id": id, "method": method, "params": params});
+        let bytes = serde_json::to_vec(&message).map_err(|e| e.to_string())?;
+        let len = (bytes.len() as u32).to_le_bytes();
+        self.stdin
+            .write_all(&len)
+            .and_then(|_| self.stdin.write_all(&bytes))
+            .and_then(|_| self.stdin.flush())
+            .map_err(|e| format!("write bridge request: {e}"))?;
+        Ok(id)
+    }
+
+    /// Non-blocking response check for a request started with `send_request`.
+    pub fn poll_response(&mut self, id: u64) -> Option<Result<Value, String>> {
+        loop {
+            match self.rx.try_recv() {
+                Ok(value) => {
+                    if value.get("id").and_then(Value::as_u64) == Some(id) {
+                        if value.get("ok").and_then(Value::as_bool) == Some(true) {
+                            return Some(Ok(value.get("result").cloned().unwrap_or(Value::Null)));
+                        }
+                        return Some(Err(value
+                            .get("error")
+                            .and_then(Value::as_str)
+                            .unwrap_or("bridge request failed")
+                            .to_string()));
+                    }
+                    self.events.push_back(value);
+                }
+                Err(TryRecvError::Empty) => return None,
+                Err(TryRecvError::Disconnected) => {
+                    return Some(Err("bridge sidecar disconnected".into()));
                 }
             }
         }

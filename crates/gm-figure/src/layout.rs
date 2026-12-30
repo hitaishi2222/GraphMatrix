@@ -420,8 +420,23 @@ impl FigureLayout {
         } else {
             (1, 1)
         };
-        let gap_x = 12.0 * sx;
-        let gap_y = 12.0 * sy;
+        // Panel gaps are percentages of a cell, matching the Python layout.
+        let gap_x_pct = ((fig.panel_gap_x.max(0.0) as f32) / 100.0).min(0.9);
+        let gap_y_pct = ((fig.panel_gap_y.max(0.0) as f32) / 100.0).min(0.9);
+        let base_cell_w = if cols > 1 {
+            ((area.w - gap_x_pct * area.w * (cols as f32 - 1.0) / cols as f32) / cols as f32)
+                .max(24.0)
+        } else {
+            area.w
+        };
+        let base_cell_h = if rows > 1 {
+            ((area.h - gap_y_pct * area.h * (rows as f32 - 1.0) / rows as f32) / rows as f32)
+                .max(24.0)
+        } else {
+            area.h
+        };
+        let gap_x = if cols > 1 { gap_x_pct * base_cell_w } else { 0.0 };
+        let gap_y = if rows > 1 { gap_y_pct * base_cell_h } else { 0.0 };
         // Reserve a per-cell left gutter for Y tick labels/label when there is
         // more than one column, and a bottom gutter for X tick labels/label
         // when rows share the page. Export uses constrained layout for the

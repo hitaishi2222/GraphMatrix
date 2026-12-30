@@ -1951,74 +1951,145 @@ impl GraphMatrixApp {
                     } else {
                         th.border_subtle()
                     };
-                    fields = fields.child(
+                    let is_select = !field.options.is_empty();
+                    let control: AnyElement = if is_select {
                         div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(4.0))
+                            .id(SharedString::from(format!("form-field-{i}")))
+                            .cursor_pointer()
+                            .on_click(on_ui(cx, format!("form.field:{i}")))
                             .child(
                                 div()
+                                    .h(px(30.0))
+                                    .w_full()
+                                    .rounded(px(6.0))
+                                    .border_1()
+                                    .border_color(border)
+                                    .bg(th.bg_input())
+                                    .px(px(9.0))
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .justify_between()
                                     .font_family(FONT_SANS)
-                                    .text_size(px(10.5))
-                                    .text_color(th.text_secondary())
-                                    .child(field.label.clone()),
+                                    .text_size(px(11.5))
+                                    .text_color(th.text_primary())
+                                    .child(field.value.clone())
+                                    .child(icon("chevrons-up-down", 13.0, th.text_tertiary())),
                             )
-                            .child(
-                                div()
-                                    .id(SharedString::from(format!("form-field-{i}")))
-                                    .cursor_pointer()
-                                    .on_click(on_ui(cx, format!("form.field:{i}")))
-                                    .child({
-                                        let value_el: AnyElement = if active {
-                                            gm_ui::active_input(
-                                                &self.text_input,
-                                                th,
-                                                field.mono,
-                                                11.5,
-                                            )
-                                            .into_any_element()
+                            .into_any_element()
+                    } else {
+                        div()
+                            .id(SharedString::from(format!("form-field-{i}")))
+                            .cursor_pointer()
+                            .on_click(on_ui(cx, format!("form.field:{i}")))
+                            .child({
+                                let value_el: AnyElement = if active {
+                                    gm_ui::active_input(
+                                        &self.text_input,
+                                        th,
+                                        field.mono,
+                                        11.5,
+                                    )
+                                    .into_any_element()
+                                } else {
+                                    div()
+                                        .flex()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap(px(1.0))
+                                        .whitespace_nowrap()
+                                        .child(if field.value.is_empty() {
+                                            "—".to_string()
                                         } else {
-                                            div()
-                                                .flex()
-                                                .flex_row()
-                                                .items_center()
-                                                .gap(px(1.0))
-                                                .whitespace_nowrap()
-                                                .child(if field.value.is_empty() {
-                                                    "—".to_string()
-                                                } else {
-                                                    field.value.clone()
-                                                })
-                                                .into_any_element()
-                                        };
-                                        div()
-                                            .h(px(30.0))
-                                            .w_full()
-                                            .rounded(px(6.0))
-                                            .border_1()
-                                            .border_color(border)
-                                            .bg(th.bg_input())
-                                            .px(px(9.0))
-                                            .flex()
-                                            .flex_row()
-                                            .items_center()
-                                            .font_family(if field.mono {
-                                                FONT_MONO
-                                            } else {
-                                                FONT_SANS
-                                            })
-                                            .text_size(px(11.5))
-                                            .text_color(if field.value.is_empty() {
-                                                th.text_tertiary()
-                                            } else {
-                                                th.text_primary()
-                                            })
-                                            .whitespace_nowrap()
-                                            .overflow_hidden()
-                                            .child(value_el)
-                                    }),
-                            ),
-                    );
+                                            field.value.clone()
+                                        })
+                                        .into_any_element()
+                                };
+                                div()
+                                    .h(px(30.0))
+                                    .w_full()
+                                    .rounded(px(6.0))
+                                    .border_1()
+                                    .border_color(border)
+                                    .bg(th.bg_input())
+                                    .px(px(9.0))
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .font_family(if field.mono {
+                                        FONT_MONO
+                                    } else {
+                                        FONT_SANS
+                                    })
+                                    .text_size(px(11.5))
+                                    .text_color(if field.value.is_empty() {
+                                        th.text_tertiary()
+                                    } else {
+                                        th.text_primary()
+                                    })
+                                    .whitespace_nowrap()
+                                    .overflow_hidden()
+                                    .child(value_el)
+                            })
+                            .into_any_element()
+                    };
+                    let mut field_el = div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.0))
+                        .child(
+                            div()
+                                .font_family(FONT_SANS)
+                                .text_size(px(10.5))
+                                .text_color(th.text_secondary())
+                                .child(field.label.clone()),
+                        )
+                        .child(control);
+                    if is_select {
+                        let mut choices = div()
+                            .flex()
+                            .flex_row()
+                            .flex_wrap()
+                            .gap(px(4.0));
+                        for (opt_idx, option) in field.options.iter().enumerate() {
+                            let selected = option == &field.value;
+                            choices = choices.child(
+                                div()
+                                    .id(SharedString::from(format!(
+                                        "form-choice-{i}-{opt_idx}"
+                                    )))
+                                    .cursor_pointer()
+                                    .on_click(on_ui(cx, format!("form.pick:{i}:{opt_idx}")))
+                                    .h(px(23.0))
+                                    .px(px(7.0))
+                                    .rounded(px(5.0))
+                                    .border_1()
+                                    .border_color(if selected {
+                                        th.accent()
+                                    } else {
+                                        th.border_subtle()
+                                    })
+                                    .bg(if selected {
+                                        th.accent_soft()
+                                    } else {
+                                        th.bg_card()
+                                    })
+                                    .flex()
+                                    .items_center()
+                                    .font_family(FONT_SANS)
+                                    .text_size(px(10.0))
+                                    .font_weight(FontWeight(if selected { 600.0 } else { 400.0 }))
+                                    .text_color(if selected {
+                                        th.accent_text()
+                                    } else {
+                                        th.text_secondary()
+                                    })
+                                    .child(option.clone()),
+                            );
+                        }
+                        field_el = field_el.child(choices);
+                    }
+                    fields = fields.child(field_el);
                 }
                 let submit_label = match form.action {
                     FormAction::OpenProject => "Open project",

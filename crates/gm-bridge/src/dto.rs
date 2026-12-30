@@ -162,6 +162,18 @@ fn default_layer_count() -> u32 {
     1
 }
 
+fn default_panel_gap() -> f64 {
+    12.0
+}
+
+fn default_stack_offset() -> f64 {
+    1.2
+}
+
+fn default_y_mode() -> String {
+    "absolute".into()
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct View3D {
     #[serde(default = "default_view_azimuth")]
@@ -218,6 +230,18 @@ pub struct Figure {
     pub layout_rows: u32,
     #[serde(default)]
     pub layout_cols: u32,
+    #[serde(default = "default_panel_gap")]
+    pub panel_gap_x: f64,
+    #[serde(default = "default_panel_gap")]
+    pub panel_gap_y: f64,
+    #[serde(default)]
+    pub y_delta: f64,
+    #[serde(default = "default_stack_offset")]
+    pub stack_offset: f64,
+    #[serde(default = "default_y_mode")]
+    pub y_mode: String,
+    #[serde(default, rename = "y_modes", alias = "layer_y_modes")]
+    pub layer_y_modes: Vec<String>,
     #[serde(default)]
     pub panels: Vec<FigurePanel>,
     #[serde(default)]
@@ -356,6 +380,8 @@ pub struct FigurePanel {
     pub show_minor_ticks: bool,
     #[serde(default)]
     pub reflines: Vec<RefLine>,
+    #[serde(default = "default_y_mode")]
+    pub y_mode: String,
 }
 
 impl Default for FigurePanel {
@@ -381,6 +407,7 @@ impl Default for FigurePanel {
             axis_width: default_axis_width(),
             show_minor_ticks: true,
             reflines: Vec::new(),
+            y_mode: default_y_mode(),
         }
     }
 }
@@ -449,6 +476,8 @@ pub struct Plot {
     #[serde(default)]
     pub points: Vec<[f64; 2]>,
     #[serde(default)]
+    pub brushed_points: Vec<[f64; 2]>,
+    #[serde(default)]
     pub hidden: bool,
     #[serde(default)]
     pub fill: bool,
@@ -481,6 +510,7 @@ impl Default for Plot {
             xerr: Vec::new(),
             grid: None,
             points: Vec::new(),
+            brushed_points: Vec::new(),
             hidden: false,
             fill: false,
             fill_opacity: default_plot_fill_opacity(),
@@ -561,6 +591,8 @@ pub struct Worksheet {
     #[serde(default)]
     pub linked: bool,
     #[serde(default)]
+    pub brushed_rows: Vec<u32>,
+    #[serde(default)]
     pub numeric_count: u32,
     #[serde(default)]
     pub formula_count: u32,
@@ -620,6 +652,8 @@ pub struct Row {
 pub struct ColumnProps {
     #[serde(default)]
     pub name: String,
+    #[serde(default)]
+    pub role: String,
     #[serde(default)]
     pub kind: String,
     #[serde(default)]

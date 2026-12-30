@@ -148,11 +148,24 @@ def deconvolve_auto(
     *,
     max_peaks: int = 4,
     kind: str = "gaussian",
+    prominence: float | None = None,
+    distance: int | None = None,
+    width: float | None = None,
 ) -> AnalysisResult:
-    """Detect peaks, then deconvolve the most prominent ``max_peaks`` of them."""
+    """Detect peaks, then deconvolve the most prominent ``max_peaks`` of them.
+
+    ``prominence``, ``distance`` and ``width`` are forwarded to peak detection
+    (same meaning as :func:`peaks.find_peaks_result`).
+    """
     from . import peaks as peaks_module
 
-    found = peaks_module.find_peaks_result(x, y)
+    found = peaks_module.find_peaks_result(
+        x,
+        y,
+        prominence=prominence,
+        distance=distance,
+        width=width,
+    )
     table = found.tables.get("Peaks", [])
     candidates: list[tuple[float, float]] = []
     for row in table:

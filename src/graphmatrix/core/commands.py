@@ -724,6 +724,7 @@ class ApplyJournalPresetCommand(Command):
         from .journals import apply_journal_preset
 
         self._old_preset = self._graph.journal_preset
+        self._old_layout = copy.deepcopy(getattr(self._graph, "layout", {}))
         self._old_plots = [
             (spec, float(spec.line_width), float(spec.symbol_size))
             for layer in self._graph.layers
@@ -733,9 +734,15 @@ class ApplyJournalPresetCommand(Command):
 
     def undo(self) -> None:
         self._graph.journal_preset = self._old_preset
+        self._graph.layout = copy.deepcopy(getattr(self, "_old_layout", {}))
         for spec, line_width, symbol_size in self._old_plots:
             spec.line_width = line_width
             spec.symbol_size = symbol_size
+
+    def to_script(self) -> str | None:
+        return (
+            f"api.set_property({self._graph.name!r}, 'journal_preset', {self._name!r})"
+        )
 
 
 class SetColumnDataCommand(Command):

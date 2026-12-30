@@ -114,6 +114,38 @@ def journal_names() -> list[str]:
     return list(JOURNAL_PRESETS)
 
 
+def _normalize_preset_key(name: str) -> str:
+    text = str(name or "").strip().lower()
+    text = text.replace("–", "-").replace("—", "-").replace("·", " ")
+    text = text.replace("_", " ").replace("(", " ").replace(")", " ")
+    text = " ".join(text.split())
+    # Accept common display spellings such as "Nature · 1 column".
+    text = text.replace("1 column", "single column").replace(
+        "2 column", "double column"
+    )
+    text = " ".join(text.split())
+    return text
+
+
+def canonical_preset_name(name: str | None) -> str | None:
+    """Return the canonical preset name, tolerating case/spacing variants.
+
+    Returns ``None`` when ``name`` is not one of the core presets (so callers
+    can reject stale picker entries instead of silently falling back).
+    """
+    raw = str(name or "").strip()
+    if not raw:
+        return "Default"
+    for preset_name in JOURNAL_PRESETS:
+        if preset_name == raw:
+            return preset_name
+    key = _normalize_preset_key(raw)
+    for preset_name in JOURNAL_PRESETS:
+        if _normalize_preset_key(preset_name) == key:
+            return preset_name
+    return None
+
+
 def preset(name: str) -> dict[str, float]:
     """Return a preset by name, falling back to ``Default`` for unknown names."""
     return JOURNAL_PRESETS.get(name, JOURNAL_PRESETS["Default"])
@@ -125,8 +157,16 @@ def apply_journal_preset(graph: Graph, name: str) -> dict[str, float]:
     Line widths and symbol sizes are set to the preset's absolute values, so applying
     a preset twice is idempotent (unlike scaling, which would compound).
     """
-    settings = preset(name)
-    graph.journal_preset = name if name in JOURNAL_PRESETS else ""
+    canonical = canonical_preset_name(name)
+    settings = preset(canonical) if canonical is not None else preset("Default")
+    graph.journal_preset = canonical if canonical in JOURNAL_PRESETS else ""
+    layout = getattr(graph, "layout", None)
+    if not isinstance(layout, dict):
+        layout = {}
+        graph.layout = layout
+    layout["width_mm"] = float(settings["width_mm"])
+    layout["height_mm"] = float(settings["height_mm"])
+    layout["dpi"] = int(settings["dpi"])
     for layer in graph.layers:
         for spec in layer.plots:
             spec.line_width = float(settings["line_width"])
@@ -160,6 +200,7 @@ def export_rcparams(preset_name: str) -> dict[str, Any]:
 __all__ = [
     "JOURNAL_PRESETS",
     "apply_journal_preset",
+    "canonical_preset_name",
     "export_rcparams",
     "figure_size",
     "journal_names",

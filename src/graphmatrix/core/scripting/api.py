@@ -7,6 +7,7 @@ and recordable.
 
 from __future__ import annotations
 
+import contextlib
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -14,11 +15,36 @@ from typing import Any
 import numpy as np
 
 from ..commands import (
+    AddAnnotationCommand,
     AddColumnCommand,
+    AddGraphCommand,
+    AddLayerCommand,
+    AddReferenceLineCommand,
     AddWorkbookCommand,
     AddWorksheetCommand,
     Command,
     CommandStack,
+    DeleteRowsCommand,
+    InsertRowsCommand,
+    MoveLayerCommand,
+    RemoveAnnotationCommand,
+    RemoveColumnCommand,
+    RemoveGraphCommand,
+    RemoveLayerCommand,
+    RemovePlotCommand,
+    RemoveReferenceLineCommand,
+    RemoveWorkbookCommand,
+    RemoveWorksheetCommand,
+    RenameColumnCommand,
+    RenameWorkbookCommand,
+    RenameWorksheetCommand,
+    ReorderColumnsCommand,
+    SetAttributesCommand,
+    SetCellsCommand,
+    SetCellValueCommand,
+    SetColumnDataCommand,
+    SetColumnInfoCommand,
+    SetReferenceLineFieldsCommand,
 )
 from ..io.importer import import_file
 from ..model import (
@@ -44,6 +70,9 @@ class GraphMatrixAPI:
     def __init__(self, project: Project, commands: CommandStack | None = None) -> None:
         self.project = project
         self.commands = commands
+        if commands is not None:
+            with contextlib.suppress(Exception):
+                project._commands = commands
 
     # -- infrastructure ------------------------------------------------------
     def _push(self, command: Command) -> Command:
@@ -51,6 +80,35 @@ class GraphMatrixAPI:
             return self.commands.push(command)
         command.execute()
         return command
+
+    def undo(self, steps: int = 1) -> int:
+        """Undo ``steps`` commands on the command stack; returns how many."""
+        if self.commands is None:
+            return 0
+        done = 0
+        for _ in range(max(0, int(steps))):
+            if self.commands.undo() is None:
+                break
+            done += 1
+        return done
+
+    def redo(self, steps: int = 1) -> int:
+        """Redo ``steps`` commands on the command stack; returns how many."""
+        if self.commands is None:
+            return 0
+        done = 0
+        for _ in range(max(0, int(steps))):
+            if self.commands.redo() is None:
+                break
+            done += 1
+        return done
+
+    def undo_to(self, step: int) -> dict[str, Any]:
+        """Jump the command timeline to the node with id ``step``."""
+        if self.commands is None:
+            raise RuntimeError("this API has no command history")
+        node = self.commands.goto(int(step))
+        return {"step": node.id, "label": node.label}
 
     def sheet(self, source: str) -> Worksheet:
         """Resolve "Book/Sheet" (or a unique sheet name) to a Worksheet."""
@@ -98,6 +156,42 @@ class GraphMatrixAPI:
         self._push(AddWorksheetCommand(book, sheet))
         return sheet
 
+    def remove_workbook(self, name: str) -> dict[str, Any]:
+        book = self.project.workbook(name)
+        if book is None:
+            raise KeyError(f"no workbook {name!r}")
+        self._push(RemoveWorkbookCommand(self.project, book))
+        return {"removed": name}
+
+    def remove_worksheet(self, source: str) -> dict[str, Any]:
+        book, sheet = self._book_and_sheet(source)
+        self._push(RemoveWorksheetCommand(book, sheet))
+        return {"removed": sheet.name}
+
+    def remove_graph(self, name: str) -> dict[str, Any]:
+        graph = self.graph(name)
+        self._push(RemoveGraphCommand(self.project, graph))
+        return {"removed": name}
+
+    def _book_and_sheet(self, source: str):
+        if "/" in source:
+            book_name, sheet_name = source.split("/", 1)
+            book = self.project.workbook(book_name)
+            if book is not None:
+                sheet = book.sheet(sheet_name)
+                if sheet is not None:
+                    return book, sheet
+        for book in self.project.workbooks:
+            sheet = book.sheet(source)
+            if sheet is not None:
+                return book, sheet
+        raise KeyError(f"no worksheet {source!r}")
+
+    def qualified_source(self, source: str) -> str:
+        """Canonical ``Book/Sheet`` source string for a sheet reference."""
+        _book, sheet = self._book_and_sheet(source)
+        return self.project.source_for(sheet)
+
     def add_column(
         self,
         source: str,
@@ -110,6 +204,7 @@ class GraphMatrixAPI:
         mask: Sequence[bool] | None = None,
         formula: str = "",
         decimal: int | None = None,
+        index: int | None = None,
     ) -> Column:
         sheet = self.sheet(source)
         column = Column(
@@ -122,7 +217,14 @@ class GraphMatrixAPI:
             decimal=decimal,
             mask=mask,
         )
-        self._push(AddColumnCommand(sheet, column, source=source))
+        self._push(
+            AddColumnCommand(
+                sheet,
+                column,
+                index=index,
+                source=self.project.source_for(sheet) or source,
+            )
+        )
         return column
 
     def add_graph(
@@ -229,6 +331,10 @@ class GraphMatrixAPI:
         y_axis: str = "left",
         yerr: str = "",
         xerr: str = "",
+        color: str = "",
+        symbol: str = "o",
+        line_style: str = "solid",
+        line_width: float = 2.0,
     ) -> PlotSpec:
         """Add a series to a graph; ``panel`` is 1-based."""
         from .graphs import add_plot as _add
@@ -248,11 +354,278 @@ class GraphMatrixAPI:
             xerr=xerr,
             z=z,
             cmap=cmap,
+            color=color,
+            symbol=symbol,
+            line_style=line_style,
+            line_width=line_width,
             strict=False,
         )
         graph = self.graph(graph_name)
         layer = graph.layers[min(panel, len(graph.layers)) - 1]
         return layer.plots[-1]
+
+    # -- low-level editing helpers (used by recorded macros) ----------------
+    def add_graph_from_dict(self, payload: dict[str, Any]) -> Graph:
+        graph = Graph.from_dict(payload)
+        self._push(AddGraphCommand(self.project, graph))
+        return graph
+
+    def add_layer(
+        self, graph_name: str, name: str | None = None, *, index: int | None = None
+    ) -> Layer:
+        graph = self.graph(graph_name)
+        layer = Layer(name or f"Layer {len(graph.layers) + 1}")
+        self._push(AddLayerCommand(graph, layer))
+        if index is not None:
+            current = graph.layers.index(layer)
+            target = max(0, min(int(index), len(graph.layers) - 1))
+            if target != current:
+                self._push(MoveLayerCommand(graph, current, target))
+        return layer
+
+    def remove_layer(self, graph_name: str, index: int) -> dict[str, Any]:
+        graph = self.graph(graph_name)
+        idx = max(0, min(int(index), len(graph.layers) - 1))
+        self._push(RemoveLayerCommand(graph, graph.layers[idx]))
+        return {"removed": idx}
+
+    def move_layer(
+        self, graph_name: str, from_index: int, to_index: int
+    ) -> dict[str, Any]:
+        graph = self.graph(graph_name)
+        self._push(MoveLayerCommand(graph, int(from_index), int(to_index)))
+        return {"from": int(from_index), "to": int(to_index)}
+
+    def rename_column(self, source: str, old: str, new: str) -> Column:
+        _book, sheet = self._book_and_sheet(source)
+        column = sheet.column(old)
+        if column is None:
+            raise KeyError(f"no column {old!r} in {source!r}")
+        self._push(RenameColumnCommand(self.project, sheet, column, new))
+        return column
+
+    def set_column_info(self, source: str, column: str, **fields: Any) -> Column:
+        _book, sheet = self._book_and_sheet(source)
+        col = sheet.column(column)
+        if col is None:
+            raise KeyError(f"no column {column!r} in {source!r}")
+        if "name" in fields and fields["name"] != col.name:
+            new_name = str(fields.pop("name"))
+            self._push(RenameColumnCommand(self.project, sheet, col, new_name))
+        if fields:
+            coerced = dict(fields)
+            if "col_type" in coerced:
+                coerced["col_type"] = ColumnType(coerced["col_type"])
+            self._push(SetColumnInfoCommand(sheet, col, **coerced))
+        return col
+
+    def set_column_data(self, source: str, column: str, data: Sequence[Any]) -> Column:
+        _book, sheet = self._book_and_sheet(source)
+        col = sheet.column(column)
+        if col is None:
+            raise KeyError(f"no column {column!r} in {source!r}")
+        self._push(SetColumnDataCommand(col, data))
+        return col
+
+    def remove_column(self, source: str, column: str) -> dict[str, Any]:
+        _book, sheet = self._book_and_sheet(source)
+        col = sheet.column(column)
+        if col is None:
+            raise KeyError(f"no column {column!r} in {source!r}")
+        self._push(RemoveColumnCommand(sheet, col))
+        return {"removed": column}
+
+    def rename_workbook(self, old: str, new: str) -> Workbook:
+        book = self.project.workbook(old)
+        if book is None:
+            raise KeyError(f"no workbook {old!r}")
+        self._push(RenameWorkbookCommand(self.project, book, new))
+        return book
+
+    def rename_worksheet(self, *args: Any) -> Worksheet:
+        if len(args) == 3:
+            book_name, old, new = (str(a) for a in args)
+            book = self.project.workbook(book_name)
+            if book is None:
+                raise KeyError(f"no workbook {book_name!r}")
+            sheet = book.sheet(old)
+            if sheet is None:
+                raise KeyError(f"no worksheet {book_name}/{old}")
+        elif len(args) == 2:
+            source, new = str(args[0]), str(args[1])
+            book, sheet = self._book_and_sheet(source)
+        else:
+            raise TypeError(
+                "rename_worksheet expects (book, old, new) or (source, new)"
+            )
+        self._push(RenameWorksheetCommand(self.project, book, sheet, new))
+        return sheet
+
+    def reorder_columns(self, source: str, order: Sequence[str]) -> list[str]:
+        _book, sheet = self._book_and_sheet(source)
+        columns = []
+        for name in order:
+            col = sheet.column(name)
+            if col is None:
+                raise KeyError(f"no column {name!r} in {source!r}")
+            columns.append(col)
+        if len(columns) == sheet.num_columns:
+            self._push(ReorderColumnsCommand(sheet, columns))
+        return sheet.column_names
+
+    def set_cells(
+        self,
+        source: str,
+        row: int,
+        col: int,
+        values: Sequence[Sequence[Any]],
+        column_names: Sequence[str] | None = None,
+    ) -> dict[str, Any]:
+        _book, sheet = self._book_and_sheet(source)
+        self._push(SetCellsCommand(sheet, int(row), int(col), values, column_names))
+        return {"row": int(row), "col": int(col), "rows": len(values)}
+
+    def set_cell(self, source: str, row: int, col: int, value: Any) -> dict[str, Any]:
+        _book, sheet = self._book_and_sheet(source)
+        self._push(SetCellValueCommand(sheet, int(row), int(col), value))
+        return {"row": int(row), "col": int(col)}
+
+    def insert_rows(self, source: str, index: int, count: int = 1) -> dict[str, Any]:
+        _book, sheet = self._book_and_sheet(source)
+        self._push(InsertRowsCommand(sheet, int(index), int(count)))
+        return {"index": int(index), "count": int(count)}
+
+    def delete_rows(self, source: str, index: int, count: int = 1) -> dict[str, Any]:
+        _book, sheet = self._book_and_sheet(source)
+        self._push(DeleteRowsCommand(sheet, int(index), int(count)))
+        return {"index": int(index), "count": int(count)}
+
+    def update_plot(
+        self, graph_name: str, panel: int, index: int, **fields: Any
+    ) -> PlotSpec:
+        graph = self.graph(graph_name)
+        layer = graph.layers[max(0, min(int(panel) - 1, len(graph.layers) - 1))]
+        spec = layer.plots[int(index)]
+        label = str(fields.pop("_label", "Edit Plot"))
+        if fields:
+            self._push(SetAttributesCommand(spec, label, **fields))
+        return spec
+
+    def remove_plot(self, graph_name: str, panel: int, index: int) -> dict[str, Any]:
+        graph = self.graph(graph_name)
+        layer = graph.layers[max(0, min(int(panel) - 1, len(graph.layers) - 1))]
+        spec = layer.plots[int(index)]
+        self._push(RemovePlotCommand(graph, layer, spec))
+        return {"removed": int(index)}
+
+    def add_annotation(
+        self, graph_name: str, text: str = "", **fields: Any
+    ) -> Annotation:
+        graph = self.graph(graph_name)
+        annotation = Annotation(
+            text=text,
+            x=float(fields.get("x", 0.05)),
+            y=float(fields.get("y", 0.95)),
+            color=str(fields.get("color", "#000000")),
+            size=float(fields.get("size", 11.0)),
+            bold=bool(fields.get("bold", False)),
+            leader=bool(fields.get("leader", False)),
+            leader_x=fields.get("leader_x"),
+            leader_y=fields.get("leader_y"),
+        )
+        self._push(AddAnnotationCommand(graph, annotation))
+        return annotation
+
+    def remove_annotation(self, graph_name: str, index: int) -> dict[str, Any]:
+        graph = self.graph(graph_name)
+        annotation = graph.annotations[int(index)]
+        self._push(RemoveAnnotationCommand(graph, annotation))
+        return {"removed": int(index)}
+
+    def add_reference_line(
+        self,
+        graph_name: str,
+        orientation: str = "h",
+        position: float = 0.0,
+        *,
+        label: str = "",
+        color: str = "#888888",
+        width: float = 1.5,
+        line_style: str = "dash",
+        panel: int = 1,
+    ) -> ReferenceLine:
+        graph = self.graph(graph_name)
+        layer = graph.layers[max(0, min(int(panel) - 1, len(graph.layers) - 1))]
+        line = ReferenceLine(
+            orientation=orientation,
+            position=float(position),
+            color=color,
+            width=float(width),
+            line_style=line_style,
+            label=label,
+        )
+        self._push(AddReferenceLineCommand(layer, line))
+        return line
+
+    def remove_reference_line(
+        self, graph_name: str, index: int, panel: int = 1
+    ) -> dict[str, Any]:
+        graph = self.graph(graph_name)
+        layer = graph.layers[max(0, min(int(panel) - 1, len(graph.layers) - 1))]
+        line = layer.ref_lines[int(index)]
+        self._push(RemoveReferenceLineCommand(layer, line))
+        return {"removed": int(index)}
+
+    def update_reference_line(
+        self, graph_name: str, index: int, panel: int = 1, **fields: Any
+    ) -> ReferenceLine:
+        graph = self.graph(graph_name)
+        layer = graph.layers[max(0, min(int(panel) - 1, len(graph.layers) - 1))]
+        line = layer.ref_lines[int(index)]
+        fields.pop("_label", None)
+        self._push(SetReferenceLineFieldsCommand(line, **fields))
+        return line
+
+    def set_attributes(
+        self, kind: str, ref: Any, fields: dict[str, Any], *, label: str = "Edit"
+    ) -> Any:
+        """Set attributes on a model object identified by ``ref``.
+
+        ``kind`` is one of ``graph``, ``layer``, ``plot``, ``annotation``,
+        ``column`` or ``refline``; ``ref`` is resolved against the live project.
+        """
+        kind = kind.strip().lower()
+        if kind == "graph":
+            target = self.graph(str(ref))
+        elif kind == "layer":
+            graph = self.graph(str(ref[0]))
+            target = graph.layers[int(ref[1])]
+        elif kind == "plot":
+            graph = self.graph(str(ref[0]))
+            target = graph.layers[int(ref[1])].plots[int(ref[2])]
+        elif kind == "annotation":
+            graph = self.graph(str(ref[0]))
+            target = graph.annotations[int(ref[1])]
+        elif kind == "column":
+            _book, sheet = self._book_and_sheet(str(ref[0]))
+            target = sheet.column(str(ref[1]))
+            if target is None:
+                raise KeyError(f"no column {ref[1]!r} in {ref[0]!r}")
+        elif kind == "refline":
+            graph = self.graph(str(ref[0]))
+            target = graph.layers[int(ref[1])].ref_lines[int(ref[2])]
+        else:
+            raise ValueError(f"unknown attribute target kind {kind!r}")
+        coerced = dict(fields)
+        if "col_type" in coerced:
+            coerced["col_type"] = ColumnType(coerced["col_type"])
+        if kind == "column" and "name" in coerced:
+            new_name = str(coerced.pop("name"))
+            _book, sheet = self._book_and_sheet(str(ref[0]))
+            self._push(RenameColumnCommand(self.project, sheet, target, new_name))
+        if coerced:
+            self._push(SetAttributesCommand(target, label, **coerced))
+        return target
 
     # -- data ----------------------------------------------------------------
     def import_data(self, path: str, *, book_name: str | None = None) -> Workbook:

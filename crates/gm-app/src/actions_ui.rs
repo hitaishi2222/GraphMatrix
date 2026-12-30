@@ -47,7 +47,7 @@ fn analysis_form_for(id: &str, app: &GraphMatrixApp) -> Vec<gm_bridge::FormItem>
         item("section", "METHOD", "", ""),
     ];
     match id {
-        "peaks" | "deconv" => {
+        "peaks" => {
             form.push(item("select", "Detect", "Prominence & width", ""));
             form.push(item("select", "Baseline", "SNIP · 32 pts", ""));
             form.push(item("select", "Smoothing", "Savitzky–Golay (11, 3)", ""));
@@ -57,25 +57,35 @@ fn analysis_form_for(id: &str, app: &GraphMatrixApp) -> Vec<gm_bridge::FormItem>
             form.push(item("number", "Min width", "0.10", "s"));
             form.push(item("number", "Max peaks", "8", "peaks"));
         }
+        "deconv" => {
+            form.push(item("select", "Detect", "Gaussian", ""));
+            form.push(item("section", "PARAMETERS", "", ""));
+            form.push(item("number", "Prominence", "0.08", "a.u."));
+            form.push(item("number", "Min distance", "6", "pts"));
+            form.push(item("number", "Min width", "0.10", "s"));
+            form.push(item("number", "Max peaks", "4", "peaks"));
+        }
         "linear" => {
             form.push(item("select", "Fit", "Ordinary least squares", ""));
             form.push(item("section", "PARAMETERS", "", ""));
             form.push(item("number", "Confidence", "0.95", "level"));
         }
         "nls" => {
-            form.push(item("select", "Model", "pseudo-Voigt", ""));
+            form.push(item("select", "Model", "Pseudo-Voigt", ""));
             form.push(item("select", "Loss", "linear", ""));
             form.push(item("section", "PARAMETERS", "", ""));
             form.push(item("number", "Max iterations", "200", "iter"));
         }
         "smooth" | "signals" => {
-            form.push(item("select", "Method", "Savitzky–Golay", ""));
+            form.push(item("select", "Method", "Smooth (Savitzky-Golay)", ""));
             form.push(item("section", "PARAMETERS", "", ""));
             form.push(item("number", "Window", "11", "pts"));
             form.push(item("number", "Order", "3", "poly"));
+            form.push(item("number", "Cutoff", "1.0", "Hz"));
+            form.push(item("number", "Points", "200", "pts"));
         }
         "describe" => {
-            form.push(item("select", "Summary", "Full statistics", ""));
+            form.push(item("fixed", "Summary", "Full statistics", ""));
             form.push(item("section", "PARAMETERS", "", ""));
             form.push(item("number", "Quantiles", "4", "q"));
         }
@@ -299,6 +309,10 @@ impl GraphMatrixApp {
                 self.dragging = None;
                 self.space_held = false;
                 self.editing = None;
+                if ws == Workspace::Timeline {
+                    self.refresh_snapshot_from_bridge(cx);
+                    self.workspace = Workspace::Timeline;
+                }
             }
             Act::Tool(tool) => {
                 self.active_tool = tool;
@@ -346,14 +360,7 @@ impl GraphMatrixApp {
             }
             Act::NewGraph => self.new_graph(cx),
             Act::GraphType(idx) => {
-                let ids = [
-                    "simple",
-                    "stack",
-                    "stack-line",
-                    "double-y",
-                    "x-twin",
-                    "grid",
-                ];
+                let ids = crate::actions::GRAPH_TYPE_IDS;
                 if let Some(id) = ids.get(idx) {
                     self.push_undo();
                     self.active_figure_mut().graph_type = (*id).to_string();
@@ -625,7 +632,8 @@ impl GraphMatrixApp {
                                     label: "Project path".into(),
                                     value: this.snapshot.project.path.clone(),
                                     mono: true,
-                                }],
+                options: Vec::new(),
+            }],
                                 active: 0,
                                 action: FormAction::OpenProject,
                                 result: None,
@@ -804,12 +812,14 @@ impl GraphMatrixApp {
                             label: "Template name".into(),
                             value: self.active_figure().title.clone(),
                             mono: false,
-                        },
+                options: Vec::new(),
+            },
                         FormField {
                             label: "Path".into(),
                             value: "style.gmtemplate".into(),
                             mono: true,
-                        },
+                options: Vec::new(),
+            },
                     ],
                     active: 0,
                     action: FormAction::TemplateSave,
@@ -824,7 +834,8 @@ impl GraphMatrixApp {
                         label: "Template path".into(),
                         value: "style.gmtemplate".into(),
                         mono: true,
-                    }],
+                options: Vec::new(),
+            }],
                     active: 0,
                     action: FormAction::TemplateApply,
                     result: None,
@@ -833,17 +844,7 @@ impl GraphMatrixApp {
             Act::OpenJournalPicker => self.open_picker(
                 "Journal preset",
                 PickerAction::JournalPreset,
-                &[
-                    "Nature · 1 column",
-                    "Science · 1 column",
-                    "Nature · 2 column",
-                    "Science · 2 column",
-                    "IEEE · 1 column",
-                    "IEEE · 2 column",
-                    "ACS · 1 column",
-                    "ACS · 2 column",
-                    "Default · 1 column",
-                ],
+                &crate::actions::JOURNAL_NAMES,
             ),
             Act::OpenThemePicker => self.open_picker(
                 "Plot theme",
@@ -859,29 +860,13 @@ impl GraphMatrixApp {
             Act::OpenPaperPicker => self.open_picker(
                 "Paper size",
                 PickerAction::FigurePaper,
-                &[
-                    "Light · 180 × 120 mm",
-                    "Dark · 180 × 120 mm",
-                    "White · 180 × 120 mm",
-                    "Light · 90 × 60 mm",
-                    "Dark · 90 × 60 mm",
-                    "A4 portrait · 210 × 297 mm",
-                    "A4 landscape · 297 × 210 mm",
-                    "Letter · 216 × 279 mm",
-                ],
+                &crate::actions::PAPER_OPTIONS,
             ),
-            Act::OpenGraphTypePicker => {
-                let mut options: Vec<&str> = vec![
-                    "Simple panel",
-                    "Stack (vertical)",
-                    "Stacked line",
-                    "Double Y (2Y)",
-                    "X-Twin",
-                    "Grid (m × n)",
-                ];
-                options.extend_from_slice(&crate::actions::PLOT_STYLE_LABELS);
-                self.open_picker("Graph type / plot style", PickerAction::GraphType, &options);
-            }
+            Act::OpenGraphTypePicker => self.open_picker(
+                "Graph layout",
+                PickerAction::GraphType,
+                &crate::actions::GRAPH_TYPE_LABELS,
+            ),
             Act::OpenPlotStylePicker => self.open_picker(
                 "Plot style",
                 PickerAction::PlotStyle,
@@ -904,11 +889,21 @@ impl GraphMatrixApp {
                     title: "Digitize from image".into(),
                     intro: "Extract (x, y) points from a plot image. Anchors default to the full image (0..1 data range).".into(),
                     fields: vec![
-                        FormField { label: "Image path".into(), value: String::new(), mono: true },
-                        FormField { label: "X min".into(), value: "0".into(), mono: true },
-                        FormField { label: "X max".into(), value: "1".into(), mono: true },
-                        FormField { label: "Y min".into(), value: "0".into(), mono: true },
-                        FormField { label: "Y max".into(), value: "1".into(), mono: true },
+                        FormField { label: "Image path".into(), value: String::new(), mono: true,
+                options: Vec::new(),
+            },
+                        FormField { label: "X min".into(), value: "0".into(), mono: true,
+                options: Vec::new(),
+            },
+                        FormField { label: "X max".into(), value: "1".into(), mono: true,
+                options: Vec::new(),
+            },
+                        FormField { label: "Y min".into(), value: "0".into(), mono: true,
+                options: Vec::new(),
+            },
+                        FormField { label: "Y max".into(), value: "1".into(), mono: true,
+                options: Vec::new(),
+            },
                     ],
                     active: 0,
                     action: FormAction::Digitize,
@@ -936,22 +931,26 @@ impl GraphMatrixApp {
                             label: "Source".into(),
                             value: source_default,
                             mono: true,
-                        },
+                options: Vec::new(),
+            },
                         FormField {
                             label: "Target".into(),
                             value: target_default,
                             mono: false,
-                        },
+                options: Vec::new(),
+            },
                         FormField {
                             label: "Rate (Hz)".into(),
                             value: "2".into(),
                             mono: true,
-                        },
+                options: Vec::new(),
+            },
                         FormField {
                             label: "Batch rows".into(),
                             value: "100".into(),
                             mono: true,
-                        },
+                options: Vec::new(),
+            },
                     ],
                     active: 0,
                     action: FormAction::LiveStart,
@@ -966,7 +965,8 @@ impl GraphMatrixApp {
                         label: "Files".into(),
                         value: String::new(),
                         mono: true,
-                    }],
+                options: Vec::new(),
+            }],
                     active: 0,
                     action: FormAction::BatchImport,
                     result: None,
@@ -982,12 +982,14 @@ impl GraphMatrixApp {
                             label: "Sheets".into(),
                             value: "Book1/Sheet1".into(),
                             mono: true,
-                        },
+                options: Vec::new(),
+            },
                         FormField {
                             label: "Tool".into(),
                             value: "peaks".into(),
                             mono: true,
-                        },
+                options: Vec::new(),
+            },
                     ],
                     active: 0,
                     action: FormAction::BatchAnalysis,
@@ -1068,12 +1070,14 @@ impl GraphMatrixApp {
                             label: "Sheets".into(),
                             value: "Book1/Sheet1".into(),
                             mono: true,
-                        },
+                options: Vec::new(),
+            },
                         FormField {
                             label: "Tool".into(),
                             value: self.analysis_tool.clone(),
                             mono: true,
-                        },
+                options: Vec::new(),
+            },
                     ],
                     active: 0,
                     action: FormAction::BatchAnalysis,
@@ -1172,7 +1176,9 @@ impl GraphMatrixApp {
 
     pub(crate) fn open_picker(&mut self, title: &str, action: PickerAction, options: &[&str]) {
         let current_value = match action {
-            PickerAction::JournalPreset => self.active_figure().journal.clone(),
+            PickerAction::JournalPreset => {
+                crate::actions::journal_display_label(&self.active_figure().journal)
+            }
             PickerAction::PlotTheme => self.prefs.plot_theme.clone(),
             PickerAction::FigurePaper => self.active_figure().paper_label.clone(),
             PickerAction::GraphType => self.active_figure().graph_type.clone(),
@@ -1200,6 +1206,9 @@ impl GraphMatrixApp {
                 } else if action == PickerAction::PlotStyle {
                     crate::actions::plot_style_id(o)
                         == crate::actions::plot_style_id(&current_value)
+                } else if action == PickerAction::JournalPreset {
+                    crate::actions::journal_canonical(o)
+                        == crate::actions::journal_canonical(&current_value)
                 } else {
                     o == &current_value || o.contains(&current_value)
                 }
@@ -1236,36 +1245,22 @@ impl GraphMatrixApp {
         }
         match action {
             PickerAction::JournalPreset => {
-                self.push_undo();
-                let lower = choice.to_lowercase();
-                let double =
-                    lower.contains('2') || lower.contains("double") || lower.contains("two");
-                let (preset_name, width_mm, height_mm, dpi) = if lower.contains("nature") {
-                    if double {
-                        ("Nature (double column)", 183.0, 120.0, 600)
-                    } else {
-                        ("Nature (single column)", 89.0, 70.0, 600)
-                    }
-                } else if lower.contains("science") {
-                    if double {
-                        ("Science (double column)", 120.0, 90.0, 600)
-                    } else {
-                        ("Science (single column)", 55.0, 45.0, 600)
-                    }
-                } else if lower.contains("ieee") {
-                    if double {
-                        ("IEEE (double column)", 181.0, 120.0, 600)
-                    } else {
-                        ("IEEE (single column)", 88.0, 66.0, 600)
-                    }
-                } else if lower.contains("aps") {
-                    ("APS (single column)", 85.0, 65.0, 600)
-                } else {
-                    ("Default", 100.0, 75.0, 300)
+                let Some(preset_name) = crate::actions::journal_canonical(&choice) else {
+                    self.notify_error(format!("Unknown journal preset: {choice}"), cx);
+                    self.modal = None;
+                    return;
                 };
+                let Some((width_mm, height_mm, dpi)) =
+                    crate::actions::journal_preset_metrics(preset_name)
+                else {
+                    self.notify_error(format!("Unknown journal preset: {choice}"), cx);
+                    self.modal = None;
+                    return;
+                };
+                self.push_undo();
                 {
                     let fig = self.active_figure_mut();
-                    fig.journal = choice.clone();
+                    fig.journal = preset_name.to_string();
                     fig.width_mm = width_mm;
                     fig.height_mm = height_mm;
                     fig.dpi = dpi;
@@ -1282,7 +1277,6 @@ impl GraphMatrixApp {
                 self.bridge_best_effort(
                     "graph.apply",
                     json!({"fields": {
-                        "journal": choice,
                         "width_mm": width_mm,
                         "height_mm": height_mm,
                         "dpi": dpi,
@@ -1291,7 +1285,7 @@ impl GraphMatrixApp {
                 );
                 self.mark_dirty();
                 self.status_message = Some(format!(
-                    "Journal preset → {choice} · {width_mm:.0} × {height_mm:.0} mm · {dpi} DPI"
+                    "Journal preset → {preset_name} · {width_mm:.0} × {height_mm:.0} mm · {dpi} DPI"
                 ));
             }
             PickerAction::PlotTheme => {
@@ -1355,34 +1349,19 @@ impl GraphMatrixApp {
             }
             PickerAction::FigurePaper => {
                 self.push_undo();
+                let (width_mm, height_mm) = crate::actions::paper_dimensions(&choice);
                 {
                     let fig = self.active_figure_mut();
                     fig.paper_label = choice.clone();
-                    if choice.contains("90 × 60") {
-                        fig.width_mm = 90.0;
-                        fig.height_mm = 60.0;
-                    } else if choice.contains("A4") {
-                        if choice.to_lowercase().contains("landscape") {
-                            fig.width_mm = 297.0;
-                            fig.height_mm = 210.0;
-                        } else {
-                            fig.width_mm = 210.0;
-                            fig.height_mm = 297.0;
-                        }
-                    } else if choice.contains("Letter") {
-                        fig.width_mm = 216.0;
-                        fig.height_mm = 279.0;
-                    } else {
-                        fig.width_mm = 180.0;
-                        fig.height_mm = 120.0;
-                    }
+                    fig.width_mm = width_mm;
+                    fig.height_mm = height_mm;
                 }
                 self.bridge_best_effort(
                     "graph.apply",
                     json!({"fields": {
                         "paper_label": choice,
-                        "width_mm": self.active_figure().width_mm,
-                        "height_mm": self.active_figure().height_mm,
+                        "width_mm": width_mm,
+                        "height_mm": height_mm,
                     }}),
                 );
                 self.reset_page_view();
@@ -1390,24 +1369,15 @@ impl GraphMatrixApp {
                 self.status_message = Some(format!("Paper → {choice}"));
             }
             PickerAction::GraphType => {
-                if let Some(index) = crate::actions::PLOT_STYLE_LABELS
-                    .iter()
-                    .position(|label| *label == choice)
-                {
-                    if let Some(id) = crate::actions::PLOT_STYLE_IDS.get(index) {
-                        self.apply_plot_style_to_selected(id, cx);
-                    }
-                } else {
-                    self.push_undo();
-                    let id = crate::actions::graph_type_id(&choice).to_string();
-                    self.active_figure_mut().graph_type = id.clone();
-                    self.bridge_best_effort("graph.apply", json!({"fields": {"graph_type": id}}));
-                    self.mark_dirty();
-                    self.status_message = Some(format!(
-                        "Graph type → {}",
-                        crate::actions::graph_type_label(&id)
-                    ));
-                }
+                let id = crate::actions::graph_type_id(&choice);
+                self.push_undo();
+                self.active_figure_mut().graph_type = id.to_string();
+                self.bridge_best_effort("graph.apply", json!({"fields": {"graph_type": id}}));
+                self.mark_dirty();
+                self.status_message = Some(format!(
+                    "Graph layout → {}",
+                    crate::actions::graph_type_label(id)
+                ));
             }
             PickerAction::PlotStyle => {
                 let id = crate::actions::plot_style_id(&choice).to_string();
@@ -1513,6 +1483,7 @@ impl GraphMatrixApp {
                 label: "File path".into(),
                 value: String::new(),
                 mono: true,
+                options: Vec::new(),
             }],
             active: 0,
             action: FormAction::ImportData,
@@ -1556,32 +1527,38 @@ impl GraphMatrixApp {
                     label: "Export directory".into(),
                     value: self.prefs.export_dir.clone(),
                     mono: true,
-                },
+                options: Vec::new(),
+            },
                 FormField {
                     label: "Canvas theme".into(),
                     value: self.prefs.canvas_theme.clone(),
                     mono: false,
-                },
+                options: Vec::new(),
+            },
                 FormField {
                     label: "UI zoom (%)".into(),
                     value: self.prefs.ui_zoom.to_string(),
                     mono: true,
-                },
+                options: Vec::new(),
+            },
                 FormField {
                     label: "Autosave interval (minutes)".into(),
                     value: self.prefs.autosave_interval_min.to_string(),
                     mono: true,
-                },
+                options: Vec::new(),
+            },
                 FormField {
                     label: "Legend background opacity (%)".into(),
                     value: format!("{:.0}", self.prefs.legend_bg_opacity * 100.0),
                     mono: true,
-                },
+                options: Vec::new(),
+            },
                 FormField {
                     label: "UI refresh rate (Hz)".into(),
                     value: crate::actions::refresh_rate_label(self.prefs.ui_refresh_rate_hz),
                     mono: false,
-                },
+                options: Vec::new(),
+            },
             ],
             toggles: vec![
                 ("Light chrome".to_string(), self.light),
@@ -2335,12 +2312,14 @@ impl GraphMatrixApp {
                     label: "Value".into(),
                     value: format!("{default:.3}"),
                     mono: true,
-                },
+                options: Vec::new(),
+            },
                 FormField {
                     label: "Label (optional)".into(),
                     value: String::new(),
                     mono: false,
-                },
+                options: Vec::new(),
+            },
             ],
             active: 0,
             action: if axis == "h" {
@@ -2478,10 +2457,17 @@ impl GraphMatrixApp {
         let y_col = ws
             .columns
             .iter()
-            .skip(1)
+            .find(|c| c.name != x_col && c.role == "Y")
+            .or_else(|| ws.columns.iter().find(|c| c.name != x_col))
             .map(|c| c.name.clone())
-            .next()
             .unwrap_or_else(|| "Y".into());
+        let fig = self.active_figure();
+        let layer_count = fig.layer_count.max(fig.panels.len() as u32).max(1);
+        let panel_default = (self.active_panel as u32 + 1).clamp(1, layer_count).to_string();
+        let style_options: Vec<String> = crate::actions::PLOT_STYLE_LABELS
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
         self.modal = Some(Modal::Form(ModalForm {
             title: "Add plot".into(),
             intro: "Plot a column pair from a worksheet onto the active graph.".into(),
@@ -2490,26 +2476,31 @@ impl GraphMatrixApp {
                     label: "Sheet".into(),
                     value: sheet,
                     mono: true,
+                    options: Vec::new(),
                 },
                 FormField {
                     label: "X column".into(),
                     value: x_col,
                     mono: false,
+                    options: Vec::new(),
                 },
                 FormField {
                     label: "Y column".into(),
                     value: y_col,
                     mono: false,
+                    options: Vec::new(),
                 },
                 FormField {
                     label: "Legend".into(),
                     value: String::new(),
                     mono: false,
+                    options: Vec::new(),
                 },
                 FormField {
                     label: "Style".into(),
-                    value: "line+symbol".into(),
-                    mono: true,
+                    value: "Line + symbols".into(),
+                    mono: false,
+                    options: style_options,
                 },
                 FormField {
                     label: "Y error column".into(),
@@ -2520,6 +2511,7 @@ impl GraphMatrixApp {
                         .map(|c| c.name.clone())
                         .unwrap_or_default(),
                     mono: false,
+                    options: Vec::new(),
                 },
                 FormField {
                     label: "X error column".into(),
@@ -2530,6 +2522,13 @@ impl GraphMatrixApp {
                         .map(|c| c.name.clone())
                         .unwrap_or_default(),
                     mono: false,
+                    options: Vec::new(),
+                },
+                FormField {
+                    label: "Panel (1-based)".into(),
+                    value: panel_default,
+                    mono: true,
+                    options: Vec::new(),
                 },
             ],
             active: 0,
@@ -2544,6 +2543,11 @@ impl GraphMatrixApp {
             .first()
             .cloned()
             .unwrap_or_else(|| "Book1/Sheet1".into());
+        let panel_requested = values
+            .get(7)
+            .and_then(|v| v.trim().parse::<u32>().ok())
+            .unwrap_or((self.active_panel as u32) + 1)
+            .max(1);
         let x_name = values.get(1).cloned().unwrap_or_else(|| "X".into());
         let y_name = values.get(2).cloned().unwrap_or_else(|| "Y".into());
         let legend = values
@@ -2551,11 +2555,12 @@ impl GraphMatrixApp {
             .cloned()
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| y_name.clone());
-        let style = values
+        let style_label = values
             .get(4)
             .cloned()
-            .unwrap_or_else(|| "line+symbol".into());
-        let style_key = style.trim().to_ascii_lowercase();
+            .unwrap_or_else(|| "Line + symbols".into());
+        let style_key = crate::actions::plot_style_id(&style_label).to_string();
+        let style_display = crate::actions::plot_style_label(&style_key).to_string();
         let yerr = values.get(5).cloned().unwrap_or_default();
         let xerr = values.get(6).cloned().unwrap_or_default();
         let ws = &self.snapshot.worksheet;
@@ -2590,29 +2595,15 @@ impl GraphMatrixApp {
             "0C8C93", "D8524F", "6B5BE0", "F5B455", "4FA6D9", "C77DBA", "7AB87A", "8B95A7",
         ];
         let fig = self.active_figure_mut();
-        let layer_idx = fig.layer_count.max(fig.panels.len() as u32).max(1) - 1;
+        let layer_count = fig.layer_count.max(fig.panels.len() as u32).max(1);
+        let layer_idx = (panel_requested - 1).min(layer_count - 1);
         let color = colors[fig.plots.len() % colors.len()].to_string();
         let needs_marker = style_key.contains("symbol")
             || matches!(
                 style_key.as_str(),
-                "scatter" | "errorbar" | "color-mapped scatter" | "3d scatter"
+                "line+symbol" | "scatter" | "errorbar" | "color-mapped scatter" | "3d scatter"
             );
         let symbol = if needs_marker { "o" } else { "" };
-        let style_display = match style_key.as_str() {
-            "line" => "Line",
-            "line+symbol" => "Line + symbols",
-            "scatter" => "Scatter",
-            "bar" => "Bar",
-            "area" => "Area",
-            "step" => "Step",
-            "errorbar" => "Errorbar",
-            "color-mapped scatter" => "Color scatter",
-            "heatmap" => "Heatmap",
-            "contour" => "Contour",
-            "3d scatter" => "3D scatter",
-            "3d surface" => "3D surface",
-            _ => "Plot",
-        };
         fig.plots.push(Plot {
             name: legend.clone(),
             style: format!("{style_display} · {} pts", points.len()),
@@ -2635,6 +2626,7 @@ impl GraphMatrixApp {
             fill: false,
             fill_opacity: 0.15,
             panel: layer_idx,
+            ..Plot::default()
         });
         fig.legend.push(gm_bridge::LegendEntry {
             name: legend.clone(),
@@ -2687,10 +2679,11 @@ impl GraphMatrixApp {
                 }
             }
         }
+        self.active_panel = layer_idx as usize;
         self.sync_figures();
         self.mark_dirty();
         self.workspace = Workspace::Figure;
-        self.status_message = Some(format!("Added plot {legend}"));
+        self.status_message = Some(format!("Added plot {legend} to panel {}", layer_idx + 1));
         cx.notify();
     }
 
@@ -2707,6 +2700,7 @@ impl GraphMatrixApp {
                 label: "Name".into(),
                 value: current,
                 mono: false,
+                options: Vec::new(),
             }],
             active: 0,
             action: FormAction::RenameObject,
@@ -2918,11 +2912,17 @@ impl GraphMatrixApp {
                     .unwrap_or(self.snapshot.project.active_sheet);
             }
             "graph" => {
-                let fig = self.active_figure().clone();
+                let fig = self
+                    .figures
+                    .iter()
+                    .find(|f| f.name == name)
+                    .cloned()
+                    .unwrap_or_else(|| self.active_figure().clone());
+                let layer_count = fig.layer_count.max(fig.panels.len() as u32).max(1);
                 let obj = &mut self.snapshot.explorer.object;
                 obj.title = name.clone();
                 obj.kind = "GRAPH".into();
-                obj.book = fig.graph_type.clone();
+                obj.book = crate::actions::graph_type_label(&fig.graph_type).to_string();
                 obj.metrics = vec![
                     gm_bridge::Metric {
                         label: "PLOTS".into(),
@@ -2930,14 +2930,14 @@ impl GraphMatrixApp {
                         caption: "series".into(),
                     },
                     gm_bridge::Metric {
-                        label: "LOM".into(),
+                        label: "POINTS".into(),
                         value: fig
                             .plots
                             .iter()
                             .map(|p| p.points.len())
                             .sum::<usize>()
                             .to_string(),
-                        caption: "points".into(),
+                        caption: "values".into(),
                     },
                     gm_bridge::Metric {
                         label: "WIDTH".into(),
@@ -2946,7 +2946,7 @@ impl GraphMatrixApp {
                     },
                     gm_bridge::Metric {
                         label: "LAYERS".into(),
-                        value: "1".into(),
+                        value: layer_count.to_string(),
                         caption: fig.layer_name.clone(),
                     },
                 ];
@@ -2993,11 +2993,70 @@ impl GraphMatrixApp {
                 ];
                 self.snapshot.explorer.selected_footer = format!("Object selected · {name}");
             }
+            "workbook" => {
+                let sheets = self
+                    .snapshot
+                    .project
+                    .sheets
+                    .iter()
+                    .filter(|s| s.book == name)
+                    .count();
+                let obj = &mut self.snapshot.explorer.object;
+                obj.title = name.clone();
+                obj.kind = "WORKBOOK".into();
+                obj.book = self.snapshot.project.name.clone();
+                obj.columns.clear();
+                obj.metrics = vec![
+                    gm_bridge::Metric {
+                        label: "SHEETS".into(),
+                        value: sheets.to_string(),
+                        caption: "worksheets".into(),
+                    },
+                ];
+                obj.properties = vec![
+                    gm_bridge::PropertyRow {
+                        label: "Type".into(),
+                        value: "Workbook".into(),
+                        mono: false,
+                    },
+                    gm_bridge::PropertyRow {
+                        label: "Sheets".into(),
+                        value: sheets.to_string(),
+                        mono: true,
+                    },
+                ];
+                self.snapshot.explorer.selected_footer = format!("Object selected · {name}");
+            }
+            "project" | "group" | "script" => {
+                let obj = &mut self.snapshot.explorer.object;
+                obj.title = name.clone();
+                obj.kind = match kind.as_str() {
+                    "project" => "PROJECT",
+                    "group" => "GROUP",
+                    _ => "SCRIPT",
+                }
+                .into();
+                obj.book = self.snapshot.project.name.clone();
+                obj.columns.clear();
+                obj.metrics.clear();
+                obj.properties = vec![gm_bridge::PropertyRow {
+                    label: "Type".into(),
+                    value: match kind.as_str() {
+                        "project" => "Project",
+                        "group" => "Group",
+                        _ => "Script",
+                    }
+                    .into(),
+                    mono: false,
+                }];
+                self.snapshot.explorer.selected_footer = format!("Object selected · {name}");
+            }
             _ => {
                 let obj = &mut self.snapshot.explorer.object;
                 obj.title = name.clone();
                 obj.kind = kind.to_uppercase();
                 obj.book = self.snapshot.project.name.clone();
+                obj.columns.clear();
                 self.snapshot.explorer.selected_footer = format!("Object selected · {name}");
             }
         }
@@ -3010,11 +3069,15 @@ impl GraphMatrixApp {
         cx: &mut Context<Self>,
     ) {
         if matches!(kind, "workbook" | "group" | "project") {
+            self.explorer_selected_kind = kind.to_string();
+            self.explorer_selected_name = label.to_string();
             for row in self.snapshot.explorer.tree.iter_mut() {
-                if row.kind == kind && row.label == label {
+                row.selected = row.kind == kind && row.label == label;
+                if row.selected {
                     row.expanded = !row.expanded;
                 }
             }
+            self.refresh_explorer_object();
             cx.notify();
             return;
         }
@@ -3154,6 +3217,10 @@ impl GraphMatrixApp {
             .replace(" / ", "/");
         let x_col = strip_units(get_val("X column").unwrap_or_else(|| "X".into()));
         let y_col = strip_units(get_val("Y column").unwrap_or_else(|| "Y".into()));
+        let slope_full_range = tool == "slope"
+            && get_val("Window")
+                .map(|v| v.to_lowercase().contains("full"))
+                .unwrap_or(false);
         let mut params = json!({
             "tool": tool,
             "sheet": sheet,
@@ -3162,9 +3229,13 @@ impl GraphMatrixApp {
         });
         for field in &form {
             if field.kind == "section"
+                || field.kind == "fixed"
                 || field.kind == "select"
                     && matches!(field.label.as_str(), "Sheet" | "X column" | "Y column")
             {
+                continue;
+            }
+            if slope_full_range && matches!(field.label.as_str(), "Start" | "Stop") {
                 continue;
             }
             let key: Option<&str> = match field.label.as_str() {
@@ -3180,7 +3251,8 @@ impl GraphMatrixApp {
                 "Confidence" => Some("confidence"),
                 "Start" => Some("start"),
                 "Stop" => Some("stop"),
-                "Bins" | "Bin count" => Some("bins"),
+                "Bins" => Some("bins"),
+                "Bin count" => Some("bin_count"),
                 "Alpha" => Some("alpha"),
                 "Max iterations" => Some("max_iterations"),
                 "Detect" => Some("detect"),
@@ -3212,7 +3284,7 @@ impl GraphMatrixApp {
                                 | "window"
                                 | "order"
                                 | "points"
-                                | "bins"
+                                | "bin_count"
                                 | "max_iterations"
                                 | "quantiles"
                                 | "max_rows"
@@ -4032,6 +4104,7 @@ impl GraphMatrixApp {
                 label: "CSV path".into(),
                 value: format!("{name}_results.csv"),
                 mono: true,
+                options: Vec::new(),
             }],
             active: 0,
             action: FormAction::ExportTable,
@@ -4162,11 +4235,23 @@ impl GraphMatrixApp {
             self.snapshot.worksheet.book.clone(),
             self.snapshot.worksheet.sheet.clone(),
         );
+        let old_linked = self.snapshot.worksheet.linked;
         let old_annotation_text = self.snapshot.figure.annotation.text.clone();
         let editing_keep = self.editing.take();
         let annotation_edit_keep = self.annotation_editing.take();
         let selected_plot_keep = self.selected_plot;
         self.snapshot = snapshot;
+        crate::actions::ensure_console_api_refs(&mut self.snapshot);
+        crate::actions::normalize_snapshot_journals(&mut self.snapshot);
+        if old_linked
+            && old_sheet
+                == (
+                    self.snapshot.worksheet.book.clone(),
+                    self.snapshot.worksheet.sheet.clone(),
+                )
+        {
+            self.snapshot.worksheet.linked = true;
+        }
         self.sheet_cache.clear();
         if has_live_figures {
             self.figures = self.snapshot.figures.clone();
@@ -4177,6 +4262,19 @@ impl GraphMatrixApp {
             }
         } else {
             self.rebuild_figures_from_snapshot();
+        }
+        if !self.snapshot.worksheet.linked {
+            for fig in self.figures.iter_mut() {
+                for plot in fig.plots.iter_mut() {
+                    plot.brushed_points.clear();
+                }
+            }
+            self.snapshot.worksheet.brushed_rows.clear();
+            if !self.snapshot.figure.plots.is_empty() {
+                for plot in self.snapshot.figure.plots.iter_mut() {
+                    plot.brushed_points.clear();
+                }
+            }
         }
         if self.figures.is_empty() {
             self.active_tab = 0;
@@ -4221,6 +4319,7 @@ impl GraphMatrixApp {
     }
 
     pub(crate) fn poll_bridge_events(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.finish_pending_console(cx);
         let events = match self.bridge.as_mut() {
             Some(bridge) => bridge.poll_events(),
             None => return,
@@ -4287,7 +4386,7 @@ impl GraphMatrixApp {
                 "title": form.title,
                 "action": format!("{:?}", form.action),
                 "active": form.active,
-                "fields": form.fields.iter().map(|f| json!({"label": f.label, "value": f.value})).collect::<Vec<_>>(),
+                "fields": form.fields.iter().map(|f| json!({"label": f.label, "value": f.value, "options": f.options})).collect::<Vec<_>>(),
                 "result": form.result,
             }),
             Some(Modal::Preferences(p)) => json!({
@@ -4340,6 +4439,15 @@ impl GraphMatrixApp {
                 "total_rows": ws.total_rows,
                 "loaded_rows": ws.rows.len(),
                 "columns": ws.columns.iter().map(|c| c.name.clone()).collect::<Vec<_>>(),
+                "column_roles": ws.columns.iter().map(|c| json!({"name": c.name, "role": c.role, "kind": c.kind})).collect::<Vec<_>>(),
+                "column_props": {
+                    "name": ws.column_props.name,
+                    "role": ws.column_props.role,
+                    "kind": ws.column_props.kind,
+                    "formula_display": ws.column_props.formula_display,
+                },
+                "linked": ws.linked,
+                "brushed_rows": ws.brushed_rows,
                 "selection": {
                     "active_row": ws.selection.active_row,
                     "active_col": ws.selection.active_col,
@@ -4355,11 +4463,67 @@ impl GraphMatrixApp {
                 "name": fig.name,
                 "title": fig.title,
                 "subtitle": fig.subtitle,
+                "graph_type": fig.graph_type,
+                "layout_rows": fig.layout_rows,
+                "layout_cols": fig.layout_cols,
+                "panel_gap_x": fig.panel_gap_x,
+                "panel_gap_y": fig.panel_gap_y,
+                "y_delta": fig.y_delta,
+                "stack_offset": fig.stack_offset,
+                "y_mode": fig.y_mode,
+                "layer_y_modes": fig.layer_y_modes,
+                "y_modes": fig.layer_y_modes,
+                "journal": fig.journal,
+                "paper_label": fig.paper_label,
+                "width_mm": fig.width_mm,
+                "height_mm": fig.height_mm,
+                "dpi": fig.dpi,
                 "x_label": fig.x_label,
                 "y_label": fig.y_label,
+                "layer_count": fig.layer_count,
+                "panels": fig.panels.len(),
                 "plots": fig.plots.len(),
+                "brushed_points": fig.plots.iter().map(|p| p.brushed_points.len()).sum::<usize>(),
                 "legend": fig.legend.len(),
                 "annotation": fig.annotation.text,
+            },
+            "explorer": {
+                "selected_kind": self.explorer_selected_kind,
+                "selected_name": self.explorer_selected_name,
+                "object": {
+                    "title": self.snapshot.explorer.object.title,
+                    "kind": self.snapshot.explorer.object.kind,
+                    "book": self.snapshot.explorer.object.book,
+                    "metrics": self.snapshot.explorer.object.metrics.iter().map(|m| json!({"label": m.label, "value": m.value, "caption": m.caption})).collect::<Vec<_>>(),
+                    "properties": self.snapshot.explorer.object.properties.iter().map(|p| json!({"label": p.label, "value": p.value})).collect::<Vec<_>>(),
+                },
+                "recent": self.snapshot.explorer.recent.iter().map(|r| json!({"name": r.name, "path": r.path, "open": r.open})).collect::<Vec<_>>(),
+            },
+            "analysis": {
+                "tool": self.analysis_tool,
+                "form": self.snapshot.analysis.form.iter().map(|f| json!({"kind": f.kind, "label": f.label, "value": f.value, "unit": f.unit})).collect::<Vec<_>>(),
+                "toggles": self.snapshot.analysis.toggles.iter().map(|t| json!({"label": t.label, "on": t.on})).collect::<Vec<_>>(),
+                "result_title": self.snapshot.analysis.results.title,
+                "result_rows": self.snapshot.analysis.results.rows.len(),
+                "result_columns": self.snapshot.analysis.results.columns,
+                "last_analysis": self.last_analysis,
+            },
+            "timeline": {
+                "steps": self.snapshot.timeline.steps.len(),
+                "side_steps": self.snapshot.timeline.side_steps.len(),
+                "steps_badge": self.snapshot.timeline.steps_badge,
+                "branch": self.snapshot.timeline.branch,
+                "selected_step": self.snapshot.timeline.selected.number,
+                "undo_snippet": self.snapshot.timeline.selected.undo_snippet,
+            },
+            "console": {
+                "input": self.snapshot.console.input,
+                "macro_note": self.snapshot.console.macro_note,
+                "recorder_state": self.snapshot.console.session.recorder_state,
+                "last_run_ms": self.snapshot.console.last_run_ms,
+                "variables": self.snapshot.console.session.variables.iter().map(|v| json!({"name": v.name, "type": v.value_type})).collect::<Vec<_>>(),
+                "transcript_blocks": self.snapshot.console.transcript.len(),
+                "api_refs": self.snapshot.console.api_refs.iter().map(|r| r.call.clone()).collect::<Vec<_>>(),
             },
             "modal": self.ipc_modal_json(),
             "open_menu": self.open_menu.map(|m| format!("{:?}", m)),

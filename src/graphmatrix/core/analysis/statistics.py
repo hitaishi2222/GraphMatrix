@@ -131,19 +131,83 @@ def correlation_matrix(
     return result
 
 
-def histogram(data: Sequence[float], *, bins: int = 10) -> AnalysisResult:
+_BIN_MODES = {
+    "auto": "auto",
+    "sturges": "sturges",
+    "sturges'": "sturges",
+    "scott": "scott",
+    "freedman-diaconis": "fd",
+    "freedman diaconis": "fd",
+    "freedman–diaconis": "fd",
+    "fd": "fd",
+    "sqrt": "sqrt",
+    "rice": "rice",
+    "doane": "doane",
+    "stone": "stone",
+    "manual": "manual",
+    "manual / bin count": "manual",
+    "bin count": "manual",
+    "custom": "manual",
+}
+
+
+def normalize_bins(bins: int | float | str | None) -> int | str:
+    """Resolve a histogram bin selector to a count or numpy bin rule name."""
+    if bins is None:
+        return "sturges"
+    if isinstance(bins, str):
+        text = bins.strip()
+        if not text:
+            return "sturges"
+        try:
+            number = float(text)
+        except ValueError:
+            key = text.lower().replace("_", "-")
+            key = " ".join(key.split())
+            return _BIN_MODES.get(key, "sturges")
+        if number.is_integer():
+            return max(1, int(number))
+        return max(1, int(number))
+    try:
+        number = float(bins)
+    except (TypeError, ValueError):
+        return "sturges"
+    if not np.isfinite(number):
+        return "sturges"
+    return max(1, int(number))
+
+
+def histogram(data: Sequence[float], *, bins: int | float | str = 10) -> AnalysisResult:
     values = _clean(data)
     result = AnalysisResult(kind="histogram", title="Histogram")
     if values.size == 0:
         result.notes = "No data."
         return result
-    counts, edges = np.histogram(values, bins=bins)
+    selector = normalize_bins(bins)
+    if isinstance(selector, str) and selector == "manual":
+        selector = 10
+    try:
+        if isinstance(selector, str):
+            edges = np.histogram_bin_edges(values, bins=selector)
+            counts, edges = np.histogram(values, bins=edges)
+            mode_label = selector
+        else:
+            counts, edges = np.histogram(values, bins=selector)
+            mode_label = "manual"
+    except ValueError:
+        counts, edges = np.histogram(values, bins=10)
+        mode_label = "manual"
+    bin_count = len(counts)
     centers = 0.5 * (edges[:-1] + edges[1:])
     result.curves["Histogram"] = (centers, counts.astype(float))
     result.tables["Bins"] = [["Bin center", "Count"]] + [
-        [f"{centers[i]:.6g}", str(int(counts[i]))] for i in range(len(counts))
+        [f"{centers[i]:.6g}", str(int(counts[i]))] for i in range(bin_count)
     ]
-    result.summary = {"N": float(values.size), "Bins": float(bins)}
+    result.summary = {
+        "N": float(values.size),
+        "Bins": float(bin_count),
+        "Bin mode": mode_label,
+    }
     return result
 
 
@@ -152,6 +216,7 @@ __all__ = [
     "correlation",
     "correlation_matrix",
     "histogram",
+    "normalize_bins",
     "ttest_1samp",
     "ttest_ind",
     "ttest_rel",

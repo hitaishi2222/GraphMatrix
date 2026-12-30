@@ -236,30 +236,36 @@ fn setup_panel(
         }
         let control = if item.kind == "number" {
             number_field(&item.value, &item.unit, th, focused_param == Some(idx), input_state)
+        } else if item.kind == "fixed" {
+            gm_ui::input_box(item.value.clone(), th, false, false)
         } else {
             select_box(item.value.clone(), th)
         };
-        body = body.child(
-            div()
-                .id(gpui::SharedString::from(format!("ana-field-{idx}")))
+        let clickable = item.kind != "fixed";
+        let mut row = div()
+            .id(gpui::SharedString::from(format!("ana-field-{idx}")))
+            .h(px(36.0))
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(8.0));
+        if clickable {
+            row = row
                 .cursor_pointer()
                 .hover(move |s| s.bg(th.bg_hover()))
-                .on_click(click_action(dispatch, format!("ana.form:{idx}")))
-                .h(px(36.0))
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(8.0))
-                .child(
-                    div()
-                        .w(px(76.0))
-                        .flex_none()
-                        .font_family(FONT_SANS)
-                        .text_size(px(11.0))
-                        .text_color(th.text_secondary())
-                        .child(item.label.clone()),
-                )
-                .child(div().flex_1().child(control)),
+                .on_click(click_action(dispatch, format!("ana.form:{idx}")));
+        }
+        body = body.child(
+            row.child(
+                div()
+                    .w(px(76.0))
+                    .flex_none()
+                    .font_family(FONT_SANS)
+                    .text_size(px(11.0))
+                    .text_color(th.text_secondary())
+                    .child(item.label.clone()),
+            )
+            .child(div().flex_1().child(control)),
         );
     }
     body = body
