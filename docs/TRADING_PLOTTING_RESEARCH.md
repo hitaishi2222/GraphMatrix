@@ -116,7 +116,7 @@ out what remains. Re-check the files before starting to avoid duplicate work.
    center. Move view state to per-panel domains (or a `ViewState` mapping),
    implement wheel zoom at pointer (log-aware), drag pan in domain space,
    double-click axis/plot reset, and per-axis lock. Ensure reducer stays under
-   the 8 ms budget in `GPUI_PLAN.md`.
+   the interaction/render latency budgets in [`GPUI.md`](GPUI.md).
 3. **Crosshair polish + shared X (scene/interactions).** Use/align with
    `chart_ux.crosshair_guides`/`axis_badge_rect`, place badges on real axis
    strips, add magnet snap toggle, draw one shared vertical guide across

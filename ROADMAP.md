@@ -1,8 +1,8 @@
 # GraphMatrix — Product & Engineering Roadmap
 
-> **Baseline:** GraphMatrix **0.0.4**, reviewed **2026-12-30** at commit `266edac`.
+> **Baseline:** GraphMatrix **0.0.5**, reviewed **2026-12-30** at commit `c6f5192`.
 > This roadmap replaces the earlier Qt/PySide6-era M7–M14 queue. Historical milestone
-> detail remains in `PLAN.md`, `RUST_GPUI_PLAN.md`, `CHANGELOG.md`, and Git history.
+> detail remains in `PLAN.md`, `CHANGELOG.md`, and Git history.
 
 Status: **[ ] planned · [~] in progress · [x] shipped**. Priorities: **P0** trust and
 correctness, **P1** daily-workflow readiness, **P2** differentiating features, **P3**

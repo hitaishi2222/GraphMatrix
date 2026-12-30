@@ -6,9 +6,9 @@ positioned as an open alternative to tools like OriginPro.
 This document is the source of truth for the **current architecture, locked
 decisions, data model, and baseline risks**. Forward work and release gates live
 in [`ROADMAP.md`](ROADMAP.md). Retired Qt/PySide6 desktop UI and Python
-`gpui-toolkit` host details are kept only in clearly marked historical documents
-([`docs/historical/qt-python-host.md`](docs/historical/qt-python-host.md),
-`GPUI_PLAN.md`, `RUST_GPUI_PLAN.md`); do not use them as current instructions.
+`gpui-toolkit` host details are kept only in the clearly marked historical
+document [`docs/historical/qt-python-host.md`](docs/historical/qt-python-host.md);
+do not use it as current instructions.
 
 _Last updated: 2026-12-30 (Release 0.0.5, native trust baseline)._
 

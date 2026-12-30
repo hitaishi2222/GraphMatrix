@@ -120,8 +120,8 @@ In that design:
   patches, but the UI process itself remained Python and dependent on
   pre-1.0 `gpui-toolkit` APIs.
 
-This direction was superseded by `RUST_GPUI_PLAN.md` and the native Rust
-implementation in `crates/` (0.0.3–0.0.4). The native app imports neither
+This direction was superseded by the native Rust implementation in
+`crates/` (0.0.3–0.0.4). The native app imports neither
 `gpui_toolkit` nor PySide6. What remains under `src/graphmatrix/gpui/` is a set
 of pure Python layout/geometry/design helpers and their contract tests; it is
 not a runnable frontend.
@@ -139,8 +139,6 @@ Current architecture, setup, and usage:
 - [`../../PLAN.md`](https://github.com/hitaishi2222/GraphMatrix/blob/main/PLAN.md) — current architecture/decisions.
 - [`../../ROADMAP.md`](https://github.com/hitaishi2222/GraphMatrix/blob/main/ROADMAP.md) — forward releases and 0.0.5 gates.
 
-Marked historical planning copies also remain at the repository root
-(`GPUI_PLAN.md` for the retired Python host and `RUST_GPUI_PLAN.md` for the
-original rewrite plan; some details in the latter were deferred or changed). For
-the complete pre-rewrite text (old `PLAN.md` and `docs/GPUI.md`), see repository
-Git history before the 2026-12-30 documentation cleanup commit.
+The retired planning documents and the pre-rewrite text (old `PLAN.md` and
+`docs/GPUI.md`) remain available in repository Git history before the
+2026-12-30 documentation cleanup and release 0.0.5 commits.
