@@ -154,6 +154,13 @@ when the user asked it to" is not a vulnerability by itself.
 - `Cargo.toml` patches `gpui` and `xattr` to local copies under `vendor/`. Their
   upstream version/commit, local patches, license notices, and update/ownership
   procedure are part of the dependency/security review scope (ROADMAP §4.3).
+- **Triaged advisory (2026-12-30):** Pillow ≤13.0.0 is affected by
+  CVE-2026-137940 (ImageMath integer division/modulo hardware exception on a
+  crafted mode-`I` image). No fixed Pillow release exists yet. GraphMatrix uses
+  Pillow for image decoding/preview in the digitizer and does not call the
+  vulnerable `ImageMath` divide/modulo operations. CI's `pip-audit` check
+  carries a narrowly scoped `--ignore-vuln CVE-2026-137940` exception that must
+  be removed when a fixed Pillow release is available.
 - Report vulnerabilities in GraphMatrix or its integration of vendored/
   third-party components through the private reporting process above. Upstream
   dependency vulnerabilities should also be reported upstream.

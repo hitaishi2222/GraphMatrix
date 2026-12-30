@@ -46,7 +46,12 @@ jobs:
           python -m pip install -r requirements.txt pip-audit
 
       - name: Audit Python runtime dependencies
-        run: pip-audit -r requirements.txt --strict
+        # Triaged exception: CVE-2026-137940 affects Pillow <=13.0.0 (latest
+        # release as of 2026-12-30) with no fixed version available. The
+        # vulnerable ImageMath divide/modulo path is not used by GraphMatrix;
+        # remove this ignore as soon as a fixed Pillow release is published.
+        # See SECURITY.md.
+        run: pip-audit -r requirements.txt --strict --ignore-vuln CVE-2026-137940
 
   rust-audit:
     name: Rust dependency audit (cargo audit)
