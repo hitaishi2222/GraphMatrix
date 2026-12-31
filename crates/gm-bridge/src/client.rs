@@ -88,6 +88,11 @@ fn bundled_bridge_candidates() -> Vec<PathBuf> {
         out.push(dir.join("bridge").join(exe_name));
         if cfg!(target_os = "macos") {
             out.push(dir.join("../Resources").join(exe_name));
+            out.push(
+                dir.join("../Resources")
+                    .join("graphmatrix-bridge")
+                    .join(exe_name),
+            );
         }
         out.push(dir.join("../lib/graphmatrix").join(exe_name));
     }

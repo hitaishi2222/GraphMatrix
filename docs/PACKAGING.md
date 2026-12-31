@@ -50,7 +50,7 @@ python -m PyInstaller packaging/bridge.spec --noconfirm --clean
 `target/release/graphmatrix-gpui` (`.exe` on Windows) and the sidecar bundle is
 under `dist/graphmatrix-bridge/` containing `graphmatrix-bridge` (`.exe`) plus
 its `_internal/` runtime. Release bundles place the sidecar next to the UI
-executable (or in the app bundle's `Contents/MacOS/`).
+executable (on macOS, under the app bundle's `Contents/Resources/graphmatrix-bridge/`).
 
 For a UI-only source build without packaging, use
 `cargo build --release -p graphmatrix-gpui`; see
@@ -77,7 +77,8 @@ packaged-layout check. `make smoke` runs the source-tree variants.
 
 `gm-bridge` checks `GRAPHMATRIX_BRIDGE`, then executable-relative locations
 (same folder, `resources/`, `resources/bin/`, `bridge/`, macOS `../Resources/`,
-and `../lib/graphmatrix/`), then `GRAPHMATRIX_RESOURCE_DIR`. If no bundled
+macOS `../Resources/graphmatrix-bridge/`, and `../lib/graphmatrix/`), then
+`GRAPHMATRIX_RESOURCE_DIR`. If no bundled
 sidecar is present it falls back to a local Python interpreter for source
 checkouts (`python -m graphmatrix.bridge`, using `GRAPHMATRIX_PYTHON` or
 candidate interpreters that can import `numpy` and `matplotlib`).
@@ -156,8 +157,9 @@ certificates:
 
 ### macOS
 
-- The app bundle places the UI binary, sidecar, and runtime under
-  `GraphMatrix.app/Contents/MacOS/`.
+- The app bundle places the UI binary under `GraphMatrix.app/Contents/MacOS/`
+  and the sidecar plus its `_internal/` runtime under
+  `GraphMatrix.app/Contents/Resources/graphmatrix-bridge/`.
 - CI builds separate `x86_64` and `arm64` DMGs. Builds are ad-hoc signed; public
   distribution should use Developer ID signing and notarization once
   credentials are available, so Gatekeeper may require right-click > Open.
