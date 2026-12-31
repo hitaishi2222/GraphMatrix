@@ -254,6 +254,7 @@ def test_async_stdio_requests_complete_with_progress_and_task_status():
                         "x": "X",
                         "y": "Y",
                         "async": True,
+                        "timeout": 15,
                     },
                 }
             )
@@ -283,7 +284,7 @@ def test_async_stdio_requests_complete_with_progress_and_task_status():
                     completed = frame
                     break
         assert completed is not None, events
-        assert completed["ok"] is True
+        assert completed["ok"] is True, completed
         assert any(e.get("event") == "task.progress" for e in events)
         proc.stdin.write(
             _frame({"id": 4, "method": "task.status", "params": {"task_id": task_id}})
