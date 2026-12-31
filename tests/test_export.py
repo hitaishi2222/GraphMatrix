@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import json
+
 import numpy as np
 import pytest
+from click.testing import CliRunner
 
+from graphmatrix.cli import cli
 from graphmatrix.core.io.export import export_graph
 from graphmatrix.core.model import (
     Annotation,
@@ -30,6 +34,26 @@ def _project_with_graph():
         PlotSpec("Book1/Sheet1", "X1", "Y1", style=PlotStyle.LINE_SYMBOL, legend="sin")
     )
     return project, graph
+
+
+def test_cli_export_json_and_default_output(tmp_path):
+    project, _ = _project_with_graph()
+    project.add_graph(Graph("Graph 2"))
+    path = project.save(tmp_path / "demo.rsproj")
+    out = tmp_path / "out"
+    args = ["export", str(path), "--format", "svg", "--out", str(out)]
+    runner = CliRunner()
+
+    result = runner.invoke(cli, [*args, "-g", "2,1", "--json"])
+    assert result.exit_code == 0, result.output
+    first = out / "Graph1.svg"
+    files = [out / "Graph_2.svg", first]
+    assert json.loads(result.stdout) == {"files": [str(f) for f in files]}
+    assert all(f.is_file() for f in files)
+
+    result = runner.invoke(cli, [*args, "-g", "1"])
+    assert result.exit_code == 0, result.output
+    assert result.stdout == f"exported: {first}\ndone: 1 graph(s) -> {out}\n"
 
 
 def test_export_vector_and_raster(tmp_path):

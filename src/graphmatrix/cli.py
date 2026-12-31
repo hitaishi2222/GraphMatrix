@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import importlib
 import importlib.util
+import json
 import sys
 from pathlib import Path
 
@@ -140,8 +141,20 @@ def run_cmd(paths: tuple[str, ...], open_graph: str | None) -> None:
     is_flag=True,
     help="Draw on white paper with black ink (print-safe), whatever the app theme is.",
 )
+@click.option(
+    "--json", "json_output", is_flag=True, help="Print exported file paths as JSON."
+)
 def export_cmd(
-    project, graphs, fmt, out_dir, dpi, width, height, transparent, white_background
+    project,
+    graphs,
+    fmt,
+    out_dir,
+    dpi,
+    width,
+    height,
+    transparent,
+    white_background,
+    json_output,
 ) -> None:
     """Export graphs from a project file."""
     from graphmatrix.core.io.export import export_graph
@@ -157,6 +170,7 @@ def export_cmd(
     out_path = Path(out_dir)
     out_path.mkdir(parents=True, exist_ok=True)
 
+    files: list[str] = []
     for idx in indices:
         graph = proj.graphs[idx]
         target = out_path / f"{_sanitize(graph.name)}.{fmt.lower()}"
@@ -170,9 +184,15 @@ def export_cmd(
             transparent=transparent,
             white_background=white_background,
         )
-        click.echo(f"exported: {target}")
+        if json_output:
+            files.append(str(target))
+        else:
+            click.echo(f"exported: {target}")
 
-    click.echo(f"done: {len(indices)} graph(s) -> {out_path}")
+    if json_output:
+        click.echo(json.dumps({"files": files}, separators=(",", ":")))
+    else:
+        click.echo(f"done: {len(indices)} graph(s) -> {out_path}")
 
 
 @cli.command("list")
