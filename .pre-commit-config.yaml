@@ -68,6 +68,62 @@ repos:
         always_run: true
         stages: [pre-push]
 
+      - id: cargo-build-ui
+        name: cargo build native UI (release)
+        entry: cargo build --release -p graphmatrix-gpui
+        language: system
+        pass_filenames: false
+        always_run: true
+        stages: [pre-push]
+
+      - id: smoke-bridge-module
+        name: bridge smoke (source module)
+        entry: python packaging/smoke_bridge.py --python-module
+        language: system
+        pass_filenames: false
+        always_run: true
+        stages: [pre-push]
+
+      - id: smoke-packaged-bridge
+        name: bridge smoke (PyInstaller sidecar)
+        entry: python scripts/smoke_packaged_bridge.py
+        language: system
+        pass_filenames: false
+        files: ^(packaging/|src/graphmatrix/|pyproject\.toml$|requirements.*\.txt$|scripts/smoke_packaged_bridge\.py$)
+        stages: [pre-push]
+
+      - id: smoke-native-ui
+        name: native UI smoke (--smoke-test)
+        entry: python scripts/smoke_native.py --smoke-test
+        language: system
+        pass_filenames: false
+        always_run: true
+        stages: [pre-push]
+
+      - id: licenses
+        name: license policy
+        entry: python scripts/check_licenses.py
+        language: system
+        pass_filenames: false
+        always_run: true
+        stages: [pre-push]
+
+      - id: sbom
+        name: SBOM generation
+        entry: python scripts/generate_sbom.py --output build/pre-commit/sbom.cdx.json
+        language: system
+        pass_filenames: false
+        always_run: true
+        stages: [pre-push]
+
+      - id: notices
+        name: third-party notices generation
+        entry: python scripts/generate_notices.py --output build/pre-commit/THIRD_PARTY_NOTICES.md
+        language: system
+        pass_filenames: false
+        always_run: true
+        stages: [pre-push]
+
       - id: pre-commit-config
         name: pre-commit validate config
         entry: python -m pre_commit validate-config .pre-commit-config.yaml

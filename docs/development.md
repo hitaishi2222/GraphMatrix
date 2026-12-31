@@ -171,10 +171,14 @@ python -m ty check
 `pyproject.toml`; widen it as packages reach zero errors. Install hooks with
 `pre-commit install --hook-type pre-commit --hook-type pre-push`. Fast
 Ruff/ty hooks run on commit; pytest, the docs build, `cargo fmt --check`,
-strict Clippy, and Rust tests run on push. `pre-commit run --all-files` runs the
-fast set; `pre-commit run --all-files --hook-stage pre-push` runs the slower
-set. `make check` runs Python lint/tests, Rust fmt/Clippy/tests, and the docs
-build; `make smoke` runs the source-tree bridge scenario and native launch smoke.
+strict Clippy, Rust tests, the release UI build, source and PyInstaller
+sidecar smoke tests, native UI `--smoke-test`, license policy, and SBOM/notices
+generation run on push. `pre-commit run --all-files` runs the fast set;
+`pre-commit run --all-files --hook-stage pre-push` runs the slower set.
+`make check` runs Python lint/tests, Rust fmt/Clippy/tests, and the docs
+build; `make smoke` runs the source-tree bridge scenario and native launch
+smoke; `make smoke-packaged` builds the PyInstaller sidecar and runs the
+packaged bridge smoke scenario.
 
 ### Rust
 
@@ -196,6 +200,11 @@ the `graphmatrix-gpui` binary itself has no unit tests. `cargo clippy` and
 pip install -e ".[docs]"
 python docs/build_docs.py
 ```
+
+Cross-platform CI-only gates (Windows/macOS test matrices, GitHub Actions
+`actionlint`, pip-audit/cargo-audit, and macOS runner availability) cannot be
+reproduced by local pre-commit hooks; run the relevant matrix locally where
+possible and rely on CI for the rest.
 
 Sphinx runs with `-W --keep-going` (warnings are errors) and then exports the
 marimo notebooks to `docs/_build/html/notebooks/`. See `docs/README.md` for

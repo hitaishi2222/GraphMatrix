@@ -188,6 +188,9 @@ jobs:
       - name: Headless six-workspace bridge scenario
         run: python packaging/smoke_bridge.py --python-module
 
+      - name: Packaged sidecar smoke (PyInstaller)
+        run: python scripts/smoke_packaged_bridge.py
+
       - name: Build native UI
         run: cargo build --release -p graphmatrix-gpui
 

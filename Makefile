@@ -1,4 +1,4 @@
-.PHONY: bootstrap install test lint rust-check rust-test check smoke run build docs docs-clean clean
+.PHONY: bootstrap install test lint rust-check rust-test check smoke smoke-packaged run build docs docs-clean clean
 
 bootstrap:
 	python -m pip install --upgrade pip
@@ -30,6 +30,9 @@ check: lint rust-check rust-test test
 smoke:
 	python packaging/smoke_bridge.py --python-module
 	python scripts/smoke_native.py --binary target/release/graphmatrix-gpui
+
+smoke-packaged:
+	python scripts/smoke_packaged_bridge.py
 
 run:
 	PYTHONPATH=src python -m graphmatrix

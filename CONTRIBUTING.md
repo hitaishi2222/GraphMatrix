@@ -122,7 +122,8 @@ Do not use `QT_QPA_PLATFORM` or other Qt environment variables; the native app
 and Python tests do not need Qt. `scripts/bootstrap.sh` runs the Python checks
 and release build. Install Git hooks with
 `pre-commit install --hook-type pre-commit --hook-type pre-push`; fast
-Ruff/ty hooks run on commit and pytest/docs/Rust hooks run on push. See
+Ruff/ty hooks run on commit and pytest, docs, Rust, smoke, license, and
+release-metadata hooks run on push. See
 [docs/development.md](docs/development.md) for MCP/live smoke, system
 libraries, and the clean-checkout script.
 
