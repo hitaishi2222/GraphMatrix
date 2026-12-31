@@ -254,7 +254,7 @@ def test_async_stdio_requests_complete_with_progress_and_task_status():
                         "x": "X",
                         "y": "Y",
                         "async": True,
-                        "timeout": 15,
+                        "timeout": 8,
                     },
                 }
             )

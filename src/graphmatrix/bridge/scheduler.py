@@ -251,6 +251,9 @@ class RequestScheduler:
                 "error": task.error,
                 "code": task.code,
                 "status": task.status,
+                "stage": task.stage,
+                "progress": task.progress,
+                "stack": task.debug_stack,
                 "revision": getattr(self.runtime, "revision", 0),
             }
         )
