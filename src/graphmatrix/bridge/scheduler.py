@@ -11,7 +11,7 @@ discarded.
 from __future__ import annotations
 
 import contextlib
-import sys
+import importlib
 import threading
 import time
 from collections import deque
@@ -40,8 +40,6 @@ class TaskRecord:
     code: int | None = None
     cancel_event: threading.Event = field(default_factory=threading.Event)
     timeout_seconds: float | None = None
-    worker_ident: int | None = None
-    debug_stack: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         payload: dict[str, Any] = {
@@ -64,6 +62,65 @@ class TaskRecord:
         if self.code is not None:
             payload["code"] = self.code
         return payload
+
+
+#: Heavy native-extension modules loaded on the submitting thread before a
+#: worker runs them. Importing scipy's compiled extensions from a background
+#: thread can stall on Windows (DLL loader/import initialization), so warm the
+#: modules through the main protocol thread first.
+_METHOD_PRELOADS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    (
+        "analysis.",
+        (
+            "scipy.signal",
+            "scipy.stats",
+            "scipy.linalg",
+            "scipy.optimize",
+            "scipy.interpolate",
+            "scipy.integrate",
+            "scipy.sparse",
+            "lmfit",
+            "graphmatrix.core.analysis.peaks",
+            "graphmatrix.core.analysis.statistics",
+            "graphmatrix.core.analysis.fitting",
+            "graphmatrix.core.analysis.descriptive",
+            "graphmatrix.core.analysis.regression",
+            "graphmatrix.core.analysis.deconvolution",
+            "graphmatrix.core.analysis.ranged",
+        ),
+    ),
+    (
+        "export.",
+        ("matplotlib", "matplotlib.pyplot", "graphmatrix.core.io.export"),
+    ),
+    (
+        "import.",
+        (
+            "openpyxl",
+            "pyarrow",
+            "graphmatrix.core.io.origin_io",
+            "graphmatrix.core.io.delimited",
+        ),
+    ),
+    (
+        "batch.",
+        (
+            "scipy.stats",
+            "graphmatrix.core.batch",
+            "graphmatrix.core.io.origin_io",
+        ),
+    ),
+    ("digitize.", ("PIL.Image", "graphmatrix.core.analysis.digitize")),
+)
+
+
+def warm_up_for_method(method: str) -> None:
+    """Import modules needed by ``method`` on the calling (main) thread."""
+    for prefix, modules in _METHOD_PRELOADS:
+        if method.startswith(prefix):
+            for module in modules:
+                with contextlib.suppress(Exception):
+                    importlib.import_module(module)
 
 
 class RequestScheduler:
@@ -150,6 +207,7 @@ class RequestScheduler:
         raw = dict(params or {})
         # ``async`` is a transport hint and must not leak into handlers.
         raw.pop("async", None)
+        warm_up_for_method(method)
         explicit_timeout = raw.get("timeout") if timeout is None else timeout
         if explicit_timeout is not None:
             try:
@@ -219,13 +277,6 @@ class RequestScheduler:
             ):
                 return
             task.cancel_event.set()
-            stack = ""
-            frame = sys._current_frames().get(task.worker_ident or -1)
-            if frame is not None:
-                import traceback
-
-                stack = "".join(traceback.format_stack(frame))
-            task.debug_stack = stack
             if task.status == "queued":
                 task.status = "timed_out"
                 task.code = ERROR_CODES["timeout"]
@@ -253,7 +304,6 @@ class RequestScheduler:
                 "status": task.status,
                 "stage": task.stage,
                 "progress": task.progress,
-                "stack": task.debug_stack,
                 "revision": getattr(self.runtime, "revision", 0),
             }
         )
@@ -275,7 +325,6 @@ class RequestScheduler:
                 task.status = "running"
                 task.started_at = time.time()
                 task.stage = "running"
-                task.worker_ident = threading.get_ident()
                 method = task.method
             self._emit_event(
                 {
@@ -478,4 +527,4 @@ class _CancelledError(Exception):
     pass
 
 
-__all__ = ["RequestScheduler", "TaskRecord"]
+__all__ = ["RequestScheduler", "TaskRecord", "warm_up_for_method"]

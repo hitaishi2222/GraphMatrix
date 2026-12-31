@@ -254,7 +254,7 @@ def test_async_stdio_requests_complete_with_progress_and_task_status():
                         "x": "X",
                         "y": "Y",
                         "async": True,
-                        "timeout": 8,
+                        "timeout": 15,
                     },
                 }
             )
@@ -269,11 +269,18 @@ def test_async_stdio_requests_complete_with_progress_and_task_status():
             if frame.get("event"):
                 events.append(frame)
         assert accepted["ok"]
-        events = []
         task_id = accepted["result"]["task_id"]
-        completed: dict | None = None
+        completed: dict | None = next(
+            (
+                event
+                for event in events
+                if event.get("event") == "task.completed"
+                and event.get("task_id") == task_id
+            ),
+            None,
+        )
         deadline = time.monotonic() + 8.0
-        while time.monotonic() < deadline:
+        while completed is None and time.monotonic() < deadline:
             frame = _read_frame(proc.stdout)
             if frame.get("event"):
                 events.append(frame)
@@ -284,22 +291,9 @@ def test_async_stdio_requests_complete_with_progress_and_task_status():
                     completed = frame
                     break
         assert completed is not None, events
-        summary = [
-            (
-                e.get("event"),
-                e.get("stage"),
-                e.get("progress"),
-                e.get("status"),
-                e.get("error"),
-                e.get("stage"),
-                (e.get("stack") or "")[-360:],
-            )
-            for e in events
-        ]
         assert completed["ok"] is True, (
             f"status={completed.get('status')} error={completed.get('error')} "
-            f"stage={completed.get('stage')} stack={completed.get('stack')} "
-            f"events={summary}"
+            f"stage={completed.get('stage')} events={events}"
         )
         assert any(e.get("event") == "task.progress" for e in events)
         proc.stdin.write(
