@@ -11,6 +11,7 @@ discarded.
 from __future__ import annotations
 
 import contextlib
+import sys
 import threading
 import time
 from collections import deque
@@ -39,6 +40,8 @@ class TaskRecord:
     code: int | None = None
     cancel_event: threading.Event = field(default_factory=threading.Event)
     timeout_seconds: float | None = None
+    worker_ident: int | None = None
+    debug_stack: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         payload: dict[str, Any] = {
@@ -216,6 +219,13 @@ class RequestScheduler:
             ):
                 return
             task.cancel_event.set()
+            stack = ""
+            frame = sys._current_frames().get(task.worker_ident or -1)
+            if frame is not None:
+                import traceback
+
+                stack = "".join(traceback.format_stack(frame))
+            task.debug_stack = stack
             if task.status == "queued":
                 task.status = "timed_out"
                 task.code = ERROR_CODES["timeout"]
@@ -262,6 +272,7 @@ class RequestScheduler:
                 task.status = "running"
                 task.started_at = time.time()
                 task.stage = "running"
+                task.worker_ident = threading.get_ident()
                 method = task.method
             self._emit_event(
                 {
@@ -299,6 +310,8 @@ class RequestScheduler:
             # Mutations are serialized; safe read-only work still takes the lock
             # so the core project model is never read mid-mutation.
             with self._exec_lock:
+                with self._lock:
+                    task.stage = "executing"
                 if task.status != "running" or task.cancel_event.is_set():
                     raise _CancelledError("request cancelled before start")
                 context = (

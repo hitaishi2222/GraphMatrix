@@ -291,11 +291,14 @@ def test_async_stdio_requests_complete_with_progress_and_task_status():
                 e.get("progress"),
                 e.get("status"),
                 e.get("error"),
+                e.get("stage"),
+                (e.get("stack") or "")[-360:],
             )
             for e in events
         ]
         assert completed["ok"] is True, (
             f"status={completed.get('status')} error={completed.get('error')} "
+            f"stage={completed.get('stage')} stack={completed.get('stack')} "
             f"events={summary}"
         )
         assert any(e.get("event") == "task.progress" for e in events)
