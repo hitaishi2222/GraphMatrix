@@ -17,7 +17,15 @@ hiddenimports = (
     + collect_submodules("lmfit")
     + collect_submodules("openpyxl")
     + collect_submodules("pyarrow")
-    + ["scipy.special._cdflib"]
+    + [
+        "scipy.special._cdflib",
+        # PyInstaller's matplotlib hook scans matplotlib.use() and only keeps
+        # Agg; savefig() needs the vector backends at runtime.
+        "matplotlib.backends.backend_agg",
+        "matplotlib.backends.backend_pdf",
+        "matplotlib.backends.backend_ps",
+        "matplotlib.backends.backend_svg",
+    ]
 )
 
 datas = collect_data_files("matplotlib")
