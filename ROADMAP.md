@@ -219,6 +219,9 @@ switching, and rendering remain responsive; late responses cannot overwrite newe
 
 ### 5.3 Guarantee project compatibility and recovery
 
+- [ ] Add Origin project export for `.opj` and `.opju` archives, covering workbooks,
+  sheets, columns, graphs/plots, and metadata; add round-trip compatibility tests with
+  the importer and document unsupported Origin features. **Effort: L.**
 - [ ] Keep read fixtures for every released project format and test open → save → reopen
   across adjacent application versions. Write explicit migrations and a deprecation
   policy before changing format version 3. **Effort: M.**
