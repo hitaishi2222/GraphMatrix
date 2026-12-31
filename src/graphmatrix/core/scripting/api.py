@@ -241,12 +241,14 @@ class GraphMatrixAPI:
         panels: int | None = None,
         rows: int | None = None,
         cols: int | None = None,
+        strict: bool = False,
     ) -> Graph:
         """Create a graph, optionally with its first plot.
 
         ``graph_type`` selects the figure template: ``simple``, ``stack``,
         ``stack-line``, ``double-y``, ``x-twin`` or ``grid`` (see
-        :mod:`graphmatrix.core.scripting.graphs`).
+        :mod:`graphmatrix.core.scripting.graphs`). Pass ``strict=True`` to
+        reject missing data columns.
         """
         from .graphs import create_graph
 
@@ -264,18 +266,23 @@ class GraphMatrixAPI:
             panels=panels,
             rows=rows,
             cols=cols,
-            strict=False,
+            strict=strict,
         )
         return self.graph(result["graph"])
 
     def create_graph(self, name: str = "Graph", **kwargs: Any) -> Graph:
         """Create a graph of any template; keyword arguments mirror
-        :func:`graphmatrix.core.scripting.graphs.create_graph`."""
+        :func:`graphmatrix.core.scripting.graphs.create_graph`.
+
+        Pass ``strict=True`` to reject missing data columns; the default
+        preserves the lenient API behavior.
+        """
         from .graphs import create_graph as _create
 
         payload = dict(kwargs)
         payload.setdefault("name", name)
-        result = _create(self.project, self.commands, strict=False, **payload)
+        payload.setdefault("strict", False)
+        result = _create(self.project, self.commands, **payload)
         return self.graph(result["graph"])
 
     def describe_project(self) -> dict[str, Any]:
@@ -335,8 +342,14 @@ class GraphMatrixAPI:
         symbol: str = "o",
         line_style: str = "solid",
         line_width: float = 2.0,
+        replace: bool = False,
+        strict: bool = False,
     ) -> PlotSpec:
-        """Add a series to a graph; ``panel`` is 1-based."""
+        """Add a series to a graph; ``panel`` is 1-based.
+
+        Pass ``strict=True`` to reject missing data or error columns before
+        the graph is changed; the default preserves the lenient API behavior.
+        """
         from .graphs import add_plot as _add
 
         _add(
@@ -358,7 +371,8 @@ class GraphMatrixAPI:
             symbol=symbol,
             line_style=line_style,
             line_width=line_width,
-            strict=False,
+            replace=replace,
+            strict=strict,
         )
         graph = self.graph(graph_name)
         layer = graph.layers[min(panel, len(graph.layers)) - 1]

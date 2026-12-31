@@ -35,11 +35,11 @@ scripts are saved under `<config>/graphmatrix/scripts/`.
 | `add_workbook(name)` / `add_worksheet(book, name)` | Create workbooks and sheets. |
 | `add_column(source, name, type, data, units, comment, mask)` | Add a typed column. |
 | `import_data(path, book_name=None)` | Import a workbook from disk (including Origin files). |
-| `add_graph(name, source, x, y, ...)` | Create a graph and optional first plot. |
-| `create_graph(name, **kwargs)` | Create any graph template with full keyword options (`graph_type`, `panels`, `rows`, `cols`, `source`, `x`, `y`, `style`, `legend`, `yerr`, `xerr`, `z`, `cmap`, ...). |
+| `add_graph(name, source, x, y, ...)` | Create a graph and optional first plot; `strict=True` rejects missing data columns. |
+| `create_graph(name, **kwargs)` | Create any graph template with full keyword options (`graph_type`, `panels`, `rows`, `cols`, `source`, `x`, `y`, `style`, `legend`, `yerr`, `xerr`, `z`, `cmap`, ...); `strict=True` rejects missing columns. |
 | `set_graph_type(graph, type, panels, rows, cols)` | Change a graph template. |
 | `set_property(graph, key, value, panel=1)` | Set a graph or panel property (validated keys; see `core.scripting.graphs`). |
-| `add_plot(graph, source, x, y, style, legend, z, cmap, panel, y_axis, ...)` | Add a series to a panel. |
+| `add_plot(graph, source, x, y, style, legend, z, cmap, panel, y_axis, ...)` | Add a series to a panel; `strict=True` validates source/error columns before changing the graph. |
 | `update_plot` / `remove_plot` / `add_layer` / `remove_layer` / `move_layer` | Edit graph structure. |
 | `sheet(source)` / `graph(name)` / `column(source, name)` | Resolve objects by name. |
 | `describe_project()` | Machine-readable map of data, graphs, and capabilities. |

@@ -438,12 +438,33 @@ def add_plot(
     color = _checked(validation.color, color)
     cmap = _checked(validation.colormap, cmap)
     line_width = _positive_float(line_width, "line_width")
+    yerr_name = yerr.strip() or None
+    xerr_name = xerr.strip() or None
+    # Validate every source column before mutating panels or replacing plots,
+    # so a failed call leaves the graph and undo history untouched.
     if strict:
         _book, sheet = _sheet(project, source)
         if sheet.column(x) is None:
             raise GraphToolError(f"no column {x!r} in {source!r}")
         if sheet.column(y) is None:
             raise GraphToolError(f"no column {y!r} in {source!r}")
+        if plot_style is PlotStyle.ERRORBAR:
+            from ..model import ColumnType
+
+            if yerr_name is None:
+                yerr_name = next(
+                    (c.name for c in sheet.columns if c.col_type == ColumnType.YERR),
+                    None,
+                )
+            if xerr_name is None:
+                xerr_name = next(
+                    (c.name for c in sheet.columns if c.col_type == ColumnType.XERR),
+                    None,
+                )
+            if yerr_name is not None and sheet.column(yerr_name) is None:
+                raise GraphToolError(f"no error column {yerr_name!r} in {source!r}")
+            if xerr_name is not None and sheet.column(xerr_name) is None:
+                raise GraphToolError(f"no error column {xerr_name!r} in {source!r}")
 
     while len(graph.layers) < panel:
         layer = Layer(f"Layer {len(graph.layers) + 1}")
@@ -456,26 +477,6 @@ def add_plot(
         for existing in list(layer.plots):
             _push(commands, RemovePlotCommand(graph, layer, existing))
 
-    yerr_name = yerr.strip() or None
-    xerr_name = xerr.strip() or None
-    if strict and plot_style is PlotStyle.ERRORBAR:
-        _book, sheet = _sheet(project, source)
-        from ..model import ColumnType
-
-        if yerr_name is None:
-            yerr_name = next(
-                (c.name for c in sheet.columns if c.col_type == ColumnType.YERR),
-                None,
-            )
-        if xerr_name is None:
-            xerr_name = next(
-                (c.name for c in sheet.columns if c.col_type == ColumnType.XERR),
-                None,
-            )
-        if yerr_name is not None and sheet.column(yerr_name) is None:
-            raise GraphToolError(f"no error column {yerr_name!r} in {source!r}")
-        if xerr_name is not None and sheet.column(xerr_name) is None:
-            raise GraphToolError(f"no error column {xerr_name!r} in {source!r}")
     spec = PlotSpec(
         source=source,
         x=x,
@@ -999,9 +1000,10 @@ def _resolve_graphs(project: Project, selection: Sequence[str] | None) -> list[s
     if not selection:
         return [g.name for g in project.graphs]
     if isinstance(selection, (str, int)):
-        selection = [selection]
+        selection = [str(selection)]
+    text = ",".join(str(s) for s in selection).strip().strip("()").strip("[]")
     names: list[str] = []
-    for chunk in str(",".join(str(s) for s in selection)).split(","):
+    for chunk in text.split(","):
         chunk = chunk.strip()
         if not chunk:
             continue

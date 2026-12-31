@@ -49,11 +49,21 @@ need a running GUI.
 
 | Tool | Purpose |
 | --- | --- |
-| `connect` | Open a project file or create an in-memory project and return its `project_id`. |
+| `connect` | Open a project file or create an in-memory project and return its `project_id` (pass `include_summary=false` to omit the full project map). |
 | `summary` | Return workbooks, sheets, columns, graphs, layout types, and versions. |
 | `run` | Execute Python against the session project through `GraphMatrixAPI`. |
 | `digitize` | Recover a curve from an image into the session project. |
-| `export` | Export selected graphs from the session project (Python matplotlib exporter). |
+| `export` | Export selected graphs from the session project (Python matplotlib exporter); selections accept names, positions, and ranges. |
+| `export_project` | Export graphs from a saved project file in one call without creating a session. |
+
+For a saved project where you already know the graph name, `export_project`
+skips `connect` and the project summary entirely:
+
+```json
+{"path": "paper.rsproj", "graphs": "Signal", "out_dir": "out", "format": "svg"}
+```
+
+It returns `{"files": ["out/Signal.svg"]}`, the same shape as `export`.
 
 `run` executes arbitrary Python in the server process with your user
 privileges; only connect/run trusted projects and code.

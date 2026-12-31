@@ -96,16 +96,23 @@ Plot styles: `line`, `scatter`, `line+symbol`, `bar`, `area`, `step`,
 ## Session workflow (no window)
 
 ```text
-connect            -> {"project_id": ...}
+connect            -> {"project_id": ..., "summary": ...}
 summary            -> workbooks, sheets, graphs, versions
 run                -> Python against the GraphMatrixAPI of that project
-export             -> write the figures to a folder
+export             -> write the figures to a folder (names, positions, ranges)
+export_project     -> one-call export from a saved project path + graph name
 ```
+
+`connect(..., include_summary=false)` skips the project map when the caller
+only needs the session id. `export_project` avoids `connect` entirely when the
+project is saved and the graph name is known.
 
 Inside `run`, the namespace has `api` (a `GraphMatrixAPI`), `project`, `np`,
 `scipy`, `math`. Intent-level helpers are on `api`: `api.create_graph(...,
 graph_type="stack")`, `api.add_plot(...)`, `api.set_graph_type(...)`,
-`api.set_property(...)`, `api.describe_project()`.
+`api.set_property(...)`, `api.describe_project()`. API calls keep their
+historically lenient column handling unless the caller opts into validation
+with `strict=True` on `api.add_graph`, `api.create_graph`, or `api.add_plot`.
 
 ## Gotchas
 

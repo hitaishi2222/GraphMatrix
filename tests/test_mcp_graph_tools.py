@@ -194,6 +194,111 @@ def test_add_plot_can_replace_the_content_of_a_panel(project):
     assert [spec.y for spec in layer.plots] == ["Y2"]
 
 
+def test_failed_add_plot_leaves_graph_and_history_untouched(project):
+    stack = CommandStack()
+    G.create_graph(project, stack, name="G", source="Data/S1", x="X", y="Y1")
+    graph = project.graph("G")
+    before_steps = len(stack.timeline)
+    before_current = stack.current_id
+
+    with pytest.raises(G.GraphToolError, match="no error column"):
+        G.add_plot(
+            project,
+            stack,
+            "G",
+            source="Data/S1",
+            x="X",
+            y="Y1",
+            style="errorbar",
+            yerr="Missing",
+            replace=True,
+        )
+    assert [spec.y for spec in graph.layers[0].plots] == ["Y1"]
+
+    with pytest.raises(G.GraphToolError, match="no error column"):
+        G.add_plot(
+            project,
+            stack,
+            "G",
+            source="Data/S1",
+            x="X",
+            y="Y1",
+            style="errorbar",
+            yerr="Missing",
+            panel=3,
+        )
+    assert len(graph.layers) == 1
+    assert len(stack.timeline) == before_steps
+    assert stack.current_id == before_current
+
+
+def test_api_strict_column_validation_is_opt_in(project):
+    from graphmatrix.core.scripting.api import GraphMatrixAPI
+
+    stack = CommandStack()
+    api = GraphMatrixAPI(project, stack)
+    loose = api.create_graph(
+        "Loose", source="Data/S1", x="X", y="typo", style="scatter"
+    )
+    assert loose.name == "Loose"
+
+    with pytest.raises(G.GraphToolError, match="no column 'typo'"):
+        api.create_graph(
+            "Strict", source="Data/S1", x="X", y="typo", style="scatter", strict=True
+        )
+    assert project.graph("Strict") is None
+    with pytest.raises(G.GraphToolError, match="no column 'typo'"):
+        api.add_graph("Strict2", "Data/S1", "X", "typo", strict=True)
+    assert project.graph("Strict2") is None
+
+    G.create_graph(project, stack, name="G", source="Data/S1", x="X", y="Y1")
+    graph = project.graph("G")
+    before_steps = len(stack.timeline)
+    with pytest.raises(G.GraphToolError, match="no error column"):
+        api.add_plot(
+            "G",
+            "Data/S1",
+            "X",
+            "Y1",
+            style="errorbar",
+            yerr="Missing",
+            replace=True,
+            strict=True,
+        )
+    assert [spec.y for spec in graph.layers[0].plots] == ["Y1"]
+    assert len(stack.timeline) == before_steps
+
+
+def test_mcp_export_project_by_name_and_optional_summary(project, tmp_path):
+    from graphmatrix import mcp_server
+
+    G.create_graph(project, None, name="A", source="Data/S1", x="X", y="Y1")
+    G.create_graph(project, None, name="Signal", source="Data/S1", x="X", y="Y1")
+    path = project.save(tmp_path / "demo.rsproj")
+    out = tmp_path / "out"
+
+    result = mcp_server.export_project(
+        str(path), graphs="Signal", out_dir=str(out), format="png", dpi=50
+    )
+    assert result == {"files": [str(out / "Signal.png")]}
+    assert (out / "Signal.png").is_file()
+
+    session = mcp_server.connect(str(path), include_summary=False)
+    assert "summary" not in session
+    result = mcp_server.export(
+        session["project_id"], graphs="A", out_dir=str(out), format="png", dpi=50
+    )
+    assert result == {"files": [str(out / "A.png")]}
+    assert (out / "A.png").is_file()
+    result = mcp_server.export(
+        session["project_id"], graphs="(1,2)", out_dir=str(out), format="png", dpi=50
+    )
+    assert len(result["files"]) == 2
+
+    full = mcp_server.connect(str(path))
+    assert full["summary"]["graphs"][0]["name"] == "A"
+
+
 def test_set_graph_type_switches_template_and_panel_count(project):
     G.create_graph(project, None, name="G", source="Data/S1", x="X", y="Y1")
     result = G.set_graph_type(project, None, "G", "stack", panels=3)

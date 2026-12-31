@@ -91,37 +91,12 @@ def _summary(project) -> dict[str, Any]:
     }
 
 
-def _parse_graph_selection(spec, total: int) -> list[int]:
-    if not spec:
-        return list(range(total))
-    result: list[int] = []
-    text = str(spec).strip().strip("()").strip("[]")
-    for chunk in text.split(","):
-        chunk = chunk.strip()
-        if not chunk:
-            continue
-        if "-" in chunk:
-            left, right = chunk.split("-", 1)
-            start, end = int(left.strip()), int(right.strip())
-            if start > end:
-                start, end = end, start
-            for n in range(start, end + 1):
-                result.append(n - 1)
-        else:
-            result.append(int(chunk) - 1)
-    seen: set[int] = set()
-    out: list[int] = []
-    for idx in result:
-        if idx < 0 or idx >= total:
-            raise ValueError(f"graph index {idx + 1} out of range (1..{total})")
-        if idx not in seen:
-            seen.add(idx)
-            out.append(idx)
-    return out
+def connect(path: str | None = None, include_summary: bool = True) -> dict[str, Any]:
+    """Open an existing project file, or create a new in-memory project.
 
-
-def connect(path: str | None = None) -> dict[str, Any]:
-    """Open an existing project file, or create a new in-memory project."""
+    Set ``include_summary=False`` when the caller only needs the session id
+    (for example before a targeted export) to skip the full project map.
+    """
     from graphmatrix.core.commands import CommandStack
     from graphmatrix.core.instance import get as get_instance
     from graphmatrix.core.model import Project
@@ -138,11 +113,11 @@ def connect(path: str | None = None) -> dict[str, Any]:
         project = Project("Untitled")
     pid = str(uuid.uuid4())
     _SESSIONS[pid] = (project, CommandStack())
-    return {
-        "project_id": pid,
-        "summary": _summary(project),
-        "running_instance": running,
-    }
+    payload: dict[str, Any] = {"project_id": pid}
+    if include_summary:
+        payload["summary"] = _summary(project)
+    payload["running_instance"] = running
+    return payload
 
 
 def summary(project_id: str) -> dict[str, Any]:
@@ -244,6 +219,36 @@ def digitize(
     )
 
 
+def _export_from_project(
+    project,
+    graphs: str | None,
+    out_dir: str,
+    format: str,
+    dpi: int,
+    width_mm: float,
+    height_mm: float,
+    transparent: bool,
+) -> dict[str, Any]:
+    from graphmatrix.core.scripting.graphs import GraphToolError, export_graphs
+
+    if not project.graphs:
+        raise ValueError("project has no graphs")
+    try:
+        return export_graphs(
+            project,
+            None,
+            graphs,
+            out_dir=out_dir,
+            format=format,
+            dpi=dpi,
+            width_mm=width_mm,
+            height_mm=height_mm,
+            transparent=transparent,
+        )
+    except GraphToolError as exc:
+        raise ValueError(str(exc)) from exc
+
+
 def export(
     project_id: str,
     graphs: str | None = None,
@@ -254,38 +259,49 @@ def export(
     height_mm: float = 75.0,
     transparent: bool = False,
 ) -> dict[str, Any]:
-    """Export selected graphs (default: all) to a directory."""
+    """Export selected graphs (default: all) to a directory.
+
+    ``graphs`` accepts graph names, 1-based positions, and ranges like
+    ``"1,3-4"`` (comma-separated).
+    """
     if project_id not in _SESSIONS:
         raise ValueError("unknown project_id")
     project, _ = _SESSIONS[project_id]
-    from graphmatrix.core.io.export import export_graph
+    return _export_from_project(
+        project, graphs, out_dir, format, dpi, width_mm, height_mm, transparent
+    )
 
-    if not project.graphs:
-        raise ValueError("project has no graphs")
-    indices = _parse_graph_selection(graphs, len(project.graphs))
-    out_path = Path(out_dir)
-    out_path.mkdir(parents=True, exist_ok=True)
-    files: list[str] = []
-    for idx in indices:
-        graph = project.graphs[idx]
-        safe = (
-            "".join(c if c.isalnum() or c in "-_." else "_" for c in graph.name).strip(
-                "_"
-            )
-            or "graph"
-        )
-        target = out_path / f"{safe}.{format.lower()}"
-        export_graph(
-            graph,
-            project,
-            target,
-            width_mm=width_mm,
-            height_mm=height_mm,
-            dpi=dpi,
-            transparent=transparent,
-        )
-        files.append(str(target))
-    return {"files": files}
+
+def export_project(
+    path: str,
+    graphs: str | None = None,
+    out_dir: str = ".",
+    format: str = "pdf",
+    dpi: int = 300,
+    width_mm: float = 100.0,
+    height_mm: float = 75.0,
+    transparent: bool = False,
+) -> dict[str, Any]:
+    """Export graphs from a saved project file in one call (no session).
+
+    ``graphs`` accepts graph names, 1-based positions, and ranges like
+    ``"1,3-4"``. Returns ``{"files": [...]}`` like :func:`export`.
+    """
+    from graphmatrix.core.model import Project
+
+    target = Path(path)
+    if not target.exists():
+        raise FileNotFoundError(f"project file not found: {path}")
+    return _export_from_project(
+        Project.open(target),
+        graphs,
+        out_dir,
+        format,
+        dpi,
+        width_mm,
+        height_mm,
+        transparent,
+    )
 
 
 # -- live instance control (direct IPC to the running GUI) -------------------
@@ -778,6 +794,7 @@ if mcp is not None:
     mcp.tool(run)
     mcp.tool(digitize)
     mcp.tool(export)
+    mcp.tool(export_project)
     mcp.tool(live_summary)
     mcp.tool(live_describe)
     mcp.tool(live_create_graph)
