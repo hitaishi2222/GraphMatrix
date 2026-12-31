@@ -47,6 +47,8 @@ METHOD_GROUPS: dict[str, tuple[str, ...]] = {
         "worksheet.column_field",
         "worksheet.fill",
         "worksheet.plot_columns",
+        "worksheet.select",
+        "worksheet.set_linked",
     ),
     "analysis": (
         "analysis.tools",

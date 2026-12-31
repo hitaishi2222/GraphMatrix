@@ -28,9 +28,10 @@ fn parse_menu(value: &str) -> Option<MenuId> {
     }
 }
 
-fn parse_args() -> (AppOptions, Option<String>) {
+fn parse_args() -> (AppOptions, Option<String>, bool) {
     let mut options = AppOptions::default();
     let mut project_path = None;
+    let mut smoke_test = false;
     let mut args = std::env::args().skip(1);
     let mut inspector_collapsed = false;
     while let Some(arg) = args.next() {
@@ -47,6 +48,8 @@ fn parse_args() -> (AppOptions, Option<String>) {
             }
             "--light" => options.light = true,
             "--dark" => options.light = false,
+            "--demo" => options.demo = true,
+            "--smoke-test" => smoke_test = true,
             "--collapsed" | "--no-inspector" => inspector_collapsed = true,
             "--menu" => {
                 if let Some(v) = args.next() {
@@ -72,12 +75,11 @@ fn parse_args() -> (AppOptions, Option<String>) {
                 }
             }
             "--pan" => {
-                if let Some(v) = args.next() {
-                    if let Some((x, y)) = v.split_once(',') {
-                        if let (Ok(x), Ok(y)) = (x.parse::<f32>(), y.parse::<f32>()) {
-                            options.pan = Some((x, y));
-                        }
-                    }
+                if let Some(v) = args.next()
+                    && let Some((x, y)) = v.split_once(',')
+                    && let (Ok(x), Ok(y)) = (x.parse::<f32>(), y.parse::<f32>())
+                {
+                    options.pan = Some((x, y));
                 }
             }
             "--page-zoom" => {
@@ -86,12 +88,11 @@ fn parse_args() -> (AppOptions, Option<String>) {
                 }
             }
             "--page-pan" => {
-                if let Some(v) = args.next() {
-                    if let Some((x, y)) = v.split_once(',') {
-                        if let (Ok(x), Ok(y)) = (x.parse::<f32>(), y.parse::<f32>()) {
-                            options.page_pan = Some((x, y));
-                        }
-                    }
+                if let Some(v) = args.next()
+                    && let Some((x, y)) = v.split_once(',')
+                    && let (Ok(x), Ok(y)) = (x.parse::<f32>(), y.parse::<f32>())
+                {
+                    options.page_pan = Some((x, y));
                 }
             }
             other if !other.starts_with('-') && project_path.is_none() => {
@@ -101,7 +102,13 @@ fn parse_args() -> (AppOptions, Option<String>) {
         }
     }
     options.inspector_collapsed = inspector_collapsed;
-    (options, project_path)
+    if std::env::var("GRAPHMATRIX_DEMO")
+        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+        .unwrap_or(false)
+    {
+        options.demo = true;
+    }
+    (options, project_path, smoke_test)
 }
 
 fn snapshot_from_result(result: serde_json::Value) -> Option<AppSnapshot> {
@@ -109,75 +116,102 @@ fn snapshot_from_result(result: serde_json::Value) -> Option<AppSnapshot> {
     serde_json::from_value(value).ok()
 }
 
-fn try_bridge(
+fn connect_bridge(
     project_path: Option<&str>,
     demo: bool,
-) -> Option<(AppSnapshot, BridgeClient)> {
-    let mut client = BridgeClient::spawn().ok()?;
-    client.handshake().ok()?;
+) -> Result<(AppSnapshot, BridgeClient), String> {
+    let mut client = BridgeClient::spawn()?;
+    client.handshake()?;
     let snapshot = if let Some(path) = project_path {
-        let result = client
-            .request("project.open", serde_json::json!({ "path": path }))
-            .ok()?;
-        snapshot_from_result(result)?
+        let result = client.request("project.open", serde_json::json!({ "path": path }))?;
+        snapshot_from_result(result)
+            .ok_or_else(|| "bridge returned an invalid snapshot".to_string())?
     } else if demo {
-        client.full_snapshot().ok()?
+        client.full_snapshot()?
     } else {
-        let result = client.request("project.new", serde_json::json!({})).ok()?;
-        snapshot_from_result(result)?
+        let result = client.request("project.new", serde_json::json!({}))?;
+        snapshot_from_result(result)
+            .ok_or_else(|| "bridge returned an invalid snapshot".to_string())?
     };
-    Some((snapshot, client))
+    Ok((snapshot, client))
 }
 
-fn wants_demo_snapshot(options: &AppOptions) -> bool {
-    options.workspace.is_some()
-        || options.workspace_name.is_some()
-        || options.menu.is_some()
-        || options.export_dialog
-        || options.format.is_some()
-        || options.graph_tab.is_some()
-        || options.show_readout.is_some()
-        || options.zoom.is_some()
-        || options.pan.is_some()
-        || options.page_zoom.is_some()
-        || options.page_pan.is_some()
+fn run_smoke_test(project_path: Option<&str>) -> i32 {
+    // Headless packaged-app smoke: verify the handshake, project open/new and
+    // a full snapshot round-trip through the bundled sidecar.
+    match connect_bridge(project_path, false) {
+        Ok((snapshot, mut client)) => match client.full_snapshot() {
+            Ok(snapshot2) => {
+                println!(
+                    "graphmatrix-gpui smoke: ok (protocol {}, revision {}, project {:?}, graphs {}, sheets {})",
+                    gm_bridge::PROTOCOL_VERSION,
+                    snapshot2.revision,
+                    snapshot2.project.name,
+                    snapshot2.project.graphs.len(),
+                    snapshot2.project.sheets.len()
+                );
+                let _ = snapshot;
+                client.shutdown();
+                0
+            }
+            Err(err) => {
+                eprintln!("graphmatrix-gpui smoke: snapshot failed: {err}");
+                1
+            }
+        },
+        Err(err) => {
+            eprintln!("graphmatrix-gpui smoke: bridge unavailable: {err}");
+            1
+        }
+    }
 }
 
 fn main() {
-    let (options, project_path) = parse_args();
-    let demo = project_path.is_none() && wants_demo_snapshot(&options);
+    let (mut options, project_path, smoke_test) = parse_args();
+    if smoke_test {
+        std::process::exit(run_smoke_test(project_path.as_deref()));
+    }
+    let demo = options.demo && project_path.is_none();
+    options.demo = demo;
+    options.startup_path = project_path.clone();
     let use_bridge = std::env::var("GRAPHMATRIX_NO_BRIDGE")
         .map(|v| !(v == "1" || v == "true"))
         .unwrap_or(true);
-    let (snapshot, bridge) = if use_bridge {
-        match try_bridge(project_path.as_deref(), demo) {
-            Some((snapshot, client)) => {
+    let (snapshot, bridge, startup_error) = if use_bridge {
+        match connect_bridge(project_path.as_deref(), demo) {
+            Ok((snapshot, client)) => {
                 eprintln!(
                     "graphmatrix-gpui: connected to Python bridge (revision {})",
                     snapshot.revision
                 );
-                (Some(snapshot), Some(client))
+                (snapshot, Some(client), None)
             }
-            None => {
-                eprintln!(
-                    "graphmatrix-gpui: Python bridge unavailable, using embedded {} snapshot",
-                    if demo { "demo" } else { "empty" }
-                );
-                let fallback = if demo {
-                    gm_bridge::demo_snapshot()
+            Err(err) => {
+                if demo {
+                    eprintln!(
+                        "graphmatrix-gpui: --demo active; Python bridge unavailable ({err}); using explicit demo snapshot"
+                    );
+                    (gm_bridge::demo_snapshot(), None, None)
                 } else {
-                    gm_bridge::empty_snapshot()
-                };
-                (Some(fallback), None)
+                    eprintln!("graphmatrix-gpui: Python bridge unavailable: {err}");
+                    (
+                        gm_bridge::empty_snapshot(),
+                        None,
+                        Some(format!(
+                            "Python sidecar unavailable: {err}. The project was not opened; reconnect or use --demo for the embedded demo snapshot."
+                        )),
+                    )
+                }
             }
         }
+    } else if demo {
+        eprintln!("graphmatrix-gpui: bridge disabled; using explicit --demo snapshot");
+        (gm_bridge::demo_snapshot(), None, None)
     } else {
-        let fallback = if demo {
-            gm_bridge::demo_snapshot()
-        } else {
-            gm_bridge::empty_snapshot()
-        };
-        (Some(fallback), None)
+        let reason = "Python bridge is disabled (GRAPHMATRIX_NO_BRIDGE). Project mutations are unavailable until the sidecar is reconnected.".to_string();
+        eprintln!("graphmatrix-gpui: {reason}");
+        (gm_bridge::empty_snapshot(), None, Some(reason))
     };
-    gm_app::open_app(snapshot, options, bridge);
+    options.startup_error = startup_error;
+    gm_app::open_app(Some(snapshot), options, bridge);
 }

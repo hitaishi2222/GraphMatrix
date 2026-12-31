@@ -1,18 +1,125 @@
 //! Embedded Python console workspace: scripts/macros, transcript, prompt with
 //! completions and the live session inspector.
 
+use gm_ui::px;
 use gpui::prelude::*;
 use gpui::{
     AnyElement, Div, Entity, FontWeight, IntoElement, ParentElement, Rgba, SharedString, Styled,
     div, rgb,
 };
-use gm_ui::px;
 
-use gm_bridge::{Console, ConsoleBlock};
+use gm_bridge::{Console, ConsoleBlock, ScriptCard};
 use gm_ui::{
     ActionDispatch, BadgeTone, FONT_MONO, FONT_SANS, TextInputState, Theme, badge, click_action,
     icon, micro_small, one_line,
 };
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ConsoleRunPhase {
+    #[default]
+    Idle,
+    Running,
+    Stopping,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RunAction {
+    Started { code: String },
+    EmptyInput,
+    Busy,
+    InterruptRequested { code: String },
+    NothingToStop,
+    Completed { code: String, interrupted: bool },
+    NoCompletion,
+}
+
+/// Pure state machine for one embedded-console command request.
+///
+/// A request stays pending while an interrupt is requested so the response
+/// still pairs with the code that produced it; a second run is rejected until
+/// the pending response is consumed.
+#[derive(Clone, Debug, Default)]
+pub struct ConsoleRunState {
+    phase: ConsoleRunPhase,
+    pending_code: Option<String>,
+}
+
+impl ConsoleRunState {
+    pub fn phase(&self) -> ConsoleRunPhase {
+        self.phase
+    }
+
+    pub fn pending_code(&self) -> Option<&str> {
+        self.pending_code.as_deref()
+    }
+
+    pub fn is_running(&self) -> bool {
+        self.phase == ConsoleRunPhase::Running
+    }
+
+    pub fn request_run(&mut self, code: &str) -> RunAction {
+        if code.trim().is_empty() {
+            return RunAction::EmptyInput;
+        }
+        if self.pending_code.is_some() {
+            return RunAction::Busy;
+        }
+        self.phase = ConsoleRunPhase::Running;
+        self.pending_code = Some(code.to_string());
+        RunAction::Started {
+            code: code.to_string(),
+        }
+    }
+
+    pub fn request_interrupt(&mut self) -> RunAction {
+        match (&self.phase, &self.pending_code) {
+            (ConsoleRunPhase::Running, Some(code)) => {
+                self.phase = ConsoleRunPhase::Stopping;
+                RunAction::InterruptRequested { code: code.clone() }
+            }
+            _ => RunAction::NothingToStop,
+        }
+    }
+
+    pub fn finish(&mut self) -> RunAction {
+        let Some(code) = self.pending_code.take() else {
+            self.phase = ConsoleRunPhase::Idle;
+            return RunAction::NoCompletion;
+        };
+        let interrupted = self.phase == ConsoleRunPhase::Stopping;
+        self.phase = ConsoleRunPhase::Idle;
+        RunAction::Completed { code, interrupted }
+    }
+}
+
+pub fn script_matches_filter(card: &ScriptCard, filter: &str) -> bool {
+    let q = filter.trim().to_lowercase();
+    q.is_empty() || card.name.to_lowercase().contains(&q) || card.meta.to_lowercase().contains(&q)
+}
+
+pub fn script_group(card: &ScriptCard) -> &'static str {
+    if card.kind == "macro" {
+        "MACROS"
+    } else {
+        "SCRIPTS"
+    }
+}
+
+pub fn output_title(title: &str) -> &str {
+    title.trim_start_matches("RESULT").trim()
+}
+
+pub fn recorder_is_active(state: &str) -> bool {
+    state.contains("REC")
+}
+
+pub fn recorder_button_label(state: &str) -> &'static str {
+    if recorder_is_active(state) {
+        "Stop"
+    } else {
+        "Record"
+    }
+}
 
 fn panel_header(
     icon_name: &'static str,
@@ -51,16 +158,11 @@ fn scripts_panel(
 ) -> Div {
     let mut list = div().flex().flex_col().pt(px(4.0));
     let mut current_group = "";
-    let q = filter.trim().to_lowercase();
     for (idx, card) in c.scripts.iter().enumerate() {
-        if !q.is_empty() && !card.name.to_lowercase().contains(&q) && !card.meta.to_lowercase().contains(&q) {
+        if !script_matches_filter(card, filter) {
             continue;
         }
-        let group = if card.kind == "macro" {
-            "MACROS"
-        } else {
-            "SCRIPTS"
-        };
+        let group = script_group(card);
         if group != current_group {
             current_group = group;
             if group == "SCRIPTS" {
@@ -317,7 +419,8 @@ fn scripts_panel(
                                 .gap(px(1.0));
                             if filter_focused {
                                 if let Some(state) = input_state {
-                                    field = field.child(gm_ui::active_input(state, th, false, 11.0));
+                                    field =
+                                        field.child(gm_ui::active_input(state, th, false, 11.0));
                                 } else {
                                     field = field
                                         .font_family(FONT_SANS)
@@ -392,7 +495,7 @@ fn output_card(block: &ConsoleBlock, th: Theme) -> Div {
         ..
     } = block
     {
-        let title_text = title.trim_start_matches("RESULT").trim().to_string();
+        let title_text = output_title(title).to_string();
         let mut card = div()
             .my(px(4.0))
             .ml(px(22.0))
@@ -510,7 +613,12 @@ fn console_pane(
             600.0,
             th.text_primary(),
         ))
-        .child(badge(c.session.interpreter.clone(), BadgeTone::Neutral, th, 20.0))
+        .child(badge(
+            c.session.interpreter.clone(),
+            BadgeTone::Neutral,
+            th,
+            20.0,
+        ))
         .child(badge("GraphMatrixAPI", BadgeTone::Accent, th, 20.0))
         .child(div().flex_1())
         .child(
@@ -604,13 +712,7 @@ fn console_pane(
                 );
             }
             ConsoleBlock::Error { text } => {
-                output = output.child(command_row(
-                    "!!",
-                    text,
-                    th.danger(),
-                    th.danger(),
-                    th,
-                ));
+                output = output.child(command_row("!!", text, th.danger(), th.danger(), th));
             }
             ConsoleBlock::Comment { text } => {
                 output = output.child(command_row(
@@ -1081,11 +1183,7 @@ fn session_panel(c: &Console, th: Theme, dispatch: &ActionDispatch) -> Div {
                                 .font_weight(FontWeight(600.0))
                                 .text_color(th.amber())
                                 .child(icon("circle-dot", 13.0, th.amber()))
-                                .child(if s.recorder_state.contains("REC") {
-                                    "Stop"
-                                } else {
-                                    "Record"
-                                }),
+                                .child(recorder_button_label(&s.recorder_state)),
                         )
                         .child(
                             div()
@@ -1138,7 +1236,208 @@ pub fn render_with_focus(
         .flex_row()
         .overflow_hidden()
         .bg(th.bg_base())
-        .child(scripts_panel(c, th, dispatch, filter, filter_focused, input_state))
+        .child(scripts_panel(
+            c,
+            th,
+            dispatch,
+            filter,
+            filter_focused,
+            input_state,
+        ))
         .child(console_pane(c, th, dispatch, input_focused, input_state))
         .child(session_panel(c, th, dispatch))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gm_bridge::demo_snapshot;
+
+    #[test]
+    fn empty_or_whitespace_console_input_does_not_start_a_run() {
+        let mut state = ConsoleRunState::default();
+        assert_eq!(state.phase(), ConsoleRunPhase::Idle);
+        assert_eq!(state.request_run(""), RunAction::EmptyInput);
+        assert_eq!(state.request_run("  \n\t "), RunAction::EmptyInput);
+        assert_eq!(state.phase(), ConsoleRunPhase::Idle);
+        assert_eq!(state.pending_code(), None);
+        assert!(!state.is_running());
+    }
+
+    #[test]
+    fn run_starts_pending_and_rejects_reentrant_runs_until_response() {
+        let mut state = ConsoleRunState::default();
+        assert_eq!(
+            state.request_run("print(1)"),
+            RunAction::Started {
+                code: "print(1)".into()
+            }
+        );
+        assert_eq!(state.phase(), ConsoleRunPhase::Running);
+        assert!(state.is_running());
+        assert_eq!(state.pending_code(), Some("print(1)"));
+
+        assert_eq!(state.request_run("print(2)"), RunAction::Busy);
+        assert_eq!(state.phase(), ConsoleRunPhase::Running);
+        assert_eq!(state.pending_code(), Some("print(1)"));
+
+        assert_eq!(
+            state.finish(),
+            RunAction::Completed {
+                code: "print(1)".into(),
+                interrupted: false
+            }
+        );
+        assert_eq!(state.phase(), ConsoleRunPhase::Idle);
+        assert_eq!(state.pending_code(), None);
+        assert_eq!(state.finish(), RunAction::NoCompletion);
+    }
+
+    #[test]
+    fn pending_code_is_preserved_verbatim_for_execution() {
+        let code = "for i in range(3):\n    print(i)\n";
+        let mut state = ConsoleRunState::default();
+        assert_eq!(
+            state.request_run(code),
+            RunAction::Started { code: code.into() }
+        );
+        assert_eq!(state.pending_code(), Some(code));
+    }
+
+    #[test]
+    fn interrupt_keeps_request_pending_until_response_arrives() {
+        let mut state = ConsoleRunState::default();
+        state.request_run("import time; time.sleep(10)");
+        assert_eq!(
+            state.request_interrupt(),
+            RunAction::InterruptRequested {
+                code: "import time; time.sleep(10)".into()
+            }
+        );
+        assert_eq!(state.phase(), ConsoleRunPhase::Stopping);
+        assert!(!state.is_running());
+        assert_eq!(state.pending_code(), Some("import time; time.sleep(10)"));
+        assert_eq!(state.request_run("next()"), RunAction::Busy);
+
+        assert_eq!(
+            state.finish(),
+            RunAction::Completed {
+                code: "import time; time.sleep(10)".into(),
+                interrupted: true
+            }
+        );
+        assert_eq!(state.phase(), ConsoleRunPhase::Idle);
+        assert_eq!(state.pending_code(), None);
+    }
+
+    #[test]
+    fn interrupt_without_pending_run_and_repeated_interrupt_are_noops() {
+        let mut state = ConsoleRunState::default();
+        assert_eq!(state.request_interrupt(), RunAction::NothingToStop);
+        assert_eq!(state.phase(), ConsoleRunPhase::Idle);
+
+        state.request_run("sleep(1)");
+        assert_eq!(
+            state.request_interrupt(),
+            RunAction::InterruptRequested {
+                code: "sleep(1)".into()
+            }
+        );
+        assert_eq!(state.request_interrupt(), RunAction::NothingToStop);
+        assert_eq!(state.phase(), ConsoleRunPhase::Stopping);
+        assert_eq!(state.pending_code(), Some("sleep(1)"));
+    }
+
+    #[test]
+    fn completed_run_allows_a_fresh_request() {
+        let mut state = ConsoleRunState::default();
+        state.request_run("first()");
+        state.request_interrupt();
+        state.finish();
+        assert_eq!(state.phase(), ConsoleRunPhase::Idle);
+        assert_eq!(
+            state.request_run("second()"),
+            RunAction::Started {
+                code: "second()".into()
+            }
+        );
+        assert_eq!(state.phase(), ConsoleRunPhase::Running);
+        assert_eq!(state.pending_code(), Some("second()"));
+    }
+
+    #[test]
+    fn recorder_state_detects_active_recording_and_labels_button() {
+        assert!(recorder_is_active("REC"));
+        assert!(recorder_is_active("RECORDING"));
+        assert!(!recorder_is_active("IDLE"));
+        assert!(!recorder_is_active(""));
+        assert_eq!(recorder_button_label("REC · 3 commands"), "Stop");
+        assert_eq!(recorder_button_label("IDLE"), "Record");
+    }
+
+    #[test]
+    fn script_filter_matches_name_and_meta_case_insensitively() {
+        let card = ScriptCard {
+            name: "Peak fit + annotate".into(),
+            meta: "6 commands · macro".into(),
+            kind: "macro".into(),
+            ..ScriptCard::default()
+        };
+        assert!(script_matches_filter(&card, ""));
+        assert!(script_matches_filter(&card, "   "));
+        assert!(script_matches_filter(&card, "  PEAK "));
+        assert!(script_matches_filter(&card, "COMMANDS"));
+        assert!(script_matches_filter(&card, "macro"));
+        assert!(!script_matches_filter(&card, "export"));
+        assert_eq!(script_group(&card), "MACROS");
+        let script = ScriptCard {
+            kind: "script".into(),
+            ..ScriptCard::default()
+        };
+        assert_eq!(script_group(&script), "SCRIPTS");
+    }
+
+    #[test]
+    fn demo_scripts_filter_by_name_meta_and_group() {
+        let console = demo_snapshot().console;
+        let matched: Vec<&str> = console
+            .scripts
+            .iter()
+            .filter(|card| script_matches_filter(card, "peak"))
+            .map(|card| card.name.as_str())
+            .collect();
+        assert_eq!(matched, vec!["Peak fit + annotate", "peak_fit.py"]);
+        assert!(
+            console
+                .scripts
+                .iter()
+                .any(|card| script_group(card) == "MACROS" && card.kind == "macro")
+        );
+        assert!(
+            console
+                .scripts
+                .iter()
+                .any(|card| script_group(card) == "SCRIPTS" && card.kind != "macro")
+        );
+    }
+
+    #[test]
+    fn output_card_title_strips_result_prefix_and_trims() {
+        assert_eq!(
+            output_title("RESULT  peak result · 4 peaks"),
+            "peak result · 4 peaks"
+        );
+        assert_eq!(output_title("RESULT"), "");
+        assert_eq!(output_title("  raw title  "), "raw title");
+        let console = demo_snapshot().console;
+        let title = console
+            .transcript
+            .iter()
+            .find_map(|block| match block {
+                ConsoleBlock::OutputCard { title, .. } => Some(output_title(title)),
+                _ => None,
+            })
+            .expect("demo transcript has an output card");
+        assert_eq!(title, "peak result · 4 peaks · R² 0.994");
+    }
 }

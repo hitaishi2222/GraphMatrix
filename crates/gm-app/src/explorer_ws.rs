@@ -1,11 +1,11 @@
 //! Explorer workspace: project tree, object summary, recent projects and
 //! object-properties inspector.
 
+use gm_ui::px;
 use gpui::prelude::*;
 use gpui::{
     AnyElement, Div, FontWeight, IntoElement, ParentElement, SharedString, Stateful, Styled, div,
 };
-use gm_ui::px;
 
 use gm_bridge::Metric;
 use gm_ui::{
@@ -126,11 +126,15 @@ impl GraphMatrixApp {
                     .h(px(30.0))
                     .rounded(px(7.0))
                     .border_1()
-                    .border_color(if self.editing.as_ref().map(|e| &e.target) == Some(&crate::EditTarget::ExplorerFilter) {
-                        th.accent()
-                    } else {
-                        th.border_subtle()
-                    })
+                    .border_color(
+                        if self.editing.as_ref().map(|e| &e.target)
+                            == Some(&crate::EditTarget::ExplorerFilter)
+                        {
+                            th.accent()
+                        } else {
+                            th.border_subtle()
+                        },
+                    )
                     .bg(th.bg_input())
                     .flex()
                     .flex_row()
@@ -155,7 +159,8 @@ impl GraphMatrixApp {
                                 th.text_primary()
                             });
                         if focused {
-                            field = field.child(gm_ui::active_input(&self.text_input, th, false, 11.5));
+                            field =
+                                field.child(gm_ui::active_input(&self.text_input, th, false, 11.5));
                         } else if self.explorer_filter.is_empty() {
                             field = field.child("Filter project…".to_string());
                         } else {
@@ -219,13 +224,24 @@ impl GraphMatrixApp {
                     .items_center()
                     .gap(px(6.0))
                     .cursor_pointer()
-                    .on_click(click_action(&dispatch, format!("exp.tree:project:{}", row.label)))
+                    .on_click(click_action(
+                        &dispatch,
+                        format!("exp.tree:project:{}", row.label),
+                    ))
                     .on_mouse_down(
                         MouseButton::Right,
-                        tree_context_listener(dispatch.clone(), "project".into(), row.label.clone()),
+                        tree_context_listener(
+                            dispatch.clone(),
+                            "project".into(),
+                            row.label.clone(),
+                        ),
                     )
                     .child(icon(
-                        if row.expanded { "chevron-down" } else { "chevron-right" },
+                        if row.expanded {
+                            "chevron-down"
+                        } else {
+                            "chevron-right"
+                        },
                         12.0,
                         th.text_tertiary(),
                     ))
@@ -258,7 +274,10 @@ impl GraphMatrixApp {
                     .items_center()
                     .justify_between()
                     .cursor_pointer()
-                    .on_click(click_action(&dispatch, format!("exp.tree:group:{}", row.label)))
+                    .on_click(click_action(
+                        &dispatch,
+                        format!("exp.tree:group:{}", row.label),
+                    ))
                     .on_mouse_down(
                         MouseButton::Right,
                         tree_context_listener(dispatch.clone(), "group".into(), row.label.clone()),
@@ -308,10 +327,17 @@ impl GraphMatrixApp {
                         .items_center()
                         .gap(px(6.0))
                         .cursor_pointer()
-                        .on_click(click_action(&dispatch, format!("exp.tree:{kind}:{}", row.label)))
+                        .on_click(click_action(
+                            &dispatch,
+                            format!("exp.tree:{kind}:{}", row.label),
+                        ))
                         .on_mouse_down(
                             MouseButton::Right,
-                            tree_context_listener(dispatch.clone(), kind.to_string(), row.label.clone()),
+                            tree_context_listener(
+                                dispatch.clone(),
+                                kind.to_string(),
+                                row.label.clone(),
+                            ),
                         )
                         .child(icon(
                             match kind {
@@ -371,10 +397,17 @@ impl GraphMatrixApp {
                     .items_center()
                     .gap(px(6.0))
                     .cursor_pointer()
-                    .on_click(click_action(&dispatch, format!("exp.tree:workbook:{}", row.label)))
+                    .on_click(click_action(
+                        &dispatch,
+                        format!("exp.tree:workbook:{}", row.label),
+                    ))
                     .on_mouse_down(
                         MouseButton::Right,
-                        tree_context_listener(dispatch.clone(), "workbook".into(), row.label.clone()),
+                        tree_context_listener(
+                            dispatch.clone(),
+                            "workbook".into(),
+                            row.label.clone(),
+                        ),
                     )
                     .child(icon(
                         if row.expanded {
@@ -459,16 +492,17 @@ impl GraphMatrixApp {
             )
             .child(
                 div()
+                    .id("exp-tree-scroll")
                     .flex_1()
                     .min_h(px(0.0))
+                    .w_full()
                     .flex()
                     .flex_col()
                     .gap(px(1.0))
                     .pt(px(2.0))
-                    .overflow_hidden()
+                    .overflow_y_scroll()
                     .children(tree_rows),
             )
-            .child(div().flex_1())
             .child(
                 div()
                     .h(px(56.0))
@@ -653,6 +687,25 @@ impl GraphMatrixApp {
             );
         }
 
+        let selected_kind = self.explorer_selected_kind.as_str();
+        let is_graph = selected_kind == "graph" || obj.kind == "GRAPH";
+        let is_sheet = selected_kind == "sheet" || obj.kind == "WORKSHEET";
+        let is_workbook = selected_kind == "workbook" || obj.kind == "WORKBOOK";
+        let is_script = selected_kind == "script" || obj.kind == "SCRIPT";
+        let can_rename = is_graph || is_sheet || is_workbook || is_script;
+        let can_duplicate = is_graph || is_sheet || is_script;
+        let can_delete = is_graph || is_sheet || is_workbook || is_script;
+        let object_icon = if is_graph {
+            "chart-spline"
+        } else if is_sheet {
+            "table-2"
+        } else if is_workbook {
+            "book-open"
+        } else if is_script {
+            "file-code"
+        } else {
+            "folder"
+        };
         let object_card = div()
             .h(px(345.0))
             .flex_none()
@@ -685,26 +738,47 @@ impl GraphMatrixApp {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .child(icon("table-2", 14.0, th.accent_text())),
+                            .child(icon(object_icon, 14.0, th.accent_text())),
                     )
                     .child(one_line(obj.title.clone(), 13.5, 600.0, th.text_primary()))
                     .child(badge(obj.kind.clone(), BadgeTone::Neutral, th, 20.0))
                     .child(one_line(obj.book.clone(), 11.0, 400.0, th.text_tertiary()))
                     .child(div().flex_1())
-                    .child(action_btn(
-                        cx,
-                        "exp-open-ws",
-                        "Open in Worksheet",
-                        Some("table-2"),
-                        ButtonKind::Active,
-                        th,
-                        Act::Workspace(Workspace::Worksheet),
-                    ))
-                    .child(
-                        button("exp-plot", "Plot", Some("chart-spline"), ButtonKind::Outline, th)
+                    .when(is_graph, |d| {
+                        d.child(
+                            button(
+                                "exp-open-fig",
+                                "Open in Figure",
+                                Some("chart-spline"),
+                                ButtonKind::Active,
+                                th,
+                            )
+                            .flex_none()
+                            .on_click(click_action(&dispatch, "exp.action:open")),
+                        )
+                    })
+                    .when(is_sheet, |d| {
+                        d.child(action_btn(
+                            cx,
+                            "exp-open-ws",
+                            "Open in Worksheet",
+                            Some("table-2"),
+                            ButtonKind::Active,
+                            th,
+                            Act::Workspace(Workspace::Worksheet),
+                        ))
+                        .child(
+                            button(
+                                "exp-plot",
+                                "Plot",
+                                Some("chart-spline"),
+                                ButtonKind::Outline,
+                                th,
+                            )
                             .flex_none()
                             .on_click(click_action(&dispatch, "exp.plot_col:0")),
-                    )
+                        )
+                    })
                     .child(
                         div()
                             .id("exp-more")
@@ -729,66 +803,142 @@ impl GraphMatrixApp {
                     .flex_col()
                     .gap(px(9.0))
                     .child(metrics)
-                    .child(
-                        div()
-                            .h(px(14.0))
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .justify_between()
-                            .child(micro_small("COLUMNS", th.text_tertiary()))
-                            .child(
-                                div()
-                                    .font_family(FONT_SANS)
-                                    .text_size(px(9.5))
-                                    .text_color(th.text_tertiary())
-                                    .child(format!(
-                                    "{} columns · {} values",
-                                    obj.columns.len(),
-                                    obj.columns
-                                        .iter()
-                                        .filter_map(|c| c.values.parse::<u64>().ok())
-                                        .sum::<u64>()
-                                )),
-                            ),
-                    )
-                    .child(columns_table)
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(8.0))
-                            .child(action_btn(
-                                cx,
-                                "exp-open-ws-2",
-                                "Open in Worksheet",
-                                Some("table-2"),
-                                ButtonKind::Active,
-                                th,
-                                Act::Workspace(Workspace::Worksheet),
-                            ))
-                            .child(action_btn(
-                                cx,
-                                "exp-open-fig",
-                                "Open in Figure",
-                                Some("chart-spline"),
-                                ButtonKind::Outline,
-                                th,
-                                Act::Workspace(Workspace::Figure),
-                            ))
-                            .child(
-                                button("exp-rename", "Rename", Some("square-pen"), ButtonKind::Outline, th)
-                                    .flex_none()
-                                    .on_click(click_action(&dispatch, "exp.action:rename")),
-                            )
-                            .child(div().flex_1())
-                            .child(
-                                button("exp-delete", "Delete…", Some("trash-2"), ButtonKind::Danger, th)
-                                    .flex_none()
-                                    .on_click(click_action(&dispatch, "exp.action:delete")),
-                            ),
-                    ),
+                    .when(is_sheet, |d| {
+                        d.child(
+                            div()
+                                .h(px(14.0))
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .justify_between()
+                                .child(micro_small("COLUMNS", th.text_tertiary()))
+                                .child(
+                                    div()
+                                        .font_family(FONT_SANS)
+                                        .text_size(px(9.5))
+                                        .text_color(th.text_tertiary())
+                                        .child(format!(
+                                            "{} columns · {} values",
+                                            obj.columns.len(),
+                                            obj.columns
+                                                .iter()
+                                                .filter_map(|c| c.values.parse::<u64>().ok())
+                                                .sum::<u64>()
+                                        )),
+                                ),
+                        )
+                        .child(columns_table)
+                    })
+                    .child({
+                        let mut row = div().flex().flex_row().items_center().gap(px(8.0));
+                        if is_graph {
+                            row = row.child(
+                                button(
+                                    "exp-open-graph",
+                                    "Open graph",
+                                    Some("chart-spline"),
+                                    ButtonKind::Active,
+                                    th,
+                                )
+                                .flex_none()
+                                .on_click(click_action(&dispatch, "exp.action:open")),
+                            );
+                        } else if is_sheet {
+                            row = row
+                                .child(action_btn(
+                                    cx,
+                                    "exp-open-ws-2",
+                                    "Open in Worksheet",
+                                    Some("table-2"),
+                                    ButtonKind::Active,
+                                    th,
+                                    Act::Workspace(Workspace::Worksheet),
+                                ))
+                                .child(action_btn(
+                                    cx,
+                                    "exp-open-fig",
+                                    "Open in Figure",
+                                    Some("chart-spline"),
+                                    ButtonKind::Outline,
+                                    th,
+                                    Act::Workspace(Workspace::Figure),
+                                ));
+                        } else if is_workbook {
+                            row = row.child(
+                                button(
+                                    "exp-open-book",
+                                    "Open workbook",
+                                    Some("book-open"),
+                                    ButtonKind::Active,
+                                    th,
+                                )
+                                .flex_none()
+                                .on_click(click_action(&dispatch, "exp.action:open")),
+                            );
+                        } else if is_script {
+                            row = row.child(
+                                button(
+                                    "exp-open-script",
+                                    "Open script",
+                                    Some("file-code"),
+                                    ButtonKind::Active,
+                                    th,
+                                )
+                                .flex_none()
+                                .on_click(click_action(&dispatch, "exp.action:open")),
+                            );
+                        }
+                        if can_rename {
+                            row = row.child(
+                                button(
+                                    "exp-rename",
+                                    "Rename",
+                                    Some("square-pen"),
+                                    ButtonKind::Outline,
+                                    th,
+                                )
+                                .flex_none()
+                                .on_click(click_action(&dispatch, "exp.action:rename")),
+                            );
+                        }
+                        if can_duplicate {
+                            row = row.child(
+                                button(
+                                    "exp-duplicate",
+                                    "Duplicate",
+                                    Some("copy"),
+                                    ButtonKind::Outline,
+                                    th,
+                                )
+                                .flex_none()
+                                .on_click(click_action(&dispatch, "exp.action:duplicate")),
+                            );
+                        }
+                        row = row.child(div().flex_1());
+                        if can_delete {
+                            let (delete_label, delete_icon) = if is_graph {
+                                ("Delete graph…", "trash-2")
+                            } else if is_workbook {
+                                ("Delete workbook…", "trash-2")
+                            } else if is_script {
+                                ("Delete script…", "trash-2")
+                            } else {
+                                ("Delete worksheet…", "trash-2")
+                            };
+                            row = row.child(
+                                button(
+                                    "exp-delete",
+                                    delete_label,
+                                    Some(delete_icon),
+                                    ButtonKind::Danger,
+                                    th,
+                                )
+                                .flex_none()
+                                .on_click(click_action(&dispatch, "exp.action:delete")),
+                            );
+                        }
+                        row
+                    }),
             );
 
         // Recent projects card.
@@ -944,24 +1094,22 @@ impl GraphMatrixApp {
                             .child("Clear"),
                     ),
             )
-            .child(
-                if recent_rows.is_empty() {
-                    div()
-                        .px(px(14.0))
-                        .py(px(18.0))
-                        .font_family(FONT_SANS)
-                        .text_size(px(11.0))
-                        .text_color(th.text_tertiary())
-                        .child("No recent projects.")
-                        .into_any_element()
-                } else {
-                    div()
-                        .flex()
-                        .flex_col()
-                        .children(recent_rows)
-                        .into_any_element()
-                },
-            )
+            .child(if recent_rows.is_empty() {
+                div()
+                    .px(px(14.0))
+                    .py(px(18.0))
+                    .font_family(FONT_SANS)
+                    .text_size(px(11.0))
+                    .text_color(th.text_tertiary())
+                    .child("No recent projects.")
+                    .into_any_element()
+            } else {
+                div()
+                    .flex()
+                    .flex_col()
+                    .children(recent_rows)
+                    .into_any_element()
+            })
             .child(div().flex_1())
             .child(
                 div()
@@ -1227,135 +1375,199 @@ impl GraphMatrixApp {
                                     .text_color(th.text_secondary())
                                     .child("Name"),
                             )
-                            .child(
-                                div()
-                                    .id("exp-name-input")
-                                    .cursor_pointer()
-                                    .on_click(click_action(&dispatch, "exp.field:name"))
-                                    .flex_1()
-                                    .child(input_box(
+                            .child({
+                                let mut name_el =
+                                    div().id("exp-name-input").flex_1().child(input_box(
                                         snapshot.explorer.object.title.clone(),
                                         th,
                                         false,
                                         false,
-                                    )),
-                            ),
+                                    ));
+                                if can_rename {
+                                    name_el = name_el
+                                        .cursor_pointer()
+                                        .on_click(click_action(&dispatch, "exp.field:name"));
+                                }
+                                name_el
+                            }),
                     )
                     .child(div().h(px(6.0)))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .child(
-                                div()
-                                    .w(px(66.0))
-                                    .font_family(FONT_SANS)
-                                    .text_size(px(11.0))
-                                    .text_color(th.text_secondary())
-                                    .child("Sheet id"),
-                            )
-                            .child(
-                                div()
-                                    .id("exp-sheet-select")
-                                    .cursor_pointer()
-                                    .on_click(click_action(&dispatch, "exp.next_sheet"))
-                                    .flex_1()
-                                    .font_family(FONT_MONO)
-                                    .child(select_box(
-                                        format!(
-                                            "{}/{}",
-                                            snapshot.worksheet.book, snapshot.worksheet.sheet
-                                        ),
-                                        th,
-                                    )),
-                            ),
-                    )
+                    .when(is_sheet, |d| {
+                        d.child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .child(
+                                    div()
+                                        .w(px(66.0))
+                                        .font_family(FONT_SANS)
+                                        .text_size(px(11.0))
+                                        .text_color(th.text_secondary())
+                                        .child("Sheet id"),
+                                )
+                                .child(
+                                    div()
+                                        .id("exp-sheet-select")
+                                        .cursor_pointer()
+                                        .on_click(click_action(&dispatch, "exp.next_sheet"))
+                                        .flex_1()
+                                        .font_family(FONT_MONO)
+                                        .child(select_box(
+                                            format!(
+                                                "{}/{}",
+                                                snapshot.worksheet.book, snapshot.worksheet.sheet
+                                            ),
+                                            th,
+                                        )),
+                                ),
+                        )
+                    })
                     .child(div().h(px(8.0)))
                     .child(props)
                     .child(div().h(px(12.0)))
                     .child(micro_small("QUICK ACTIONS", th.text_tertiary()))
                     .child(div().h(px(7.0)))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .gap(px(6.0))
-                            .child(
+                    .child({
+                        let mut qa = div().flex().flex_col().gap(px(6.0));
+                        if is_graph {
+                            qa = qa.child(
+                                div().flex().flex_row().gap(px(6.0)).child(
+                                    button(
+                                        "exp-qa-open",
+                                        "Open graph",
+                                        Some("chart-spline"),
+                                        ButtonKind::Active,
+                                        th,
+                                    )
+                                    .flex_1()
+                                    .justify_center()
+                                    .on_click(click_action(&dispatch, "exp.action:open")),
+                                ),
+                            );
+                        } else if is_sheet {
+                            qa = qa.child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .gap(px(6.0))
+                                    .child(
+                                        button(
+                                            "exp-qa-open",
+                                            "Open sheet",
+                                            Some("table-2"),
+                                            ButtonKind::Active,
+                                            th,
+                                        )
+                                        .flex_1()
+                                        .justify_center()
+                                        .on_click(on(cx, Act::Workspace(Workspace::Worksheet))),
+                                    )
+                                    .child(
+                                        button(
+                                            "exp-qa-plot",
+                                            "Plot column",
+                                            Some("chart-spline"),
+                                            ButtonKind::Outline,
+                                            th,
+                                        )
+                                        .flex_1()
+                                        .justify_center()
+                                        .on_click(click_action(&dispatch, "exp.plot_col:0")),
+                                    ),
+                            );
+                        } else if is_workbook {
+                            qa = qa.child(
                                 button(
                                     "exp-qa-open",
-                                    "Open sheet",
-                                    Some("table-2"),
+                                    "Open workbook",
+                                    Some("book-open"),
                                     ButtonKind::Active,
                                     th,
                                 )
-                                .flex_1()
+                                .w_full()
                                 .justify_center()
-                                .on_click(on(cx, Act::Workspace(Workspace::Worksheet))),
-                            )
-                            .child(
+                                .on_click(click_action(&dispatch, "exp.action:open")),
+                            );
+                        } else if is_script {
+                            qa = qa.child(
                                 button(
-                                    "exp-qa-plot",
-                                    "Plot column",
-                                    Some("chart-spline"),
-                                    ButtonKind::Outline,
+                                    "exp-qa-open",
+                                    "Open script",
+                                    Some("file-code"),
+                                    ButtonKind::Active,
                                     th,
                                 )
-                                .flex_1()
+                                .w_full()
                                 .justify_center()
-                                .on_click(click_action(&dispatch, "exp.plot_col:0")),
-                            ),
-                    )
-                    .child(div().h(px(6.0)))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .gap(px(6.0))
-                            .child(
+                                .on_click(click_action(&dispatch, "exp.action:open")),
+                            );
+                        }
+                        if can_rename || can_duplicate {
+                            let mut row = div().flex().flex_row().gap(px(6.0));
+                            if can_rename {
+                                row = row.child(
+                                    button(
+                                        "exp-qa-rename",
+                                        "Rename",
+                                        Some("square-pen"),
+                                        ButtonKind::Outline,
+                                        th,
+                                    )
+                                    .flex_1()
+                                    .justify_center()
+                                    .on_click(click_action(&dispatch, "exp.action:rename")),
+                                );
+                            }
+                            if can_duplicate {
+                                row = row.child(
+                                    button(
+                                        "exp-qa-dup",
+                                        "Duplicate",
+                                        Some("copy"),
+                                        ButtonKind::Outline,
+                                        th,
+                                    )
+                                    .flex_1()
+                                    .justify_center()
+                                    .on_click(click_action(&dispatch, "exp.action:duplicate")),
+                                );
+                            }
+                            qa = qa.child(row);
+                        }
+                        if can_delete {
+                            let label = if is_graph {
+                                "Delete graph…"
+                            } else if is_workbook {
+                                "Delete workbook…"
+                            } else if is_script {
+                                "Delete script…"
+                            } else {
+                                "Delete worksheet…"
+                            };
+                            qa = qa.child(
                                 button(
-                                    "exp-qa-rename",
-                                    "Rename",
-                                    Some("square-pen"),
-                                    ButtonKind::Outline,
+                                    "exp-qa-delete",
+                                    label,
+                                    Some("trash-2"),
+                                    ButtonKind::Danger,
                                     th,
                                 )
-                                .flex_1()
+                                .w_full()
                                 .justify_center()
-                                .on_click(click_action(&dispatch, "exp.action:rename")),
-                            )
-                            .child(
-                                button(
-                                    "exp-qa-dup",
-                                    "Duplicate",
-                                    Some("copy"),
-                                    ButtonKind::Outline,
-                                    th,
-                                )
-                                .flex_1()
-                                .justify_center()
-                                .on_click(click_action(&dispatch, "exp.action:duplicate")),
-                            ),
-                    )
-                    .child(div().h(px(6.0)))
-                    .child(
-                        button(
-                            "exp-qa-delete",
-                            "Delete worksheet…",
-                            Some("trash-2"),
-                            ButtonKind::Danger,
-                            th,
-                        )
-                        .w_full()
-                        .justify_center()
-                        .on_click(click_action(&dispatch, "exp.action:delete")),
-                    )
-                    .child(div().h(px(10.0)))
-                    .child(div().h(px(1.0)).w_full().bg(th.border_subtle()))
-                    .child(div().h(px(10.0)))
-                    .child(micro_small("USED BY", th.text_tertiary()))
-                    .child(div().h(px(6.0)))
-                    .child(used_by),
+                                .on_click(click_action(&dispatch, "exp.action:delete")),
+                            );
+                        }
+                        qa
+                    })
+                    .when(is_sheet, |d| {
+                        d.child(div().h(px(10.0)))
+                            .child(div().h(px(1.0)).w_full().bg(th.border_subtle()))
+                            .child(div().h(px(10.0)))
+                            .child(micro_small("USED BY", th.text_tertiary()))
+                            .child(div().h(px(6.0)))
+                            .child(used_by)
+                    }),
             );
 
         if self.inspector_open {

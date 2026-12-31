@@ -9,6 +9,7 @@ NLFit, backed by lmfit.
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
+from typing import Any
 
 import numpy as np
 
@@ -33,6 +34,19 @@ def _gaussian(x, amplitude, center, sigma):
 
 def _lorentzian(x, amplitude, center, gamma):
     return amplitude * gamma**2 / ((x - center) ** 2 + gamma**2)
+
+
+def _pseudo_voigt(x, amplitude, center, fwhm, eta):
+    """Pseudo-Voigt profile: a Gaussian/Lorentzian mixture sharing FWHM.
+
+    ``eta`` is the Lorentzian fraction (0 = pure Gaussian, 1 = pure Lorentzian).
+    """
+    eta = np.clip(eta, 0.0, 1.0)
+    sigma = fwhm / (2.0 * np.sqrt(2.0 * np.log(2.0)))
+    gamma = fwhm / 2.0
+    gaussian = np.exp(-((x - center) ** 2) / (2.0 * sigma**2))
+    lorentzian = gamma**2 / ((x - center) ** 2 + gamma**2)
+    return amplitude * ((1.0 - eta) * gaussian + eta * lorentzian)
 
 
 def _exponential_decay(x, amplitude, decay, offset):
@@ -66,6 +80,12 @@ def _log_normal(x, amplitude, center, sigma):
 
 _register("Gaussian", _gaussian, ["amplitude", "center", "sigma"], [1.0, 0.0, 1.0])
 _register("Lorentzian", _lorentzian, ["amplitude", "center", "gamma"], [1.0, 0.0, 1.0])
+_register(
+    "Pseudo-Voigt",
+    _pseudo_voigt,
+    ["amplitude", "center", "fwhm", "eta"],
+    [1.0, 0.0, 1.0, 0.5],
+)
 _register(
     "Exponential Decay",
     _exponential_decay,
@@ -141,7 +161,7 @@ def _initial_guesses(model_name: str, x: np.ndarray, y: np.ndarray) -> dict[str,
     y_range = y_max - y_min
     if not np.isfinite(y_range) or y_range <= 0:
         y_range = max(abs(y_max), 1.0)
-    if model_name in ("Gaussian", "Lorentzian"):
+    if model_name in ("Gaussian", "Lorentzian", "Pseudo-Voigt"):
         peak = int(np.argmax(ys))
         baseline = y_min
         peak_height = y_max - baseline
@@ -161,6 +181,14 @@ def _initial_guesses(model_name: str, x: np.ndarray, y: np.ndarray) -> dict[str,
                 * (1.0 if amplitude >= 0 else -1.0),
                 "center": center,
                 "sigma": _positive(width / 2.3548, span / 500.0),
+            }
+        if model_name == "Pseudo-Voigt":
+            return {
+                "amplitude": _positive(abs(amplitude), 1e-6)
+                * (1.0 if amplitude >= 0 else -1.0),
+                "center": center,
+                "fwhm": _positive(width, span / 500.0),
+                "eta": 0.5,
             }
         return {
             "amplitude": _positive(abs(amplitude), 1e-6)
@@ -324,6 +352,8 @@ def fit_model(
     p0: dict[str, float] | None = None,
     x_min: float | None = None,
     x_max: float | None = None,
+    loss: str = "linear",
+    max_nfev: int | None = None,
 ) -> AnalysisResult:
     """Fit ``model_name`` to ``(x, y)``.
 
@@ -383,6 +413,12 @@ def fit_model(
         if p0 and name in p0:
             value = p0[name]
         params[name].set(value=float(value))
+    if model_name == "Pseudo-Voigt":
+        # eta is a mixing fraction, not an unbounded width.
+        eta = float(params["eta"].value)
+        params["eta"].set(value=max(0.0, min(1.0, eta)), min=0.0, max=1.0)
+        if float(params["fwhm"].value) <= 0:
+            params["fwhm"].set(value=1.0, min=1e-12)
 
     weights = None
     if raw_err is not None:
@@ -390,8 +426,43 @@ def fit_model(
         ye = np.where(ye == 0, np.nan, ye)
         weights = 1.0 / ye
 
+    loss_aliases = {
+        "least-squares": "linear",
+        "least_squares": "linear",
+        "least squares": "linear",
+        "linear": "linear",
+        "l2": "linear",
+        "none": "linear",
+        "soft_l1": "soft_l1",
+        "soft-l1": "soft_l1",
+        "soft l1": "soft_l1",
+        "softl1": "soft_l1",
+        "huber": "huber",
+        "cauchy": "cauchy",
+        "arctan": "arctan",
+        "arctangent": "arctan",
+    }
+    loss_key = str(loss or "linear").strip().lower()
+    canonical_loss = loss_aliases.get(loss_key, loss_key)
+    if canonical_loss not in {"linear", "soft_l1", "huber", "cauchy", "arctan"}:
+        result.notes = (
+            f"Unknown loss {loss!r}; available: linear, soft_l1, huber, cauchy, arctan"
+        )
+        return result
+    fit_kwargs: dict[str, Any] = {}
+    if canonical_loss != "linear":
+        fit_kwargs["method"] = "least_squares"
+        fit_kwargs["fit_kws"] = {"loss": canonical_loss}
+    if max_nfev is not None:
+        try:
+            limit = int(max_nfev)
+        except (TypeError, ValueError):
+            limit = None
+        if limit is not None and limit > 0:
+            fit_kwargs["max_nfev"] = limit
+
     try:
-        fit = model.fit(y, params, x=x, weights=weights)
+        fit = model.fit(y, params, x=x, weights=weights, **fit_kwargs)
     except Exception as exc:  # noqa: BLE001 - report fit failures to the user
         result.notes = f"Fit failed: {exc}"
         return result
@@ -414,6 +485,10 @@ def fit_model(
         "BIC": float(fit.bic),
         "N": float(x.size),
     }
+    result.summary["Loss"] = canonical_loss
+    if max_nfev is not None:
+        result.summary["Max iterations"] = float(max_nfev)
+        result.summary["Iterations"] = float(getattr(fit, "nfev", 0) or 0)
     if x_min is not None or x_max is not None:
         result.summary["Fit region"] = (
             f"{x_min if x_min is not None else '−∞'} ≤ x ≤ "

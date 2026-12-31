@@ -3,6 +3,63 @@
 All notable changes to GraphMatrix are documented here. Versions follow
 semantic versioning; pre-1.0 releases are alpha.
 
+## [0.0.5] — 2026-12-30
+
+### Changed
+- **Native trust baseline**: the Python sidecar's command history is now the
+  single project-history authority. GUI undo/redo and timeline jumps call
+  `editor.undo` / `editor.redo` / `timeline.goto`, which return the
+  authoritative revision, snapshot, and branching timeline; Rust undo
+  snapshots are reserved for explicit local demo mode only.
+- **Truthful project mutations**: routine fire-and-forget `bridge_best_effort`
+  edits were replaced with revision-checked mutations. Requests carry request
+  IDs and base revisions, stale responses/snapshots are discarded, failed edits
+  surface an error in the active workspace and trigger an authoritative resync,
+  and success status is only shown after the sidecar acknowledges the edit.
+- **Visible sidecar failure/recovery**: a missing or crashed sidecar leaves a
+  persistent disconnected banner with Reconnect (and Recover autosave when
+  available), disables project edits, and never silently substitutes demo data.
+  Demo snapshots are reserved for explicit `--demo` / `GRAPHMATRIX_DEMO=1`
+  mode. Project open/import/save/export-script failures no longer fall back to
+  local fake success.
+- **Sidecar supervision**: the Rust bridge client detects EOF, child exit,
+  protocol mismatch, malformed/oversized frames, and request timeouts, shuts
+  down/reaps the child cleanly, and Python enables Linux parent-death signaling.
+  Autosave recovery files are written atomically under the state directory and
+  cleared on explicit save.
+- **Engineering gates**: Rust tree formatted and strict
+  `cargo clippy --workspace --all-targets -- -D warnings` is clean; pinned
+  `rust-toolchain.toml` (Rust 1.95.0), added macOS to required CI, completed the
+  Python 3.10–3.13 Linux/Windows/macOS matrix, split fast CI checks, added
+  Dependabot, scheduled pip-audit/cargo-audit/license/Action checks, CycloneDX
+  SBOM and third-party notices generation, and vendored crate provenance docs.
+- **Release verification**: release workflow now runs packaged sidecar/UI smoke
+  tests (including paths with spaces/non-ASCII), verifies installer checksums,
+  publishes checksums/SBOM/notices, labels unsigned artifacts, and includes a
+  clean Linux artifact smoke job; `packaging/install.sh` and `install.ps1`
+  enforce checksum verification.
+- **Documentation and governance**: updated README/docs to the native
+  GPUI + sidecar architecture (Origin import, native 3D, no Qt instructions),
+  moved retired Qt/Python-host details to historical docs, and added
+  `CONTRIBUTING.md`, `SECURITY.md`, issue/PR templates, `docs/development.md`,
+  `docs/RELEASE_CHECKLIST.md`, and `scripts/bootstrap.sh`.
+
+### Added
+- **Regression tests**: Rust tests for the previously untested `gm-analysis`,
+  `gm-console`, `gm-timeline`, `gm-ui`, and `gm-worksheet` crates, plus 26 SVG
+  structural visual fixtures in `gm-figure` covering all 12 plot styles, six
+  layouts, themes, log axes, annotations, reference lines, and 3D views.
+- Python reliability tests for base revisions, authoritative undo/redo/branch
+  timeline, autosave recovery, sidecar EOF/protocol handling, and a six-workspace
+  end-to-end smoke scenario.
+- Native headless `graphmatrix-gpui --smoke-test` mode for packaged-app checks.
+
+### Fixed
+- Graph layout edits are now a single undoable Python command; `graph.apply`
+  groups multiple internal edits into one history step.
+- Failed new/open/save/export operations no longer produce false success
+  statuses or overwrite project state.
+
 ## [0.0.4] — 2026-12-30
 
 ### Added

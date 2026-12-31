@@ -9,9 +9,9 @@ pip install -e ".[docs]"
 marimo edit docs/notebooks/signal_explorer.py
 ```
 
-The notebooks use NumPy, SciPy, and matplotlib only. They do not import PySide6
-or other native Qt bindings, so the same source remains usable for a browser
-WASM export later.
+The notebooks use NumPy, SciPy, and matplotlib only. They do not import the
+native GPUI frontend or `graphmatrix.bridge`, so the same source remains usable
+for a browser WASM export later.
 
 ## Signal explorer
 

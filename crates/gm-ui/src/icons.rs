@@ -333,3 +333,45 @@ pub fn list(dir: &str) -> Vec<String> {
         Vec::new()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn load_accepts_icon_paths_and_returns_embedded_svg_bytes() {
+        let via_path = load("icons/activity.svg").expect("activity icon exists");
+        let bare = load("activity.svg").expect("bare icon name exists");
+        assert_eq!(via_path.as_ref(), bare.as_ref());
+        assert!(!via_path.is_empty());
+        assert!(String::from_utf8_lossy(&via_path).contains("<svg"));
+        assert!(load("icons/does-not-exist.svg").is_none());
+        assert!(load("missing.svg").is_none());
+        assert!(load("other/activity.svg").is_none());
+    }
+
+    #[test]
+    fn list_returns_embedded_icon_names_only_for_the_icons_directory() {
+        let names = list("icons");
+        let trailing = list("icons/");
+        assert_eq!(names, trailing);
+        assert_eq!(names.len(), ICONS.len());
+        assert!(names.iter().any(|name| name == "activity.svg"));
+        assert!(names.iter().any(|name| name == "waves.svg"));
+        assert!(names.iter().all(|name| name.ends_with(".svg")));
+        assert!(list("fonts").is_empty());
+        assert!(list("").is_empty());
+        assert!(list("icons/extra").is_empty());
+    }
+
+    #[test]
+    fn every_embedded_icon_is_unique_non_empty_and_loadable() {
+        let mut seen = std::collections::HashSet::new();
+        for (name, bytes) in ICONS {
+            assert!(seen.insert(*name), "duplicate icon entry: {name}");
+            assert!(!bytes.is_empty(), "empty icon entry: {name}");
+            let loaded = load(name).expect("icon listed in ICONS is loadable");
+            assert_eq!(loaded.as_ref(), *bytes);
+        }
+    }
+}

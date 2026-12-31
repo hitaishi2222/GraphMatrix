@@ -252,6 +252,7 @@ fn add_polyline(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn add_markers(
     marks: &mut Vec<Mark>,
     plot: &Plot,
@@ -596,6 +597,7 @@ fn view3d_frame(view: &View3D, plot_rect: crate::layout::Rect) -> (f32, f32, f32
     (az, el, scale, cx, cy)
 }
 
+#[allow(clippy::type_complexity)]
 fn project_3d(
     xs: &[f64],
     ys: &[f64],
@@ -889,8 +891,8 @@ pub fn build_panel_marks(
         let width = (plot.line_width.clamp(0.25, 30.0) as f32 * line_scale * z).max(0.4);
         let dashes = dashes_for(plot, z);
         let fill_alpha = (plot.fill_opacity.clamp(0.0, 1.0) * 255.0).round() as u8;
-        if plot.fill && !is_z_style(&kind) && kind != "area" {
-            if plot.points.len() >= 2 {
+        if plot.fill && !is_z_style(&kind) && kind != "area" && plot.points.len() >= 2 {
+            {
                 let pts = mapped_points(plot, layout);
                 if pts.len() >= 2 {
                     let baseline = layout.map_y(0.0).clamp(plot_rect.y, plot_rect.bottom());

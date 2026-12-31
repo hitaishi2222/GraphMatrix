@@ -108,8 +108,11 @@ class EditorState:
     # -- construction --------------------------------------------------------
     @classmethod
     def default(cls) -> EditorState:
-        state = cls(project=_sample_project())
-        state.active_graph_name = state.project.graphs[0].name
+        project = _sample_project()
+        state = cls(project=project)
+        if project.graphs:
+            state.active_graph_name = project.graphs[0].name
+        state.active_sheet = _first_sheet_source(project)
         return state
 
     @classmethod
@@ -119,10 +122,7 @@ class EditorState:
         state = cls(project=project, project_path=str(path))
         if project.graphs:
             state.active_graph_name = project.graphs[0].name
-        if project.workbooks and project.workbooks[0].sheets:
-            state.active_sheet = (
-                f"{project.workbooks[0].name}/{project.workbooks[0].sheets[0].name}"
-            )
+        state.active_sheet = _first_sheet_source(project)
         return state
 
     # -- change notification ------------------------------------------------
@@ -778,6 +778,14 @@ class EditorState:
         self.dirty = True
         self.mark_changed()
         return True
+
+
+def _first_sheet_source(project: Project) -> str | None:
+    """First ``Book/Sheet`` source in a project, skipping empty workbooks."""
+    for book in project.workbooks:
+        if book.sheets:
+            return f"{book.name}/{book.sheets[0].name}"
+    return None
 
 
 def _sample_project() -> Project:

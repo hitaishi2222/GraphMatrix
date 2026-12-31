@@ -33,27 +33,37 @@ as `docs`.
 
 ## Information architecture
 
-- `index.md` — overview, screenshots, quick links, and feature highlights.
+- `index.md` — overview, screenshots, quick links, and documentation map.
 - `installation.md` — install from source, requirements, quick start, and optional
   extras.
+- `development.md` — bootstrap script, system libraries per OS, test/lint/type
+  commands, MCP/live smoke, and clean-checkout verification.
+- `GPUI.md` — native Rust/GPUI frontend, sidecar protocol, export paths, and
+  current limitations.
+- `RUST_GPUI.md` — native frontend implementation notes and contract details.
 - `features.md` — complete feature map grouped by workflow area.
 - `reference.md` — exhaustive lookup tables: menus, shortcuts, graph types,
   plot styles, analysis operations, import/export formats, preferences,
   environment variables, and known limits.
-- `USAGE.md` — detailed UI and workflow manual, including live data, brushing,
-  versions, plugins, shortcuts, and export behavior. Existing paths stay unchanged.
+- `USAGE.md` — detailed native UI and workflow manual, including live data,
+  brushing, versions, scripting, MCP, shortcuts, and export behavior.
 - `scripting.md` — GraphMatrixAPI, core analysis modules, recipes, batch
-  processing, reports, importers, and plugin API.
+  processing, reports, importers, and plugin status.
 - `mcp.md` — MCP server setup, live bridge tools, standalone session tools, and
   keybinding tools. The live-only rule for keybinding tools is stated explicitly.
 - `cli.md` — command-line commands, flags, and YAML pipeline steps.
 - `gallery.md` — entry point to the generated plot gallery.
 - `interactive.md` — marimo notebook pages embedded as static HTML exports.
-- `troubleshooting.md` — logs, state files, headless setup, file safety, and
-  known limitations.
-- `PACKAGING.md` — distributable build and signing notes.
+- `troubleshooting.md` — logs, state files, sidecar diagnostics, file safety,
+  and known limitations.
+- `PACKAGING.md` — release artifacts, checksums, SBOM, smoke gates, and platform
+  notes.
+- `historical/qt-python-host.md` — retired Qt/PySide6 and Python
+  `gpui-toolkit` implementation notes. Clearly marked historical; never current
+  instructions.
 
-Navigation is declared in `conf.py`. Every page must be reachable from `index.md`.
+Navigation is declared in the hidden toctree in `index.md`. Every page must be
+reachable from `index.md`.
 
 ## Plot gallery
 
@@ -62,8 +72,8 @@ Navigation is declared in `conf.py`. Every page must be reachable from `index.md
   Matplotlib, and the standard library.
 - Each script builds data, creates a graph, exports a PNG with
   `graphmatrix.core.io.export`, and shows that PNG as the final figure.
-- Export uses a light theme for readable web pages. No script needs a display or
-  a running Qt event loop.
+- Export uses a light theme for readable web pages. No script needs a display,
+  a running GUI, or the Python sidecar.
 - `sphinx-gallery` writes generated pages and thumbnails to `docs/auto_examples/`.
   That directory is build output and is ignored by Git.
 - Gallery examples must run under the same Python version as CI and complete
@@ -82,8 +92,8 @@ Initial examples:
 
 - Sources live in `docs/notebooks/*.py`.
 - Notebooks use NumPy, SciPy, Matplotlib, and marimo only. They must not import
-  PySide6 or GraphMatrix UI code, because a future WASM export cannot load native
-  Qt bindings.
+  the native GPUI frontend or GraphMatrix UI code, because a future WASM export
+  cannot load native UI bindings.
 - The build script runs `marimo export html` for each notebook and writes the
   result to `_build/html/notebooks/`. `interactive.md` embeds those files in
   iframes.

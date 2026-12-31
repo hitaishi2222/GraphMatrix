@@ -197,8 +197,7 @@ pub fn marker_polygon(shape: MarkerShape, cx: f32, cy: f32, r: f32) -> Vec<(f32,
         MarkerShape::Octagon => regular_polygon(cx, cy, r * 0.92, 8, 22.5),
         MarkerShape::Star => (0..10)
             .map(|i| {
-                let a = -std::f32::consts::FRAC_PI_2
-                    + i as f32 * std::f32::consts::TAU / 10.0;
+                let a = -std::f32::consts::FRAC_PI_2 + i as f32 * std::f32::consts::TAU / 10.0;
                 let radius = if i % 2 == 0 { r } else { r * 0.42 };
                 (cx + radius * a.cos(), cy + radius * a.sin())
             })
@@ -245,6 +244,7 @@ pub fn marker_polygon(shape: MarkerShape, cx: f32, cy: f32, r: f32) -> Vec<(f32,
     }
 }
 
+#[allow(clippy::type_complexity)]
 pub fn marker_segments(
     shape: MarkerShape,
     cx: f32,
@@ -252,10 +252,7 @@ pub fn marker_segments(
     r: f32,
 ) -> Option<Vec<((f32, f32), (f32, f32))>> {
     Some(match shape {
-        MarkerShape::Plus => vec![
-            ((cx - r, cy), (cx + r, cy)),
-            ((cx, cy - r), (cx, cy + r)),
-        ],
+        MarkerShape::Plus => vec![((cx - r, cy), (cx + r, cy)), ((cx, cy - r), (cx, cy + r))],
         MarkerShape::Cross => {
             let d = r * 0.8;
             vec![
@@ -318,7 +315,10 @@ mod tests {
 
     #[test]
     fn the_marker_grid_offers_at_least_25_shapes() {
-        let shapes = MARKER_TOKENS.iter().filter(|token| !token.is_empty()).count();
+        let shapes = MARKER_TOKENS
+            .iter()
+            .filter(|token| !token.is_empty())
+            .count();
         assert!(shapes >= 25);
         assert_eq!(MARKER_TOKENS.len(), 26);
         assert_eq!(MARKER_TOKENS.last(), Some(&""));

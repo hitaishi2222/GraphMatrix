@@ -88,6 +88,31 @@ fn stroke_dashed(
     }
 }
 
+fn stroke_ring(
+    window: &mut Window,
+    origin: Point<Pixels>,
+    center: (f32, f32),
+    radius: f32,
+    width: f32,
+    color: impl Into<Background>,
+) {
+    let segments = 24usize;
+    let mut builder = PathBuilder::stroke(px(width));
+    for i in 0..=segments {
+        let angle = i as f32 / segments as f32 * std::f32::consts::TAU;
+        let x = center.0 + radius * angle.cos();
+        let y = center.1 + radius * angle.sin();
+        if i == 0 {
+            builder.move_to(point_at(origin, x, y));
+        } else {
+            builder.line_to(point_at(origin, x, y));
+        }
+    }
+    if let Ok(path) = builder.build() {
+        window.paint_path(path, color);
+    }
+}
+
 fn stroke_polyline(
     window: &mut Window,
     origin: Point<Pixels>,
@@ -282,10 +307,10 @@ fn panel_figure(fig: &Figure, panel_index: usize, multi: bool) -> Figure {
             out.show_legend = meta.show_legend;
             out.reflines = meta.reflines.clone();
         }
-    } else if out.y2_label.trim().is_empty() {
-        if let Some(meta) = fig.panels.get(panel_index) {
-            out.y2_label = meta.y2_label.clone();
-        }
+    } else if out.y2_label.trim().is_empty()
+        && let Some(meta) = fig.panels.get(panel_index)
+    {
+        out.y2_label = meta.y2_label.clone();
     }
     if multi {
         out.plots = fig
@@ -440,6 +465,32 @@ fn paint_plot(
                         1.1 * z,
                         &[px(4.0 * z), px(4.0 * z)],
                         hover_line,
+                    );
+                }
+            }
+
+            // Linked-brushing rings over brushed worksheet data points.
+            let brush_color = rgb(0xF5B455);
+            for plot_spec in fig.plots.iter().filter(|p| !p.hidden) {
+                for pt in &plot_spec.brushed_points {
+                    if !pt[0].is_finite() || !pt[1].is_finite() {
+                        continue;
+                    }
+                    let (bx, by) = layout.map(pt[0], pt[1]);
+                    if bx < plot.x - 1.0
+                        || bx > plot.right() + 1.0
+                        || by < plot.y - 1.0
+                        || by > plot.bottom() + 1.0
+                    {
+                        continue;
+                    }
+                    stroke_ring(
+                        window,
+                        origin,
+                        (bx, by),
+                        (6.5 * z).max(2.5),
+                        (2.0 * z).max(0.8),
+                        brush_color,
                     );
                 }
             }
@@ -1478,6 +1529,7 @@ pub fn workspace_grid_canvas(theme: Theme) -> impl IntoElement {
 }
 
 /// Compact dark preview chart used by the Analysis workspace.
+#[allow(clippy::too_many_arguments)]
 pub fn paint_analysis_preview(
     window: &mut Window,
     bounds: Bounds<Pixels>,

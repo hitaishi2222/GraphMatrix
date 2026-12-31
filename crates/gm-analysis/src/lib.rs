@@ -1,18 +1,275 @@
 //! Analysis workspace: tool browser, schema-driven form, results and curve
 //! preview.
 
+use gm_ui::px;
 use gpui::prelude::*;
 use gpui::{
     AnyElement, Div, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, Styled,
     canvas, div, rgb,
 };
-use gm_ui::px;
 
-use gm_bridge::{Analysis, Metric, ToolGroup};
+use gm_bridge::{Analysis, FormItem, Metric, SelectedTool, ToolGroup, Worksheet};
 use gm_ui::{
     ActionDispatch, BadgeTone, FONT_MONO, FONT_SANS, TextInputState, Theme, badge, click_action,
     icon, micro_small, one_line, select_box, toggle_row,
 };
+
+/// Control rendered for an analysis form row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FormControlKind {
+    Section,
+    Number,
+    Fixed,
+    Select,
+}
+
+pub fn form_control_kind(kind: &str) -> FormControlKind {
+    match kind.trim() {
+        "section" => FormControlKind::Section,
+        "number" => FormControlKind::Number,
+        "fixed" => FormControlKind::Fixed,
+        _ => FormControlKind::Select,
+    }
+}
+
+pub fn form_control_clickable(kind: &str) -> bool {
+    matches!(
+        form_control_kind(kind),
+        FormControlKind::Number | FormControlKind::Select
+    )
+}
+
+pub fn unit_suffix(unit: &str) -> Option<&str> {
+    let trimmed = unit.trim();
+    (!trimmed.is_empty()).then_some(trimmed)
+}
+
+pub fn column_option_label(name: &str, units: &str) -> String {
+    let name = name.trim();
+    match unit_suffix(units) {
+        Some(units) => format!("{name} · {units}"),
+        None => name.to_string(),
+    }
+}
+
+pub fn split_column_option(value: &str) -> (&str, Option<&str>) {
+    match value.split_once('·') {
+        Some((name, units)) => (name.trim(), unit_suffix(units)),
+        None => (value.trim(), None),
+    }
+}
+
+pub fn numeric_column_options(worksheet: &Worksheet) -> Vec<String> {
+    worksheet
+        .columns
+        .iter()
+        .filter(|column| column.kind != "Text")
+        .map(|column| column_option_label(&column.name, &column.units))
+        .collect()
+}
+
+pub fn y_column_options(worksheet: &Worksheet, x_value: &str) -> Vec<String> {
+    let (x_name, _) = split_column_option(x_value);
+    numeric_column_options(worksheet)
+        .into_iter()
+        .filter(|option| split_column_option(option).0 != x_name)
+        .collect()
+}
+
+pub fn sheet_option_labels(targets: &[(String, String)]) -> Vec<String> {
+    targets
+        .iter()
+        .map(|(book, sheet)| format!("{book} / {sheet}"))
+        .collect()
+}
+
+pub fn parse_sheet_option(value: &str) -> Option<(String, String)> {
+    let (book, sheet) = value.split_once(" / ").or_else(|| value.split_once('/'))?;
+    let book = book.trim();
+    let sheet = sheet.trim();
+    if book.is_empty() || sheet.is_empty() {
+        None
+    } else {
+        Some((book.to_string(), sheet.to_string()))
+    }
+}
+
+/// Static select options exposed by a tool's schema, matching the shell's
+/// form cycling order.
+pub fn select_field_options(tool_id: &str, label: &str) -> Vec<&'static str> {
+    let tool = tool_id.trim().to_ascii_lowercase();
+    match label {
+        "Detect" if tool == "deconv" => vec!["Gaussian", "Lorentzian"],
+        "Detect" => vec![
+            "Prominence & width",
+            "Gaussian",
+            "Lorentzian",
+            "pseudo-Voigt",
+        ],
+        "Baseline" => vec!["None", "SNIP · 32 pts", "Linear", "Polynomial · 3"],
+        "Smoothing" => vec!["None", "Savitzky–Golay (11, 3)", "Moving average · 5"],
+        "Model" => vec![
+            "Exponential Decay",
+            "Exponential Growth",
+            "Gaussian",
+            "Log-Normal",
+            "Lorentzian",
+            "Power Law",
+            "Pseudo-Voigt",
+            "Sigmoid",
+            "Sinusoid",
+            "Step",
+        ],
+        "Loss" => vec!["linear", "soft_l1", "huber", "cauchy", "arctan"],
+        "Fit" => vec!["Ordinary least squares", "Through origin"],
+        "Summary" => vec!["Full statistics", "Summary table", "Basic"],
+        "Bins" => vec![
+            "Sturges",
+            "Scott",
+            "Freedman–Diaconis",
+            "Manual / bin count",
+        ],
+        "Window" => vec!["Selected range", "Full range"],
+        "Test" => vec!["One-way ANOVA", "Two-sample t-test"],
+        "Scope" => vec!["All sheets", "Active sheet", "Current workbook"],
+        "Method" if tool == "correlate" => vec!["Pearson", "Spearman"],
+        "Method" if matches!(tool.as_str(), "smooth" | "signals") => vec![
+            "Smooth (Savitzky-Golay)",
+            "Moving Average",
+            "Low-pass Filter",
+            "High-pass Filter",
+            "FFT Spectrum",
+            "Derivative",
+            "Integrate",
+            "Interpolate",
+            "Baseline (polynomial)",
+            "Baseline (linear)",
+            "Baseline (ALS)",
+            "Baseline (rolling ball)",
+            "Baseline (rubber band)",
+            "Baseline (median)",
+        ],
+        "Method" => vec!["Default"],
+        _ => Vec::new(),
+    }
+}
+
+/// Advance a select field to its next option, wrapping around. Exact matches
+/// win, then ASCII-case-insensitive matches; unknown values restart at option
+/// zero.
+pub fn next_select_option<'a>(current: &str, options: &[&'a str]) -> Option<&'a str> {
+    if options.is_empty() {
+        return None;
+    }
+    let current = current.trim();
+    let next = options
+        .iter()
+        .position(|option| *option == current)
+        .or_else(|| {
+            options
+                .iter()
+                .position(|option| option.eq_ignore_ascii_case(current))
+        })
+        .map(|index| (index + 1) % options.len())
+        .unwrap_or(0);
+    Some(options[next])
+}
+
+/// Cycle one select form field in place. Changing X keeps Y distinct from X,
+/// matching the shell's analysis form behavior.
+pub fn cycle_select_field(
+    form: &mut [FormItem],
+    index: usize,
+    tool_id: &str,
+    worksheet: &Worksheet,
+) -> Option<String> {
+    let field = form.get(index)?;
+    let label = field.label.clone();
+    let value = field.value.clone();
+    let options: Vec<String> = match label.as_str() {
+        "X column" => numeric_column_options(worksheet),
+        "Y column" => {
+            let x_value = form
+                .iter()
+                .find(|item| item.label == "X column")
+                .map(|item| item.value.as_str())
+                .unwrap_or("");
+            y_column_options(worksheet, x_value)
+        }
+        _ => select_field_options(tool_id, &label)
+            .into_iter()
+            .map(str::to_string)
+            .collect(),
+    };
+    let option_refs: Vec<&str> = options.iter().map(String::as_str).collect();
+    let next = next_select_option(&value, &option_refs)?.to_string();
+    form[index].value = next.clone();
+    if label == "X column" {
+        let (x_name, _) = split_column_option(&next);
+        let y_matches_x = form
+            .iter()
+            .any(|item| item.label == "Y column" && split_column_option(&item.value).0 == x_name);
+        if y_matches_x {
+            let replacement = numeric_column_options(worksheet)
+                .into_iter()
+                .find(|option| split_column_option(option).0 != x_name);
+            if let (Some(replacement), Some(y_item)) = (
+                replacement,
+                form.iter_mut().find(|item| item.label == "Y column"),
+            ) {
+                y_item.value = replacement;
+            }
+        }
+    }
+    Some(next)
+}
+
+/// Apply tool selection to the tool groups and build the selected-tool header.
+/// Exactly one tool is active when `id` resolves; unknown ids leave all tools
+/// inactive and fall back to the id as the title.
+pub fn select_tool(groups: &mut [ToolGroup], id: &str) -> SelectedTool {
+    let mut title = id.to_string();
+    let mut icon = "waves".to_string();
+    let mut group_name = String::new();
+    for group in groups.iter() {
+        for tool in &group.tools {
+            if tool.id == id {
+                title = tool.name.clone();
+                icon = tool.icon.clone();
+                group_name = group.label.clone();
+            }
+        }
+    }
+    for group in groups.iter_mut() {
+        for tool in group.tools.iter_mut() {
+            tool.active = tool.id == id;
+        }
+    }
+    let subtitle = if group_name.is_empty() {
+        String::new()
+    } else {
+        format!("{group_name} · schema-driven setup")
+    };
+    SelectedTool {
+        title,
+        subtitle,
+        badge: id.to_uppercase(),
+        icon,
+    }
+}
+
+pub fn toggle_parameter_key(label: &str) -> String {
+    match label {
+        "Subtract baseline" => "subtract_baseline".to_string(),
+        "Detect negative peaks" => "negative".to_string(),
+        "Refine peak centres" => "refine".to_string(),
+        other => other.trim().to_lowercase().replace(' ', "_"),
+    }
+}
+
+pub fn table_is_indexed(columns: &[String]) -> bool {
+    columns.first().is_some_and(|column| column.trim() == "#")
+}
 
 fn metric_card(metric: &Metric, th: Theme) -> Div {
     div()
@@ -220,7 +477,8 @@ fn setup_panel(
     let tool = &analysis.selected_tool;
     let mut body = div().flex().flex_col();
     for (idx, item) in analysis.form.iter().enumerate() {
-        if item.kind == "section" {
+        let control_kind = form_control_kind(&item.kind);
+        if control_kind == FormControlKind::Section {
             if idx > 0 {
                 body = body.child(div().h(px(8.0)));
             }
@@ -234,32 +492,43 @@ fn setup_panel(
             body = body.child(div().h(px(6.0)));
             continue;
         }
-        let control = if item.kind == "number" {
-            number_field(&item.value, &item.unit, th, focused_param == Some(idx), input_state)
-        } else {
-            select_box(item.value.clone(), th)
+        let control = match control_kind {
+            FormControlKind::Number => number_field(
+                &item.value,
+                &item.unit,
+                th,
+                focused_param == Some(idx),
+                input_state,
+            ),
+            FormControlKind::Fixed => gm_ui::input_box(item.value.clone(), th, false, false),
+            FormControlKind::Select => select_box(item.value.clone(), th),
+            FormControlKind::Section => unreachable!(),
         };
-        body = body.child(
-            div()
-                .id(gpui::SharedString::from(format!("ana-field-{idx}")))
+        let clickable = form_control_clickable(&item.kind);
+        let mut row = div()
+            .id(gpui::SharedString::from(format!("ana-field-{idx}")))
+            .h(px(36.0))
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(8.0));
+        if clickable {
+            row = row
                 .cursor_pointer()
                 .hover(move |s| s.bg(th.bg_hover()))
-                .on_click(click_action(dispatch, format!("ana.form:{idx}")))
-                .h(px(36.0))
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(8.0))
-                .child(
-                    div()
-                        .w(px(76.0))
-                        .flex_none()
-                        .font_family(FONT_SANS)
-                        .text_size(px(11.0))
-                        .text_color(th.text_secondary())
-                        .child(item.label.clone()),
-                )
-                .child(div().flex_1().child(control)),
+                .on_click(click_action(dispatch, format!("ana.form:{idx}")));
+        }
+        body = body.child(
+            row.child(
+                div()
+                    .w(px(76.0))
+                    .flex_none()
+                    .font_family(FONT_SANS)
+                    .text_size(px(11.0))
+                    .text_color(th.text_secondary())
+                    .child(item.label.clone()),
+            )
+            .child(div().flex_1().child(control)),
         );
     }
     body = body
@@ -446,7 +715,11 @@ fn number_field(
         .w_full()
         .rounded(px(6.0))
         .border_1()
-        .border_color(if focused { th.accent() } else { th.border_subtle() })
+        .border_color(if focused {
+            th.accent()
+        } else {
+            th.border_subtle()
+        })
         .bg(th.bg_input())
         .flex()
         .flex_row()
@@ -474,7 +747,12 @@ fn number_field(
                 .child(value.to_string())
                 .into_any_element()
         })
-        .child(one_line(unit.to_string(), 9.5, 400.0, th.text_tertiary()))
+        .child(one_line(
+            unit_suffix(unit).unwrap_or("").to_string(),
+            9.5,
+            400.0,
+            th.text_tertiary(),
+        ))
         .child(icon("chevrons-up-down", 12.0, th.text_tertiary()))
 }
 
@@ -684,11 +962,7 @@ fn results_panel(analysis: &Analysis, th: Theme, dispatch: &ActionDispatch) -> D
         .flex_row()
         .items_center()
         .px(px(10.0));
-    let indexed = res
-        .columns
-        .first()
-        .map(|c| c.trim() == "#")
-        .unwrap_or(false);
+    let indexed = table_is_indexed(&res.columns);
     for (i, col) in res.columns.iter().enumerate() {
         let mut cell = div()
             .flex()
@@ -1055,7 +1329,13 @@ pub fn render_with_focus(
         .gap(px(12.0))
         .overflow_hidden()
         .child(tools_rail(analysis, th, dispatch))
-        .child(setup_panel(analysis, th, dispatch, focused_param, input_state))
+        .child(setup_panel(
+            analysis,
+            th,
+            dispatch,
+            focused_param,
+            input_state,
+        ))
         .child(results_panel(analysis, th, dispatch));
 
     div()
@@ -1065,4 +1345,333 @@ pub fn render_with_focus(
         .bg(th.bg_base())
         .child(header)
         .child(body)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gm_bridge::demo_snapshot;
+
+    #[test]
+    fn form_control_kinds_map_dto_rows_to_the_expected_widgets() {
+        assert_eq!(form_control_kind("section"), FormControlKind::Section);
+        assert_eq!(form_control_kind(" number "), FormControlKind::Number);
+        assert_eq!(form_control_kind("fixed"), FormControlKind::Fixed);
+        assert_eq!(form_control_kind("select"), FormControlKind::Select);
+        assert_eq!(form_control_kind("unknown"), FormControlKind::Select);
+
+        assert!(!form_control_clickable("section"));
+        assert!(!form_control_clickable("fixed"));
+        assert!(form_control_clickable("number"));
+        assert!(form_control_clickable("select"));
+    }
+
+    #[test]
+    fn demo_form_rows_have_valid_section_unit_and_value_semantics() {
+        let analysis = demo_snapshot().analysis;
+        let tool_total: u32 = analysis.groups.iter().map(|g| g.tools.len() as u32).sum();
+        assert_eq!(analysis.tool_count, tool_total);
+        let active: Vec<&str> = analysis
+            .groups
+            .iter()
+            .flat_map(|g| g.tools.iter())
+            .filter(|t| t.active)
+            .map(|t| t.id.as_str())
+            .collect();
+        assert_eq!(active, vec!["peaks"]);
+        assert_eq!(analysis.selected_tool.title, "Peak analysis");
+        assert_eq!(analysis.selected_tool.icon, "waves");
+        assert_eq!(analysis.selected_tool.badge, "PEAKS");
+
+        let mut sections = 0;
+        let mut numbers = 0;
+        let mut selects = 0;
+        for item in &analysis.form {
+            assert!(!item.label.trim().is_empty(), "form row needs a label");
+            match form_control_kind(&item.kind) {
+                FormControlKind::Section => {
+                    sections += 1;
+                    assert_eq!(item.value, "");
+                    assert_eq!(item.unit, "");
+                    assert!(!form_control_clickable(&item.kind));
+                }
+                FormControlKind::Number => {
+                    numbers += 1;
+                    let parsed: f64 = item.value.parse().expect("numeric field value parses");
+                    assert!(parsed.is_finite());
+                    assert!(
+                        unit_suffix(&item.unit).is_some(),
+                        "numeric fields show a unit"
+                    );
+                    assert!(form_control_clickable(&item.kind));
+                }
+                FormControlKind::Select => {
+                    selects += 1;
+                    assert!(!item.value.trim().is_empty());
+                    assert!(form_control_clickable(&item.kind));
+                }
+                FormControlKind::Fixed => {
+                    assert!(!form_control_clickable(&item.kind));
+                }
+            }
+        }
+        assert_eq!(sections, 3);
+        assert_eq!(numbers, 4);
+        assert_eq!(selects, 6);
+        assert!(
+            analysis
+                .toggles
+                .iter()
+                .all(|t| leak_label(&t.label) != "Toggle")
+        );
+    }
+
+    #[test]
+    fn tool_selection_activates_exactly_one_tool_and_updates_header() {
+        let analysis = demo_snapshot().analysis;
+        let mut groups = analysis.groups.clone();
+        let selected = select_tool(&mut groups, "linear");
+        let active: Vec<&str> = groups
+            .iter()
+            .flat_map(|g| g.tools.iter())
+            .filter(|t| t.active)
+            .map(|t| t.id.as_str())
+            .collect();
+        assert_eq!(active, vec!["linear"]);
+        assert_eq!(selected.title, "Linear regression");
+        assert_eq!(selected.icon, "chart-line");
+        assert_eq!(selected.badge, "LINEAR");
+        assert!(selected.subtitle.contains("FIT & MODEL"));
+
+        let unknown = select_tool(&mut groups, "mystery");
+        assert!(
+            groups
+                .iter()
+                .flat_map(|g| g.tools.iter())
+                .all(|t| !t.active)
+        );
+        assert_eq!(unknown.title, "mystery");
+        assert_eq!(unknown.icon, "waves");
+        assert_eq!(unknown.badge, "MYSTERY");
+        assert_eq!(unknown.subtitle, "");
+    }
+
+    #[test]
+    fn select_options_cycle_through_tool_specific_variants() {
+        let detect = select_field_options("peaks", "Detect");
+        assert_eq!(detect.len(), 4);
+        assert_eq!(detect[0], "Prominence & width");
+        assert_eq!(
+            select_field_options("deconv", "Detect"),
+            vec!["Gaussian", "Lorentzian"]
+        );
+        assert_eq!(
+            select_field_options("correlate", "Method"),
+            vec!["Pearson", "Spearman"]
+        );
+        assert_eq!(select_field_options("signals", "Method").len(), 14);
+        assert!(select_field_options("signals", "Method").contains(&"FFT Spectrum"));
+        assert_eq!(select_field_options("nls", "Model").len(), 10);
+        assert!(select_field_options("nls", "Model").contains(&"Pseudo-Voigt"));
+        assert!(select_field_options("peaks", "Unknown").is_empty());
+
+        let options = [
+            "Prominence & width",
+            "Gaussian",
+            "Lorentzian",
+            "pseudo-Voigt",
+        ];
+        assert_eq!(
+            next_select_option("pseudo-Voigt", &options),
+            Some("Prominence & width")
+        );
+        assert_eq!(next_select_option("gaussian", &options), Some("Lorentzian"));
+        assert_eq!(
+            next_select_option("not-an-option", &options),
+            Some("Prominence & width")
+        );
+        assert_eq!(next_select_option("anything", &[]), None);
+    }
+
+    #[test]
+    fn demo_select_fields_cycle_in_place_without_touching_number_rows() {
+        let snapshot = demo_snapshot();
+        let mut form = snapshot.analysis.form.clone();
+        let original = form.clone();
+        let worksheet = snapshot.worksheet;
+
+        for (index, item) in form.clone().iter().enumerate() {
+            if item.kind != "select"
+                || matches!(item.label.as_str(), "Sheet" | "X column" | "Y column")
+            {
+                continue;
+            }
+            let options = select_field_options("peaks", &item.label);
+            let mut seen = vec![item.value.clone()];
+            for _ in 1..options.len() {
+                let previous = form[index].value.clone();
+                let next = cycle_select_field(&mut form, index, "peaks", &worksheet)
+                    .expect("static select has options");
+                assert_ne!(next, previous);
+                seen.push(next);
+            }
+            let wrapped = cycle_select_field(&mut form, index, "peaks", &worksheet).unwrap();
+            assert_eq!(wrapped, original[index].value);
+            assert_eq!(seen.len(), options.len());
+            assert!(seen.windows(2).all(|pair| pair[0] != pair[1]));
+        }
+        let number_rows: Vec<usize> = original
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| item.kind == "number")
+            .map(|(i, _)| i)
+            .collect();
+        for index in number_rows {
+            assert_eq!(form[index].value, original[index].value);
+            assert_eq!(
+                cycle_select_field(&mut form, index, "peaks", &worksheet),
+                None
+            );
+        }
+    }
+
+    #[test]
+    fn y_column_options_exclude_x_and_text_columns_and_cycle_keeps_pair_distinct() {
+        let snapshot = demo_snapshot();
+        let worksheet = &snapshot.worksheet;
+        let options = numeric_column_options(worksheet);
+        assert_eq!(options.len(), 6);
+        assert!(options.contains(&"X · s".to_string()));
+        assert!(options.contains(&"Weight".to_string()));
+        assert!(options.iter().all(|option| !option.contains("Notes")));
+
+        let y_options = y_column_options(worksheet, "X · s");
+        assert_eq!(y_options.len(), 5);
+        assert!(
+            y_options
+                .iter()
+                .all(|option| split_column_option(option).0 != "X")
+        );
+        assert!(
+            y_column_options(worksheet, "Signal · a.u.")
+                .iter()
+                .all(|option| !option.starts_with("Signal"))
+        );
+
+        let mut form = snapshot.analysis.form.clone();
+        let x_index = form
+            .iter()
+            .position(|item| item.label == "X column")
+            .unwrap();
+        let y_index = form
+            .iter()
+            .position(|item| item.label == "Y column")
+            .unwrap();
+        assert_eq!(form[x_index].value, "X · s");
+        assert_eq!(form[y_index].value, "Signal · a.u.");
+
+        let next_x = cycle_select_field(&mut form, x_index, "peaks", worksheet).unwrap();
+        assert_eq!(next_x, "Signal · a.u.");
+        assert_eq!(form[x_index].value, "Signal · a.u.");
+        assert_ne!(
+            split_column_option(&form[y_index].value).0,
+            split_column_option(&form[x_index].value).0
+        );
+        assert_eq!(form[y_index].value, "X · s");
+
+        let next_y = cycle_select_field(&mut form, y_index, "peaks", worksheet).unwrap();
+        assert_eq!(next_y, "Reference · a.u.");
+    }
+
+    #[test]
+    fn column_option_labels_trim_units_and_parse_roundtrip() {
+        assert_eq!(unit_suffix(" a.u. "), Some("a.u."));
+        assert_eq!(unit_suffix(""), None);
+        assert_eq!(unit_suffix("   "), None);
+        assert_eq!(column_option_label(" Signal ", " a.u. "), "Signal · a.u.");
+        assert_eq!(column_option_label("Weight", ""), "Weight");
+        assert_eq!(
+            split_column_option(" Signal · a.u. "),
+            ("Signal", Some("a.u."))
+        );
+        assert_eq!(split_column_option("X · "), ("X", None));
+        assert_eq!(split_column_option("X"), ("X", None));
+        let label = column_option_label("Residual", "mV");
+        assert_eq!(split_column_option(&label), ("Residual", Some("mV")));
+    }
+
+    #[test]
+    fn sheet_options_format_and_parse_book_sheet_pairs() {
+        let targets = vec![
+            ("Book1".to_string(), "Sheet1".to_string()),
+            ("Book2".to_string(), "Data".to_string()),
+        ];
+        let labels = sheet_option_labels(&targets);
+        assert_eq!(labels, vec!["Book1 / Sheet1", "Book2 / Data"]);
+        assert_eq!(
+            parse_sheet_option("Book1 / Sheet1"),
+            Some(("Book1".to_string(), "Sheet1".to_string()))
+        );
+        assert_eq!(
+            parse_sheet_option(" Book1/Sheet1 "),
+            Some(("Book1".to_string(), "Sheet1".to_string()))
+        );
+        assert_eq!(parse_sheet_option("Book1"), None);
+        assert_eq!(parse_sheet_option(" / "), None);
+        assert_eq!(parse_sheet_option("/Sheet1"), None);
+    }
+
+    #[test]
+    fn toggles_map_to_stable_parameter_names() {
+        let snapshot = demo_snapshot();
+        let keys: Vec<String> = snapshot
+            .analysis
+            .toggles
+            .iter()
+            .map(|toggle| toggle_parameter_key(&toggle.label))
+            .collect();
+        assert_eq!(keys, vec!["subtract_baseline", "negative", "refine"]);
+        let mut unique = keys.clone();
+        unique.sort();
+        unique.dedup();
+        assert_eq!(unique.len(), keys.len());
+        assert_eq!(
+            toggle_parameter_key("  Use robust weights "),
+            "use_robust_weights"
+        );
+    }
+
+    #[test]
+    fn results_table_index_column_detection_trims_headers() {
+        assert!(table_is_indexed(&["#".to_string()]));
+        assert!(table_is_indexed(&[" # ".to_string(), "x".to_string()]));
+        assert!(!table_is_indexed(&["n".to_string()]));
+        assert!(!table_is_indexed(&[]));
+        assert!(table_is_indexed(&demo_snapshot().analysis.results.columns));
+    }
+
+    #[test]
+    fn leak_icon_and_label_fallbacks_are_deterministic() {
+        assert_eq!(leak_icon("sigma"), "sigma");
+        assert_eq!(leak_icon("chart-spline"), "chart-spline");
+        assert_eq!(leak_icon("database"), "database");
+        assert_eq!(leak_icon("not-embedded"), "activity");
+        assert_eq!(leak_label("Subtract baseline"), "Subtract baseline");
+        assert_eq!(leak_label("Detect negative peaks"), "Detect negative peaks");
+        assert_eq!(leak_label("Refine peak centres"), "Refine peak centres");
+        assert_eq!(leak_label("Something new"), "Toggle");
+    }
+
+    #[test]
+    fn demo_analysis_results_are_internally_consistent() {
+        let results = demo_snapshot().analysis.results;
+        assert!(!results.metrics.is_empty());
+        assert!(!results.rows.is_empty());
+        assert!(results.selected_row < results.rows.len());
+        assert!(results.rows.iter().all(|row| !row.values.is_empty()));
+        assert!(table_is_indexed(&results.columns));
+        assert!(!results.preview_curve.is_empty());
+        assert!(!results.preview_fit.is_empty());
+        assert!(results.preview_y_max > results.preview_y_min);
+    }
 }

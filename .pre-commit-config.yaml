@@ -1,6 +1,9 @@
 minimum_pre_commit_version: "3.5.0"
 fail_fast: false
 
+# Fast hooks run on every commit and in the CI fast-checks job. Slower hooks
+# (tests, docs, Rust clippy/test) are attached to pre-push and run in their
+# dedicated CI jobs so pull requests get quick feedback.
 repos:
   - repo: local
     hooks:
@@ -31,6 +34,7 @@ repos:
         language: system
         pass_filenames: false
         always_run: true
+        stages: [pre-push]
 
       - id: docs
         name: docs build
@@ -38,6 +42,31 @@ repos:
         language: system
         pass_filenames: false
         always_run: true
+        stages: [pre-push]
+
+      - id: cargo-fmt
+        name: cargo fmt
+        entry: cargo fmt --all -- --check
+        language: system
+        pass_filenames: false
+        always_run: true
+        stages: [pre-push]
+
+      - id: cargo-clippy
+        name: cargo clippy
+        entry: cargo clippy --workspace --all-targets -- -D warnings
+        language: system
+        pass_filenames: false
+        always_run: true
+        stages: [pre-push]
+
+      - id: cargo-test
+        name: cargo test (excluding native GUI binary)
+        entry: cargo test --workspace --exclude graphmatrix-gpui
+        language: system
+        pass_filenames: false
+        always_run: true
+        stages: [pre-push]
 
       - id: pre-commit-config
         name: pre-commit validate config

@@ -152,7 +152,9 @@ fn read_single_symbol(chars: &[char], start: usize) -> (char, usize) {
     let mapped = match ch {
         ',' | ';' | ':' | '!' | ' ' => ' ',
         '\\' => ' ',
-        _ => symbol_word(&ch.to_string()).and_then(|s| s.chars().next()).unwrap_or(ch),
+        _ => symbol_word(&ch.to_string())
+            .and_then(|s| s.chars().next())
+            .unwrap_or(ch),
     };
     (mapped, start + 1)
 }

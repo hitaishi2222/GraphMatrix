@@ -7,8 +7,10 @@ writer per side; logs go to stderr so stdout remains a clean protocol channel.
 from __future__ import annotations
 
 import contextlib
+import ctypes
 import json
 import os
+import signal
 import struct
 import sys
 from typing import Any, BinaryIO
@@ -83,6 +85,17 @@ def handle_message(
     return {"id": request_id, "ok": True, "result": result}
 
 
+def _arm_parent_death_signal() -> None:
+    """On Linux, ask the kernel to terminate the sidecar if the UI dies."""
+    if sys.platform.startswith("linux"):
+        with contextlib.suppress(Exception):
+            libc = ctypes.CDLL(None)
+            PR_SET_PDEATHSIG = 1
+            libc.prctl(PR_SET_PDEATHSIG, signal.SIGTERM)
+            if os.getppid() == 1:
+                os._exit(0)  # parent already exited before prctl took effect
+
+
 def serve(
     runtime: BridgeRuntime | None = None,
     stdin: BinaryIO | None = None,
@@ -92,6 +105,7 @@ def serve(
 
     from .ipc_server import start_ipc_server
 
+    _arm_parent_death_signal()
     runtime = runtime or BridgeRuntime()
     registry = HandlerRegistry(runtime)
     in_stream = stdin or sys.stdin.buffer
@@ -153,13 +167,42 @@ def serve(
                     }
                 )
                 continue
-            if message.get("method") == "ipc.action_result":
+            method_name = message.get("method")
+            if method_name == "ipc.action_result":
                 params = message.get("params") or {}
                 if ipc is not None:
                     ipc.resolve_action_result(params)
                 write_locked(
                     {"id": message.get("id"), "ok": True, "result": {"ok": True}}
                 )
+                continue
+            if method_name == "console.interrupt":
+                # Handled without runtime_lock so Stop works while a console
+                # execution (which holds runtime_lock) is still running.
+                response = handle_message(registry, message)
+                write_locked(response)
+                continue
+            if method_name in ("console.run", "console.run_script", "macro.run"):
+                runtime._console_started.clear()
+
+                def _run_console(msg: dict[str, Any] = message) -> None:
+                    try:
+                        with runtime_lock:
+                            response = handle_message(registry, msg)
+                        write_locked(response)
+                    except Exception as exc:  # noqa: BLE001
+                        print(
+                            f"graphmatrix.bridge: console write error: {exc}",
+                            file=sys.stderr,
+                            flush=True,
+                        )
+
+                threading.Thread(
+                    target=_run_console, name="gm-console-rpc", daemon=True
+                ).start()
+                # Let the console worker enter the runtime before reading the
+                # next frame, so an immediate interrupt cannot race its start.
+                runtime._console_started.wait(1.0)
                 continue
             with runtime_lock:
                 response = handle_message(registry, message)

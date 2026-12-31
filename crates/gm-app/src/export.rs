@@ -39,7 +39,12 @@ fn svg_options() -> resvg::usvg::Options<'static> {
     }
 }
 
-fn rasterize(svg: &str, width_px: u32, height_px: u32, opaque: bool) -> Result<image::RgbaImage, String> {
+fn rasterize(
+    svg: &str,
+    width_px: u32,
+    height_px: u32,
+    opaque: bool,
+) -> Result<image::RgbaImage, String> {
     let options = svg_options();
     let tree = resvg::usvg::Tree::from_str(svg, &options)
         .map_err(|err| format!("invalid generated SVG: {err}"))?;
@@ -133,7 +138,10 @@ fn tool_path(env: &str, names: &[&str]) -> Option<PathBuf> {
 }
 
 fn convert_with_rsvg(svg: &str, path: &Path, format: &str) -> Result<(), String> {
-    let Some(bin) = tool_path("GRAPHMATRIX_RSVG", &["rsvg-convert", "/usr/bin/rsvg-convert"]) else {
+    let Some(bin) = tool_path(
+        "GRAPHMATRIX_RSVG",
+        &["rsvg-convert", "/usr/bin/rsvg-convert"],
+    ) else {
         return Err("rsvg-convert is required for PDF/EPS export".into());
     };
     let stamp = std::time::SystemTime::now()
@@ -162,10 +170,10 @@ fn convert_with_rsvg(svg: &str, path: &Path, format: &str) -> Result<(), String>
 }
 
 fn write_typed<S: AsRef<[u8]>>(path: &Path, data: S) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() {
-            std::fs::create_dir_all(parent).map_err(|err| format!("create folder: {err}"))?;
-        }
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent).map_err(|err| format!("create folder: {err}"))?;
     }
     std::fs::write(path, data).map_err(|err| format!("write {}: {err}", path.display()))
 }
@@ -211,11 +219,13 @@ pub(crate) fn export_figure_file(
     }
     let bytes = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
     if bytes == 0 {
-        return Err(format!("export produced an empty file at {}", path.display()));
+        return Err(format!(
+            "export produced an empty file at {}",
+            path.display()
+        ));
     }
     Ok(bytes)
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -231,7 +241,12 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("gm-export-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let mut formats = vec!["svg", "png", "jpg", "tiff"];
-        if tool_path("GRAPHMATRIX_RSVG", &["rsvg-convert", "/usr/bin/rsvg-convert"]).is_some() {
+        if tool_path(
+            "GRAPHMATRIX_RSVG",
+            &["rsvg-convert", "/usr/bin/rsvg-convert"],
+        )
+        .is_some()
+        {
             formats.extend(["pdf", "eps"]);
         }
         for format in formats {

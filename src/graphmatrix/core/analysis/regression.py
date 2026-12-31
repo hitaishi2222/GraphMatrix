@@ -45,6 +45,8 @@ def linear_fit(
     *,
     x_min: float | None = None,
     x_max: float | None = None,
+    confidence: float = 0.95,
+    through_origin: bool = False,
 ) -> AnalysisResult:
     x, y = _clean_xy(x, y)
     x, y = _window(x, y, x_min, x_max)
@@ -54,22 +56,65 @@ def linear_fit(
     if x.size < 2:
         result.notes = "Need at least two points."
         return result
+    if not 0.0 < float(confidence) < 1.0:
+        raise ValueError("confidence must be between 0 and 1")
+    cl = float(confidence)
 
-    slope, intercept, r, p, stderr = stats.linregress(x, y)
-    y_fit = slope * x + intercept
     n = x.size
+    if through_origin:
+        denom = float(np.sum(x * x))
+        slope = float(np.sum(x * y) / denom) if denom > 0 else 0.0
+        intercept = 0.0
+        y_fit = slope * x
+        residuals = y - y_fit
+        df = max(n - 1, 1)
+        residual_var = float(np.sum(residuals**2)) / df
+        slope_err = float(np.sqrt(residual_var / denom)) if denom > 0 else 0.0
+        intercept_err = 0.0
+        sst = float(np.sum((y - float(np.mean(y))) ** 2))
+        r2 = 1.0 - float(np.sum(residuals**2)) / sst if sst > 0 else 0.0
+        r = float(np.sign(slope) * np.sqrt(max(0.0, r2)))
+        if slope_err > 0:
+            t_stat = slope / slope_err
+            p = float(2.0 * stats.t.sf(abs(t_stat), df))
+        else:
+            p = 0.0 if abs(slope) > 0 else 1.0
+        r_sq = r2
+    else:
+        slope, intercept, r, p, stderr = stats.linregress(x, y)
+        y_fit = slope * x + intercept
+        df = max(n - 2, 1)
+        residuals = y - y_fit
+        sxx = float(np.sum((x - float(np.mean(x))) ** 2)) or 1.0
+        residual_var = float(np.sum(residuals**2)) / df
+        intercept_err = float(
+            np.sqrt(residual_var * (1.0 / n + float(np.mean(x)) ** 2 / sxx))
+        )
+        slope_err = float(stderr)
+        r_sq = float(r * r)
+    tcrit = float(stats.t.ppf(0.5 + cl / 2.0, df))
+    confidence_label = f"{cl:.0%}"
     result.parameters = [
-        ParamRow("Slope", float(slope), float(stderr)),
-        ParamRow("Intercept", float(intercept), None),
+        ParamRow("Slope", float(slope), slope_err),
+        ParamRow("Intercept", float(intercept), intercept_err),
     ]
     result.summary = {
         "R": float(r),
-        "R²": float(r * r),
-        "Adj R²": 1 - (1 - r * r) * (n - 1) / (n - 2) if n > 2 else float("nan"),
-        "Slope StdErr": float(stderr),
+        "R²": float(r_sq),
+        "Adj R²": (
+            1 - (1 - r_sq) * (n - 1) / (n - 2)
+            if n > 2 and not through_origin
+            else float("nan")
+        ),
+        "Slope StdErr": slope_err,
         "p-value": float(p),
         "N": float(n),
+        "Confidence": cl,
+        f"Slope {confidence_label} CI ±": tcrit * slope_err,
+        f"Intercept {confidence_label} CI ±": tcrit * intercept_err,
     }
+    if through_origin:
+        result.summary["Fit"] = "Through origin"
     if x_min is not None or x_max is not None:
         result.summary["Fit region"] = (
             f"{x_min if x_min is not None else '−∞'} ≤ x ≤ {x_max if x_max is not None else '∞'}"

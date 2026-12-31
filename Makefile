@@ -1,15 +1,35 @@
-.PHONY: install test lint run build docs docs-clean clean
+.PHONY: bootstrap install test lint rust-check rust-test check smoke run build docs docs-clean clean
+
+bootstrap:
+	python -m pip install --upgrade pip
+	python -m pip install -e ".[dev,docs]"
+	python -m pre_commit install --hook-type pre-commit
+	python -m pre_commit install --hook-type pre-push
 
 install:
 	python -m pip install -e ".[dev]"
 
 test:
-	QT_QPA_PLATFORM=offscreen python -m pytest -q
+	python -m pytest -q
 
 lint:
 	python -m ruff check src tests
 	python -m ruff format --check src tests
 	python -m ty check
+
+rust-check:
+	cargo fmt --all -- --check
+	cargo clippy --workspace --all-targets -- -D warnings
+
+rust-test:
+	cargo test --workspace --exclude graphmatrix-gpui
+
+check: lint rust-check rust-test test
+	python docs/build_docs.py
+
+smoke:
+	python packaging/smoke_bridge.py --python-module
+	python scripts/smoke_native.py --binary target/release/graphmatrix-gpui
 
 run:
 	PYTHONPATH=src python -m graphmatrix

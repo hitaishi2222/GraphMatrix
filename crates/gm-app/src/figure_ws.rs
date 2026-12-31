@@ -188,6 +188,31 @@ fn field_row(label: &'static str, control: impl IntoElement, th: Theme) -> Div {
         .child(div().flex_1().min_w(px(0.0)).child(control))
 }
 
+#[allow(clippy::too_many_arguments)]
+fn editable_fig_field(
+    label: &'static str,
+    id: &'static str,
+    action: &'static str,
+    target: &EditTarget,
+    value: String,
+    app: &GraphMatrixApp,
+    th: Theme,
+    cx: &mut gpui::Context<GraphMatrixApp>,
+) -> Div {
+    let focused = editing(app, target);
+    let text = edit_value(app, target, value);
+    field_row(
+        label,
+        div()
+            .id(SharedString::from(id.to_string()))
+            .cursor_pointer()
+            .on_click(on_ui(cx, action))
+            .child(boxed_input(app, text, th, focused, true)),
+        th,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
 fn editable_range_row(
     label: &'static str,
     cx: &mut gpui::Context<GraphMatrixApp>,
@@ -261,10 +286,10 @@ fn inspector_section_fields() -> Div {
 }
 
 fn edit_value(app: &GraphMatrixApp, target: &EditTarget, fallback: String) -> String {
-    if let Some(edit) = app.editing.as_ref() {
-        if &edit.target == target {
-            return edit.text.clone();
-        }
+    if let Some(edit) = app.editing.as_ref()
+        && &edit.target == target
+    {
+        return edit.text.clone();
     }
     fallback
 }
@@ -820,7 +845,7 @@ impl GraphMatrixApp {
         };
         let title_focus = editing(self, &EditTarget::FigureTitle);
         let subtitle_focus = editing(self, &EditTarget::FigureSubtitle);
-        let figure_fields = inspector_section_fields()
+        let mut figure_fields = inspector_section_fields()
             .child(field_row(
                 "Title",
                 div()
@@ -922,7 +947,10 @@ impl GraphMatrixApp {
                     .id("fig-journal")
                     .cursor_pointer()
                     .on_click(on(cx, Act::OpenJournalPicker))
-                    .child(select_box(fig.journal.clone(), th)),
+                    .child(select_box(
+                        crate::actions::journal_display_label(&fig.journal),
+                        th,
+                    )),
                 th,
             ))
             .child(field_row(
@@ -934,6 +962,110 @@ impl GraphMatrixApp {
                     .child(select_box(fig.paper_label.clone(), th)),
                 th,
             ));
+        let layout_kind = fig.graph_type.trim().to_ascii_lowercase();
+        let layout_panel_count = fig.panels.len().max(fig.layer_count as usize).max(1);
+        let layout_active_panel = self.active_panel.min(layout_panel_count - 1);
+        if layout_kind == "grid" {
+            figure_fields = figure_fields
+                .child(editable_fig_field(
+                    "Grid rows",
+                    "fig-layout-rows",
+                    "fig.field:layout_rows",
+                    &EditTarget::FigureLayoutRows,
+                    fig.layout_rows.max(1).to_string(),
+                    self,
+                    th,
+                    cx,
+                ))
+                .child(editable_fig_field(
+                    "Grid cols",
+                    "fig-layout-cols",
+                    "fig.field:layout_cols",
+                    &EditTarget::FigureLayoutCols,
+                    fig.layout_cols.max(1).to_string(),
+                    self,
+                    th,
+                    cx,
+                ));
+        }
+        if matches!(layout_kind.as_str(), "stack" | "x-twin") {
+            figure_fields = figure_fields.child(editable_fig_field(
+                if layout_kind == "stack" {
+                    "Stack y delta"
+                } else {
+                    "Panel y delta"
+                },
+                "fig-layout-y-delta",
+                "fig.field:y_delta",
+                &EditTarget::FigureYDelta,
+                fmt_num(fig.y_delta),
+                self,
+                th,
+                cx,
+            ));
+        }
+        if layout_kind == "stack-line" {
+            figure_fields = figure_fields.child(editable_fig_field(
+                "Stack pitch",
+                "fig-layout-stack-offset",
+                "fig.field:stack_offset",
+                &EditTarget::FigureStackOffset,
+                fmt_num(fig.stack_offset),
+                self,
+                th,
+                cx,
+            ));
+        }
+        if matches!(layout_kind.as_str(), "grid" | "stack" | "x-twin") {
+            figure_fields = figure_fields
+                .child(editable_fig_field(
+                    "Panel gap X",
+                    "fig-layout-gap-x",
+                    "fig.field:panel_gap_x",
+                    &EditTarget::FigurePanelGapX,
+                    fmt_num(fig.panel_gap_x),
+                    self,
+                    th,
+                    cx,
+                ))
+                .child(editable_fig_field(
+                    "Panel gap Y",
+                    "fig-layout-gap-y",
+                    "fig.field:panel_gap_y",
+                    &EditTarget::FigurePanelGapY,
+                    fmt_num(fig.panel_gap_y),
+                    self,
+                    th,
+                    cx,
+                ));
+        }
+        let layer_mode = fig
+            .layer_y_modes
+            .get(layout_active_panel)
+            .filter(|m| !m.trim().is_empty())
+            .cloned()
+            .or_else(|| {
+                fig.panels
+                    .get(layout_active_panel)
+                    .map(|p| p.y_mode.clone())
+                    .filter(|m| !m.trim().is_empty())
+            })
+            .unwrap_or_else(|| {
+                if fig.y_mode.trim().is_empty() {
+                    "absolute".into()
+                } else {
+                    fig.y_mode.clone()
+                }
+            });
+        figure_fields = figure_fields.child(field_row(
+            "Layer Y mode",
+            div()
+                .id("fig-layer-y-mode")
+                .cursor_pointer()
+                .on_click(on_ui(cx, "fig.field:layer_y_mode"))
+                .child(select_box(layer_mode, th)),
+            th,
+        ));
 
         // AXES section.
         let x_linear = fig.x_scale != "Log";
@@ -1153,11 +1285,7 @@ impl GraphMatrixApp {
         // SELECTION section.
         let ann = &fig.annotation;
         let color_hex = ann.color.to_uppercase();
-        let annotation = if self.selected_annotation && !(self.active_tab == 1) {
-            ann
-        } else {
-            ann
-        };
+        let annotation = ann;
         let selection_header = div()
             .h(px(22.0))
             .w_full()

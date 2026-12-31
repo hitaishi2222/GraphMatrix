@@ -1,85 +1,112 @@
-# Native Rust GPUI frontend
+# Native Rust GPUI implementation notes
 
-This is the Phase 0/1 slice of the rewrite described in `RUST_GPUI_PLAN.md`: a
-native Rust desktop UI built directly on GPUI (pinned to `gpui = 0.2.2`) with
-the Python scientific core kept behind a Qt-free JSON sidecar.
+The shipped desktop UI is the Rust workspace in `crates/`, built directly on
+GPUI (`gpui = 0.2.2`, with a local patched copy under `vendor/gpui`). The Python
+scientific core runs in a Qt-free sidecar (`python -m graphmatrix.bridge`).
 
-## Layout
+For architecture, user-facing behavior, and current limitations see
+[GPUI](GPUI.md). For setup, system libraries, and tests see
+[Development](development.md).
+
+## Workspace layout
 
 ```text
-Cargo.toml                 workspace
+Cargo.toml                 workspace (edition 2024, version 0.0.x)
 crates/
-  graphmatrix-gpui/        binary, CLI flags, sidecar bootstrap
-  gm-app/                  shell, menus, toolbars, sidebar, dialogs, workspaces
-  gm-ui/                   Precision Instrument tokens, embedded icons, widgets
-  gm-figure/               paper figure scene + deterministic layout geometry
+  graphmatrix-gpui/        binary, flags (`--demo`, `--smoke-test`, workspace/theme/export)
+  gm-app/                  shell, menus, toolbars, sidebar, dialogs, workspaces,
+                           actions, preferences/recents/shortcuts, native export
+  gm-ui/                   Precision Instrument tokens, icons, bundled fonts,
+                           widgets, UI zoom, text outlines
+  gm-figure/               paper figure layout, Scene2D marks, sampling, hit
+                           geometry, 3D projection, SVG generation
   gm-worksheet/            worksheet grid, formula bar, column inspector
-  gm-analysis/             analysis tools, setup form, results and preview chart
-  gm-console/              scripts, transcript, prompt/completions, session
-  gm-timeline/             branching history tree + step details
-  gm-bridge/               serde DTOs, sidecar client, embedded demo snapshot
-assets/
-  fonts/                   Inter + JetBrains Mono (bundled)
-  icons/                   Lucide SVGs (ISC)
-contracts/demo_snapshot.json   golden UI snapshot shared by Rust and Python
-src/graphmatrix/bridge/    Qt-free Python sidecar (`python -m graphmatrix.bridge`)
+  gm-analysis/             analysis tools, forms, results, preview chart
+  gm-console/              scripts/macros, transcript, prompt, completions
+  gm-timeline/             branching history tree, step details, versions
+  gm-bridge/               serde DTOs, sidecar supervisor, framed JSON client,
+                           embedded demo snapshot fixture
+assets/fonts/              Inter + JetBrains Mono (bundled)
+assets/icons/              Lucide SVGs (ISC)
+contracts/demo_snapshot.json   golden snapshot shared by Rust and Python
+src/graphmatrix/bridge/    Python sidecar runtime/server/DTOs/live IPC
 ```
 
 ## Build and run
 
 ```bash
-cargo build -p graphmatrix-gpui      # or cargo run -p graphmatrix-gpui
+cargo build --release -p graphmatrix-gpui
+./target/release/graphmatrix-gpui [project.rsproj]
+./target/release/graphmatrix-gpui --smoke-test
 ```
 
-The binary opens a 1440 × 900 window. On startup it tries to spawn
-`python -m graphmatrix.bridge` (resolved from the checkout's `src/`), performs
-the `app.handshake` + `snapshot.full` exchange and falls back to the embedded
-`contracts/demo_snapshot.json` fixture if Python is unavailable. Set
-`GRAPHMATRIX_NO_BRIDGE=1` to force the fixture, or `GRAPHMATRIX_PYTHON=...` to
-pick a Python interpreter.
+Development: `cargo run -p graphmatrix-gpui`. The binary opens a 1440 × 900
+window. On startup it starts the bundled `graphmatrix-bridge` sidecar if
+present, otherwise a Python interpreter that can import `numpy`/`matplotlib`
+running `-m graphmatrix.bridge` from the checkout `src/`. It performs
+`app.handshake`, `project.open`/`project.new`/`snapshot.full`
+(`--demo` only), and polls sidecar events. A failed connection shows a
+persistent disconnected banner with reconnect/recovery actions; it does not
+silently use demo data.
+
+Environment controls:
+
+- `GRAPHMATRIX_BRIDGE` — explicit sidecar executable path.
+- `GRAPHMATRIX_RESOURCE_DIR` — directory to search for a bundled sidecar.
+- `GRAPHMATRIX_PYTHON` — interpreter used for source-checkout sidecar runs.
+- `GRAPHMATRIX_NO_BRIDGE=1` — disable sidecar for UI development (mutations
+  disabled; disconnected state unless `--demo`).
+- `GRAPHMATRIX_DEMO=1` — explicit demo snapshot mode.
+- `GRAPHMATRIX_RSVG` — `rsvg-convert` path for PDF/EPS export.
 
 Useful flags for parity/screenshot work:
 
 ```bash
 graphmatrix-gpui --workspace figure|worksheet|explorer|analysis|console|timeline
-graphmatrix-gpui --theme light --collapsed       # light chrome + 42 px inspector rail
-graphmatrix-gpui --menu graph                    # Graph menu + Graph type submenu open
-graphmatrix-gpui --export [--format 1]           # Export figure dialog
-graphmatrix-gpui --tab 1                         # Calibration curve graph tab
+graphmatrix-gpui --theme light|dark
+graphmatrix-gpui --collapsed              # 42 px inspector rail
+graphmatrix-gpui --menu graph             # Graph menu open
+graphmatrix-gpui --export                 # Export figure dialog
+graphmatrix-gpui --tab 1                  # second graph tab
+graphmatrix-gpui --smoke-test             # headless handshake/snapshot check
 ```
 
 ## Implemented interactions
 
-- Sidebar workspace switching, graph tabs, sheet selection, sidebar project
-  cards, status bar and workspace-specific toolbars.
-- Figure paper: select/deselect the annotation, drag it (one layout override
-  committed on release), double-click or F2/Enter for inline text editing,
-  arrow-key nudge (Shift = 10 px), Esc to cancel, zoom controls (Fit/+/−),
-  Grid/Readout toggles, inspector collapse/rail, hover crosshair that samples
-  the cached series, and Graph type switching from the menu.
-- Figure inspector toggles: Legend, Minor ticks, Y axis, Linear/Log scales,
-  Bold, Leader line; layers/plots list.
+- Sidebar workspace switching, graph tabs, sheet selection, project cards,
+  status bar, and workspace-specific toolbars.
+- Figure paper: select/deselect/drag annotations, double-click/F2 inline text
+  edit, arrow-key nudge (Shift = 10 px), Escape cancel, zoom controls
+  (Fit/+/−), Grid/Readout toggles, inspector collapse/rail, hover crosshair
+  sampling, graph type/style pickers, 3D rotate/pan/zoom, reference lines,
+  drawings, and linked-brushing rings.
 - Export dialog: format cards, width/height/resolution summary, preserve zoom,
-  transparent/white print background, grid/aspect checkboxes, cancel/confirm.
-- View menu: workspace switches and Dark/Light chrome switch. Generic menus
-  cover File/Edit/Data/Analyze/Export/Tools/Help entries.
-- Escape closes menus, dialogs and inline edit; Enter commits inline edit or
-  confirms the export dialog.
+  transparent/white background, grid/aspect options, cancel/confirm; native
+  SVG/PNG/JPEG/TIFF writer and rsvg-backed PDF/EPS conversion.
+- Worksheet: virtualized grid, inline edit, keyboard navigation, range
+  copy/cut/paste, formula bar, column inspector/fill/formula, row/column ops.
+- Analysis/Console/Timeline: schema-driven forms and results, transcript/run/stop,
+  scripts/macros, branching timeline and named versions.
+- Light/dark chrome, UI zoom, preferences, recent projects, command palette,
+  shortcut reload from `shortcuts.json`.
 
 ## Python bridge
 
 `src/graphmatrix/bridge/` has no Qt or `gpui_toolkit` imports:
 
 - `demo.py` builds the golden Precision Instrument snapshot.
-- `layout_adapter.py` serializes the pure-Python `compute_layout` geometry into
-  versioned DTOs with stable hit ids (`title`, `panel:<layer>`,
-  `axis:<layer>:x|y`, `label:<layer>:...`, `legend:<layer>`, `annotation:<i>`,
+- `layout_adapter.py` serializes pure-Python layout geometry into versioned DTOs
+  with stable hit ids (`title`, `panel:<layer>`, `axis:<layer>:x|y`,
+  `label:<layer>:...`, `legend:<layer>`, `annotation:<i>`,
   `refline:<layer>:<i>`, `plot:<layer>:<i>`).
-- `runtime.py` owns `EditorState`, the project, undo/redo, preferences, console
-  namespace, analysis runs, timeline versions, import/export and automation
-  handlers.
-- `server.py` speaks `u32` little-endian length + UTF-8 JSON frames on
-  stdin/stdout; logs go to stderr.
+- `runtime.py` owns `EditorState`, project, command/undo history, autosave
+  recovery, preferences, console namespace, analysis, timeline/versions,
+  import/export, templates/journals, live/batch/digitize, and provenance.
+- `server.py` speaks `u32` little-endian + UTF-8 JSON frames on stdin/stdout
+  (protocol v1, 64 MiB max); logs go to stderr. Console/script runs are
+  dispatched asynchronously so `console.interrupt` can stop them.
+- `ipc_server.py` serves the same-user live Unix socket (`ipc-<pid>.sock` and
+  `ipc-<pid>.json`) for MCP live tools and UI action dispatch on POSIX.
 
 Run standalone:
 
@@ -87,23 +114,27 @@ Run standalone:
 PYTHONPATH=src python -m graphmatrix.bridge [--project path.rsproj]
 ```
 
-Implemented method groups: `app.*`, `prefs.*`, `project.*`, `snapshot.*`,
-`editor.undo/redo`, `session.*`, `graph.*`, `drawing.*`, `worksheet.*`,
-`analysis.*`, `console.*`, `macro.*`, `timeline.*`, `versions.*`, `import.*`,
-`export.*`, `template.*`, `journal.apply`, `live.*`, `batch.*`, `digitize.run`,
-`history.log`, `provenance.state`.
+Implemented method groups: `app.*`, `prefs.*`, `project.*` (including autosave
+recovery), `snapshot.*`, `editor.undo/redo`, `session.*`, `graph.*`,
+`drawing.*`, `worksheet.*`, `workbook.*`, `analysis.*`, `console.*`, `macro.*`,
+`timeline.*`, `versions.*`, `import.*`, `export.*`, `template.*`,
+`journal.apply`, `live.*`, `batch.*`, `digitize.run`, `history.log`,
+`provenance.state`. Mutations support `base_revision`/`request_id`; stale
+revisions are rejected with code `-32002`.
 
 ## Tests
 
 ```bash
-python -m pytest tests/test_bridge.py tests/test_rust_gpui_tokens.py
-cargo test --workspace
+python -m pytest -q
+cargo test --workspace --exclude graphmatrix-gpui
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
 ```
 
-- `tests/test_bridge.py` covers framing, handshake/capabilities, snapshot
-  contract, graph/worksheet/analysis/console/timeline mutations, layout DTO
-  hit ids, export and project save/open roundtrip.
-- `tests/test_rust_gpui_tokens.py` compares the Rust `gm-ui` dark/light
-  palette and shell metrics against `graphmatrix.gpui.design`.
-- Rust tests cover figure geometry/hit points, series sampling, bridge framing
-  and demo snapshot deserialization.
+Python tests cover core model/I/O/analysis/export, bridge framing/handshake/
+snapshot contract, graph/worksheet/analysis/console/timeline mutations, layout
+DTOs, Origin import, MCP/live helpers, and design-token parity. Rust tests
+cover figure geometry/marks/3D projection/SVG, design tokens, bridge framing
+and snapshot deserialization, app/action state, and native export. Regenerate
+the golden snapshot with `python scripts/build_demo_snapshot.py` only when the
+contract intentionally changes.

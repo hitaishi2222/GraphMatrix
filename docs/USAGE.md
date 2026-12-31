@@ -1,372 +1,267 @@
 # Using GraphMatrix
 
+This guide describes the native Rust/GPUI desktop application
+(`graphmatrix-gpui`) and its Python scientific sidecar (`graphmatrix.bridge`).
+For installation, see [Installation](installation.md) and
+[Development](development.md). Qt/PySide6 and Python `gpui-toolkit` instructions
+are historical only.
+
 ## Launch
 
 ```bash
-PYTHONPATH=src python -m graphmatrix
+graphmatrix                            # launch the native UI
+graphmatrix run project.rsproj         # open a project through the CLI launcher
+# or directly (accepts a project path):
+./target/release/graphmatrix-gpui [project.rsproj]
 ```
 
-The window has a **Project Explorer** (left), a **Properties** inspector (below it),
-a tabbed workspace (center), the **Graph Editor** (right, it appears with the first
-graph you open), and a **Python Console** (bottom, hidden by default). The status bar
-names the open object on its right.
+The launcher searches `GRAPHMATRIX_GPUI`, `PATH`, `CARGO_TARGET_DIR`, and the
+checkout's `target/release` / `target/debug`. At startup the Rust app starts the
+Python sidecar, performs the protocol handshake, and either opens the requested
+project, creates a new project, or shows a persistent disconnected banner if
+the sidecar cannot be reached. Project mutations are disabled while
+disconnected; use **Reconnect** or autosave recovery from the banner. `--demo`
+(or `GRAPHMATRIX_DEMO=1`) opens the embedded demo snapshot explicitly for
+screenshots or UI development and is not a project session.
 
-An empty project opens on the **Welcome** page: import or drop a data file, add the
-sample dataset, add an empty graph, or pick a **recent project** — the last five
-projects you opened or saved are listed there and under **File → Open Recent**, and
-entries whose file disappeared are dropped automatically.
+The window has a menu bar (File, Edit, Data, Graph, Analyze, Export, View,
+Tools, Help), a context toolbar, a left sidebar with six workspaces
+(**Figure**, **Worksheet**, **Explorer**, **Analysis**, **Console**,
+**Timeline**), a properties inspector where applicable, and a status bar that
+reports the active object, selection, zoom, unsaved state, and sidecar
+connection.
 
-To **rename** the project, a workbook, a worksheet, or a graph, right-click it in the
-Project Explorer → **Rename…**, or select it and press **F2** (the Properties
-inspector's **Name** field is editable too). Renaming a workbook or worksheet
-rewrites the data references used by any graph built on it, so existing plots keep
-working; every rename is a single undoable step. Renaming a **column** also updates
-the plots that use it. **Edit → Delete Selected Object** (or `Del` in the Project
-Explorer) deletes a graph, workbook, sheet or column; if a graph reads that data you
-are asked first.
+An empty project opens with a welcome page offering **Import Data…**, **Add
+Sample Data**, **Add Graph**, **Open Project…**, **Command Palette…**, and a
+recent-projects list.
 
-## The workflow
+## Workspaces and navigation
 
-### 1. Get data in
+Switch workspaces from the sidebar, the **View** menu, `Ctrl+1`…`Ctrl+6`, or
+the command palette. On macOS the platform modifier (Command) is used where
+this guide says Ctrl.
 
-- **File → Import Data…** (Ctrl+I): CSV/TSV/TXT/DAT, Excel (.xlsx), Parquet, HDF5/NetCDF, and Origin projects (.opj/.opju and Origin window files).
-  Text files open an **import preview** where the encoding, delimiter, header row and
-  skipped preamble rows can be corrected before the data enters the project.
-- **Drag and drop** data files (or a `.rsproj`) onto the window.
-- **Data → Add Sample Data**: drops a sine wave into the selected worksheet.
-- **Tools → Batch Import…**: import many files at once (one undoable step).
+- **Figure** — graph tabs, paper canvas, inspector/properties rail, plot style
+  and graph type pickers, axes/ticks/legend/labels, annotations, reference
+  lines, drawings, zoom/pan, 3D view controls, and export.
+- **Worksheet** — grid, formula bar, sheet tabs, column inspector, row/column
+  operations, and plot-selected-columns.
+- **Explorer** — filterable project tree, object summary/metrics, quick
+  actions, recent projects.
+- **Analysis** — tool rail, form, results tables, preview curve, and
+  add/plot/annotate/export actions.
+- **Console** — scripts and macros, history, prompt, completions, output,
+  variables, run timing, and Stop.
+- **Timeline** — branching command history and named project versions.
 
-Columns are typed (`X`, `Y`, `YErr`, `Z`, `Label`, `Group`, `Date`, `Text`). Importers
-infer types; first numeric column becomes X, the rest Y. A header written as
-`Name (units)` round-trips through CSV.
+## 1. Get data in
 
-### 2. Edit the worksheet
+- **Data → Import data…** (the native file dialog) imports CSV/TSV/TXT/DAT,
+  Excel (`.xlsx`/`.xlsm`), Parquet, HDF5/NetCDF when `h5py` is installed, and
+  Origin projects (`.opj`, `.opju`, `.ogw`, `.ogg`, `.ogm`, and Unicode/window
+  variants). The import preview shows columns and rows before import; the
+  sidecar performs the import through the core importer.
+- **Data → Sample data** adds generated sample values to the active sheet.
+- **Tools → Batch import…** imports a comma/newline-separated list of CSV/TSV
+  files.
+- Origin import converts Origin worksheets, column labels/units/designations,
+  and graph references into GraphMatrix workbooks and plottable graphs. It
+  reads Origin files; GraphMatrix does not write `.opj`.
+- Legacy `.xls` is rejected with a message to save as `.xlsx`. Empty, binary,
+  and malformed files fail with a clear error instead of creating an empty
+  sheet.
 
-Double-click a cell to edit (the change is undoable). Editing a cell in the last
-row extends the sheet automatically. Click the **+** button just to the right of
-the last column header to append a column. Right-click a **column header** for
-rename / units / comment / type / decimal places / **formula** / fill with values
-/ insert left or right / delete. Right-click a **row number** for insert/delete
-rows, or right-click a **cell** for the same row/column actions plus **copy / cut
-/ paste** cell blocks (Ctrl+C / Ctrl+X / Ctrl+V; a paste is a single undo step).
-Drag a column header to **reorder** columns. Ctrl/Shift-click column headers to
-select multiple columns; **Plot** then plots only the selected Y columns.
+## 2. Edit the worksheet
 
-Row and column shortcuts (also in **Data → Rows and Columns**):
+- Select cells with click, Shift+click/arrows; type or press Enter/F2 to edit
+  inline. Enter/Tab commits and Escape cancels. Arrow keys navigate; the grid
+  auto-scrolls to keep the active cell visible.
+- `Ctrl+C` / `Ctrl+X` / `Ctrl+V` copy, cut, and paste cell ranges as undoable
+  steps; `Delete` clears the selection.
+- The formula bar edits the active cell. Column inspector fields edit name,
+  type/role (`X`, `Y`, `YErr`, `XErr`, `Z`, `Label`, `Group`, `Date`, `Text`,
+  `Disregard`), units, comments, decimal places, and formula.
+- Formulas reference columns by name and numpy functions, e.g. `sin(X1) + 2`,
+  `Y1 * exp(-X1/3)`, `log(Y1)`. They run in a restricted AST environment; they
+  are not arbitrary Python.
+- **Fill column** generates a range with first/last values (inclusive) and step,
+  optionally transformed by an expression of `x` (for example `x**2`, `sin(x)`,
+  `x + Y1`). A fill is one undoable step.
+- Row/column actions are in the **Data** menu, context menus, and toolbar:
+  add row at end (`Ctrl+Alt+N`), add column at end (`Ctrl+Alt+C`), insert row
+  above, insert row below, delete selected rows, delete selected columns,
+  rename (`F2`), duplicate, delete. Only the add-at-end shortcuts are bound in
+  the native key handler; the other operations use the menu/context menu/toolbar.
+- **Plot selected columns** creates or extends a graph from the selected
+  columns' roles. Linked brushing highlights matching figure points with rings
+  and can select a worksheet row from a clicked point; brush state is view
+  state only.
 
-- `Ctrl+Alt+N` — add a row at the end
-- `Ctrl+Alt+C` — add a column at the end
-- `Ctrl+Alt+=` — insert row(s) above the selection
-- `Ctrl+Alt+-` — delete the selected row(s)
-- `Ctrl+Alt+Shift+-` — delete the selected column(s)
-- `F2` — rename the selected column
+## 3. Graph it
 
-Formulas reference columns by name and use numpy functions, e.g. `sin(X1) + 2`,
-`Y1 * exp(-X1/3)`, `log(Y1)`. They are sandboxed — no arbitrary code execution.
-**Set Formula…** opens a dialog with the current formula; the status line shows a
-live value preview or the exact syntax/runtime error while you type. Applying a
-formula writes values and stores the formula text as one undoable step; an empty
-formula clears it.
+- **Graph → Add graph** / welcome **Add Graph** creates a graph; **Graph →**
+  the Graph menu and Figure toolbar provide **Add plot**, **Add layer**,
+  **Annotate**, **H-line**, and **V-line**.
+- The inspector/Properties panel edits plot style, line style
+  (solid/dash/dot/dashdot/longdash), line width, colour, symbol/size, legend,
+  Y axis (left/right), area fill/opacity, and graph/panel properties (title,
+  axis labels, scales, limits, legend, Y-axis visibility, Y mode, minor ticks,
+  tick direction, fonts/sizes/colours, graph type, layout rows/columns, panel
+  gaps, Y delta, band pitch, plot theme, journal preset).
+- **Plot styles:** line, scatter, line+symbol, bar, area, step, error bar,
+  colour-mapped scatter, heatmap, contour, 3D scatter, and 3D surface. Z styles
+  use the selected colour/Z column and colour map; scattered XYZ samples are
+  gridded for heatmap/contour.
+- **Graph layouts:** Simple (one panel), Stack (vertical panels sharing X;
+  Y delta for waterfall offsets), Stacked line (one band per layer; band pitch;
+  normalized/absolute Y modes), Double Y (right-hand secondary axis for plots
+  marked Right), X-Twin (side-by-side sharing Y), and Grid (R×C panels with
+  panel gaps).
+- **Y mode:** per layer, *Absolute* draws raw values; *Normalized (0–1)* scales
+  the layer's drawing to its own range without changing worksheet data. Log Y
+  layers keep their log scale; flat series are handled without division by
+  zero.
+- **Native 3D:** 3D scatter and 3D surface are rendered by the Rust figure
+  scene as interactive orthographic projections. Drag rotates, Shift/right-drag
+  pans, and the wheel zooms; the view is saved with the graph (`view3d`) and
+  used by exports. No PyVista scene or Qt canvas is used.
+- **Annotations:** add text annotations, drag/resize/select them, edit inline
+  with double-click or F2, nudge with arrows (Shift = 10 px), delete with
+  Delete/Backspace. Text annotations use axes-fraction coordinates and appear in
+  exports.
+- **Reference lines:** horizontal/vertical lines with position, colour, width,
+  dash style, and optional label; they belong to a layer, are undoable, and
+  export with the figure.
+- **Drawings:** trend line, arrow, rectangle, ellipse, and text; data-anchored
+  in `Graph.layout["drawings"]`, selectable and included in exports.
+- **Zoom/pan:** Fit, zoom in/out (`Ctrl+0`, `Ctrl+=`, `Ctrl+-`), Space+drag pan,
+  wheel zoom (optional preference). Exported figures honor view limits when
+  preserve-zoom is enabled.
+- **Journal presets:** Default, Nature single/double, Science single/double, APS
+  single, IEEE single/double; set figure dimensions and typography and export on
+  white paper.
+- **Style templates:** save/apply a graph's visual style without changing data
+  (`graphmatrix.core.templates`, `.gmtemplate`/JSON-compatible files).
+- **Plot themes:** follow the app/core theme tables (Precision Instrument,
+  publication/light/dark options supported by the core validation).
 
-**Fill Column with Values…** (column header menu) generates a column instead of
-typing it: `start`, `stop` (**included**) and `step` make a range — 0, 1, …, 10 for
-`0 / 10 / 1` — and an expression of **x** transforms it: `x` is the default, so the
-column is filled with the range itself, while `x**2`, `2*x+1` or `sin(x)` fill it
-with the transformed values. Other columns can appear in the expression too (`x + Y1`). A live preview
-shows the count, the first values and any error; one **Fill** is a single undo step.
+## 4. Analyze
 
-### 3. Graph it
+The **Analysis** workspace groups tools on the left, shows the selected form in
+the middle, and results/preview on the right. **Run analysis** sends the typed
+request to the sidecar, which calls `graphmatrix.core.analysis`.
 
-- **Data → Add Graph** creates a graph and auto-plots the first X/Y pair.
-  **Graph → New Graph From Data** creates another graph from the current data.
-- **Graph → Add Plot to Active Graph…** chooses source sheet, X, Y, Y error,
-  colour/Z column, style, and legend label. Tick **Plot every Y column** to add
-  all Y columns of the sheet in one step. **Add Plot** on an empty graph shows an
-  overlay with **Add Plot…** and **Import Data…** actions; if a plot's source was
-  renamed or deleted, the overlay says the data is missing and undo can restore
-  it. The **Plots** list has Add/Remove Plot and Add/Remove Layer buttons and a
-  right-click menu to rename, move up/down, or remove layers; **Add Layer** on a
-  Simple graph switches it to a Stack so the new panel is visible.
-- **Drag a column** from the Project Explorer onto a graph to plot it (an X column
-  pairs with the sheet's first Y; a Y column with the first X).
-- **Right-click a column header**, or select a whole column in the grid and
-  right-click it → **Plot “Column”**, to graph it against its partner X/Y. If no
-  graph is open, one is created for you.
-- The graph sidebar edits plot style, **line style (solid/dash/dot/dashdot/longdash)**,
-  line width, color, colour/Z column, symbol and symbol size, legend, and
-  **Y axis (left/right)**. Its **Axes** tabs cover **Scales/Range** (X/Y scale,
-  limits, Y mode, legend, plot theme), **Labels/Fonts** (title, X/Y/Y2/Z labels,
-  font family and sizes, label/title colors), **Layout** (graph type, grid rows
-  and columns, panel gaps, Y delta, band pitch), and **Ticks** (minor ticks, tick
-  direction, Y-axis show/hide). The **Plots**, **Plot Properties**, and
-  **Reference Lines** sections fold away when you click their header.
-- **Graph → Add Annotation…** places a text label; annotations use axes-fraction
-  coordinates and are drawn in exports. **Graph → Save/Apply Style Template…**
-  copies a graph's whole look onto another graph without touching its data. The
-  **Properties** inspector edits an object's Name and graph layout fields (graph
-  type, grid rows/columns, panel gaps, Y delta, band pitch).
-- **Reference lines** — **Graph → Add Reference Line…** (or the sidebar's **Add H-line**
-  / **Add V-line**) opens a dialog for orientation (horizontal/vertical),
-  position, color, width, line style, and optional label. Lines belong to a layer
-  and are undoable; they appear in exports too.
-- **Data readout** — **Graph → Data Readout (Hover)** (or the canvas toggle) shows a
-  crosshair plus the nearest data point's series, `x`, and `y` under the mouse. The
-  readout is drawn in the corner of the figure by the canvas overlay, so it is
-  interface, not figure content: it never appears in exported figures.
-- **Canvas tools** — a small floating toolbar in the top-right corner of every graph
-  offers **zoom in**, **zoom out**, **fit** (reset the panel to the data's limits),
-  a **grid** switch and the **data readout** switch. The grid is off by default; the
-  switch is saved with the graph, and the export dialog has its own **Grid lines**
-  checkbox (off by default). The strip fades out when the pointer leaves the figure.
-  Like the readout, it is a widget and never reaches an exported file.
-- **Panel marker** — in a grid, a stack or an X-twin, the panel you are editing is
-  framed in the figure and named in the corner ("Panel 2 / 4"). Selecting a series in
-  the **Plots** list jumps the marker to that series' panel, so the sidebar and the
-  figure always agree.
-- Styles: line, scatter, line+symbol, bar, area, step, errorbar, color-mapped
-  scatter, heatmap, contour, 3d scatter, and 3d surface. Multi-layer and **dual Y
-  axis** supported. Large series are downsampled automatically while panning.
-  Colormap Z styles use the selected colour/Z column and colour map; 3D styles
-  need the `plot3d` extra for the live PyVista scene and export through
-  matplotlib.
-- **Journal presets** — **Graph → Journal Preset** applies a publisher's figure size
-  and typography (Nature, Science, APS, IEEE — single & double column) to the active
-  graph: it restyles the plots' line widths and marker sizes and records the preset so
-  the exporter uses the matching font sizes and default dimensions. Undoable.
-- **Plot theme** — the **Plot theme** combo in the graph sidebar sets the canvas
-  colours of that graph (Follow app theme, Classic light/dark, Seaborn, Earth,
-  Monochrome, Publication). The export follows the same theme, so the file looks like
-  the preview. A journal preset always exports on white paper.
-- **Export — what you see is what you get.** The exporter reuses the canvas
-  renderer: same background, foreground, grid, title, legend and axis labels. The
-  exported file is exactly the requested size in millimetres (no hidden cropping),
-  and exporting from the window keeps the on-screen proportions of the figure and
-  any zoomed/panned view limits. The export dialog has format, width, height, DPI,
-  transparent background, white print background, grid-lines checkbox, "Match
-  on-screen proportions" (on by default), and 1:1, 4:3, 3:2, 16:9, and golden
-  ratio buttons.
+- **Descriptive statistics** — N, mean, standard deviation, quartiles, skew,
+  kurtosis, confidence interval; multi-column/batch summaries.
+- **Correlation & covariance** — Pearson/Spearman correlation and matrix.
+- **Histogram & distribution** — configurable histogram.
+- **Linear regression / Slope over range** — linear/polynomial fits with
+  optional `x_min`/`x_max`; slope-between-range report with R² and Δy/Δx.
+- **Nonlinear least squares** — lmfit models: Exponential Decay, Exponential
+  Growth, Gaussian, Log-Normal, Lorentzian, Power Law, Pseudo-Voigt, Sigmoid,
+  Sinusoid, Step; reports parameters ± standard errors, R², χ², AIC/BIC. Optional
+  Y error column, initial parameters, and fit regions through the API.
+- **Peak analysis** — prominence, distance, FWHM, optional per-peak area
+  integration between prominence bases.
+- **Peak deconvolution** — Gaussian or Lorentzian multi-peak fit with explicit
+  or auto-detected centers and constant baseline.
+- **Signal processing / Smoothing** — Savitzky-Golay, moving average, Butterworth
+  low/high-pass filters, FFT spectrum, derivative, integrate, interpolate, and
+  baseline correction (polynomial, linear, ALS, rolling ball, rubber band,
+  median).
+- **t-test & ANOVA** — independent, paired, one-sample t-tests and one-way
+  ANOVA.
+- **Batch statistics** — descriptive summary over every numeric column.
 
-#### Graph layout types
+Result actions add curves back as worksheet columns (undoable), plot them on
+the active graph, annotate the graph, or export the result table. Analysis
+operations are recorded in the provenance log.
 
-Use **Graph → Graph Type**, the graph-type button on the toolbar (the icon
-shows the current template), the right-click
-menu on a graph in the Project Explorer, or the **Properties** inspector to switch
-between:
+## 5. Digitize, live data, batch, macros
 
-- **Simple** — one plot frame.
-- **Stack** — layers stacked vertically, sharing X. New stack graphs start with two
-  panels; **Graph → Add Layer** adds more. **Y delta** shifts each successive panel's
-  data (waterfall-style).
-- **Stacked line** — one frame with one *band* per layer: the curves share the X
-  axis and each is drawn in its own band, one above the other. Use it when the
-  curves have the same X but wildly different magnitudes, and you want to read the
-  trends rather than the absolute values. **Band pitch** sets the distance between
-  two bands.
-- **Double Y (2Y)** — one frame with a secondary right axis; set a plot's **Y axis**
-  to *Right* in the plot sidebar.
-- **X-Twin** — layers side by side, sharing Y.
-- **Grid** — an R×C grid of panels; set **Grid rows/columns** and **Panel gap X/Y**.
+- **Tools → Digitize from image…**: enter an image path and the full-image
+  X/Y bounds (X min/max, Y min/max); the sidecar digitizes the dark trace into
+  data coordinates and the UI adds the `Digitized` curve to the active sheet and
+  plots it for an overlay check. For anchor pixels, colour isolation,
+  threshold/invert, X range, aggregation, or log axes use `api.digitize(...)`,
+  MCP `digitize`/`live_digitize`, recipes, or a pipeline step.
+- **Tools → Live data…**: enter a delimited source file, target sheet, rate, and
+  batch row count. The sidecar reads the current file values into the target
+  column and marks the feed running/session state; **Stop** clears it. Feeds are
+  not serialized into `.rsproj`. Continuous background tailing is not yet
+  implemented in the native sidecar; `graphmatrix.core.live.LiveFileSource`
+  provides headless tailing.
+- **Tools → Batch import…**: comma/newline-separated file list; imports each
+  file and reports success/failure.
+- **Tools → Batch analysis…**: comma-separated list of sheets plus a tool id;
+  runs that analysis across each sheet and reports results/errors.
+- **Tools → Record macro**, **Console → Save macro**, and **Run script** record
+  and replay model commands. Scripts are stored under the user config directory
+  (`~/.config/graphmatrix/scripts` on POSIX; see preferences/config section).
 
-The sidebar's **Axes → Layout** tab and the Properties inspector only enable the
-fields that apply to the current type. Type changes are undoable and never delete
-layers or plots; the Project Explorer labels each graph with its type, e.g.
-`Graph1  [Stack (vertical panels)]`.
+## 6. Undo, timeline, and versions
 
-**Axes → Ticks → Y axis → Hide** removes a panel's Y axis line, ticks, and labels.
-It is handy for stacks where the traces should read as clean waveforms; legends
-are drawn per panel after the plots. All changes are undoable.
+Every model change is a command on the Python `CommandStack`. `Ctrl+Z` /
+`Ctrl+Shift+Z` / `Ctrl+Y` undo/redo. The **Timeline** workspace shows the
+branching history tree: click a step to jump to it; making a new edit from an
+earlier step creates a branch while the previous future remains available.
 
-#### Y mode: the trend instead of the absolute value
+Named **project versions** (Timeline workspace) create, restore, compare, and
+delete snapshots stored inside the project file. Unlike transient timeline
+history, versions survive save/reopen and are included in project summaries.
 
-**Axes → Scales/Range → Y mode** decides how a layer's Y values are drawn:
+## 7. Reproducibility and export
 
-- **Absolute** — the values are drawn as they are.
-- **Normalized (0-1)** — the layer is scaled to 0–1 over its own range, so the
-  *shape* of the curve can be read whatever the absolute values are. The
-  worksheet data is never changed; only the drawing is.
+- **Provenance:** commands, imports, and analysis runs are recorded in plain
+  language and shown in project history/methods output.
+- **Export → Export Python script…** writes a runnable script rebuilding
+  workbooks and graphs through the console API.
+- **Export → Export analysis bundle…** writes a `project.py`/project manifest
+  archive including `project.json` and a manifest (the core
+  `export_analysis_bundle` API additionally writes CSV data, figures,
+  `reproduce.py`, `methods.md`, and `provenance.json`).
+- **Export → Export figure…** (or `Ctrl+E`) opens the native export dialog:
+  PNG, PDF, SVG, EPS, TIFF, JPEG; width/height in mm, DPI, transparent/white
+  print background, grid lines, preserve zoom, and match aspect. The native
+  exporter writes SVG/PNG/JPEG/TIFF directly; PDF/EPS require `rsvg-convert`
+  on `PATH` or `GRAPHMATRIX_RSVG`. Export all graphs writes to the configured
+  export directory and reports failures per graph.
+- **Export → Export worksheet CSV…** writes the active sheet through the
+  sidecar.
+- **CLI/MCP/pipeline export** uses the Python matplotlib exporter with the
+  graph's theme, journal preset, annotations, and layout.
 
-A layer with a **log** Y scale always keeps its own values (the log scale is the
-point of such a layer), so it is drawn on a log-transformed vertical scale and its
-band is as tall as the data's log range. A flat series (no range at all) is drawn
-flat at the bottom of its band instead of dividing by zero, and missing values are
-left as gaps.
+## 8. Console, scripts, and automation
 
-In a **Stacked line** figure the Y mode decides the band: a normalized layer fills
-its band from 0 to 1, an absolute layer is drawn at its own values. The Y axis of
-such a figure keeps its line and its ticks but drops the numbers, because the
-bands are relative — hovering a point still reports the real worksheet value.
+**Console** exposes `api` (`GraphMatrixAPI`), `project`, `np`/`numpy`, `scipy`,
+and `math`, plus model classes. Scripted changes use the same commands as the
+UI, so they are undoable. Example:
 
-The mode is per layer, so a figure can mix a normalized curve with an absolute
-one. It is undoable, saved with the project, and can be set through the scripting
-API (`y_mode`) and the MCP tools (`live_set_property`).
+```python
+import numpy as np
 
-### 4. Analyze
+api.add_workbook("Demo")
+api.add_worksheet("Demo", "Sheet1")
+x = np.linspace(0, 10, 300)
+api.add_column("Demo/Sheet1", "X1", "X", data=x, units="s")
+api.add_column("Demo/Sheet1", "Y1", "Y", data=3 * np.exp(-x / 2) + 0.1)
+api.add_graph("Fit", "Demo/Sheet1", "X1", "Y1")
+r = api.fit("Exponential Decay", "Demo/Sheet1", "X1", "Y1")
+print(r.to_text())
+api.save("demo.rsproj")
+```
 
-Everything is under **Analyze**:
+The sidecar runs Python console/script and MCP `run` code as your user with
+full Python/filesystem/network access. Treat projects and scripts as trusted
+code (see [SECURITY](https://github.com/hitaishi2222/GraphMatrix/blob/main/SECURITY.md)).
 
-- **Descriptive Statistics** — N, mean, std, quartiles, skew, kurtosis, CI;
-  choose one or several columns.
-- **Regression** — linear and polynomial (degree 2–10) with optional X fit region
-  (`x_min`/`x_max`).
-- **Nonlinear Fit** — 9 built-in models (Gaussian, Lorentzian, exponential
-  decay/growth, sinusoid, power law, sigmoid, step, log-normal) via lmfit,
-  optional Y-error column, initial parameters through the API, and X fit region.
-  Reports parameters ± standard error, R², χ², AIC/BIC.
-- **Peak Analysis** — positions, heights, prominence, distance, FWHM, and
-  optional **Integrate area per peak** (trapezoid between prominence bases with
-  local minimum baseline).
-- **Peak Deconvolution** — fit Gaussian or Lorentzian overlapping peaks (give
-  comma-separated centres, or leave blank to auto-detect) with a constant baseline.
-- **Slope / Range Fit** — linear fit of a series between two X values (blank
-  bounds mean first/last point), reporting slope, intercept, R², the slope's
-  standard error, and Δy/Δx over the window. The report can **Annotate on graph**,
-  writing `slope = … (R² = …)` as an undoable text label.
-- **Signal Processing** — smooth (Savitzky-Golay), moving average, low-pass and
-  high-pass Butterworth filters, FFT spectrum, derivative, integrate, interpolate,
-  and **baseline correction** (polynomial, linear, ALS, rolling-ball, rubber-band,
-  median) with window/order/cutoff/points/lambda controls. Baseline results return
-  both the fitted `Baseline` and the `Corrected` signal.
-- **Statistics** — independent/paired/one-sample t-tests, one-way ANOVA,
-  Pearson/Spearman correlation, correlation matrix, and histogram (configurable
-  bins/population mean).
-- **Batch Statistics** — descriptive table over every numeric column in the
-  project, including missing counts and summary statistics. Python API also
-  exposes multiple regression, custom fit models, and `correlation_matrix`.
-- **Digitize Curve from Image** — recover `(x, y)` points from a picture of a plot.
-  Load a PNG/JPEG/TIFF, click the four calibration anchors in order (X1, X2, Y1, Y2 —
-  two points per axis, each mapping a pixel coordinate to a data value; the pixel
-  spinboxes let you nudge them), then **Extract**. Choose a darkness threshold, flip it
-  for light-on-dark traces, restrict the X range, or tick **Isolate colour** and give a
-  hex colour + tolerance to pull one trace out of a busy figure. The result adds to the
-  project like any other analysis curve. Set **X/Y axis scale** to `log` for a log axis
-  (anchors stay in data units; log anchors must be positive). Both anchor pixels _and_
-  values must differ, and extracting with no curve ink inside the calibrated span is an
-  error naming the span and threshold/colour tried — never a silent empty result.
+## 9. MCP server and live window control
 
-Every report can push its **curves back into the project**: "Add as columns" (undoable)
-or "Plot on active graph" (adds the curve as columns and a plot).
-
-### 4b. Undo timeline and branching
-
-Every command is also recorded in a branching **Timeline** tree. Open it from
-**Edit → Timeline** or **View → Timeline**. The current state is marked with a dot;
-earlier steps are above it, and abandoned branches remain visible in grey.
-
-- Click any earlier step (or select it and press **Go to / Branch Here**, or
-  double-click it): the project returns to that exact state, undoing/replaying as
-  many commands as needed (multiple undo in one action).
-- Make a new edit from that point: it becomes a new branch from that step, while
-  the previous future branch is preserved so you can jump back to it at any time.
-- **Undo** / **Redo** buttons drive the active branch one step at a time (standard
-  `Ctrl+Z` / `Ctrl+Shift+Z` work identically). **Start** is the state before any
-  command. Named project snapshots (the **Version** menu) are separate and are
-  saved inside the project file; the timeline is session history.
-
-### 4c. Reproducibility
-
-- **Tools → Analysis Methods…** shows a plain-language methods write-up: data imports,
-  analysis runs (with their summaries), and notable operations, in order.
-- **Export → Export Project as Python Script…** writes a script that rebuilds every
-  workbook and graph through the console API.
-- **Export → Export Analysis Bundle…** writes a folder containing the project,
-  `data/*.csv`, `figures/*`, `reproduce.py`, `methods.md`, and `provenance.json` — the
-  whole piece of work, reproducible and documented.
-
-### 5. Export
-
-- **Export** on the toolbar (next to **Import**, Ctrl+E) exports the active graph with
-the same settings as the menu item below; it is greyed out until a graph is open.
-- **Export → Export Active Graph…** — PDF/SVG/EPS (vector, font-embedded) or
-  PNG/TIFF (raster) at a chosen size in mm and DPI. Dual-axis and annotations included.
-- **Export → Export All Graphs…** — batch export every graph in the project to a folder.
-- **Export → Export Worksheet as CSV…**
-- **"Match on-screen proportions"** (in the export dialog, on by default) makes the
-  file look exactly like the preview: it takes the shape of the figure on screen and
-  scales the typography, line widths and markers with the page, so nothing is
-  re-proportioned. Turn it off for print-sized figures with standard point-sized
-  typography (or pick a journal preset, which always uses its own sizes).
-
-### 6. Automate
-
-- **Tools → Command Palette…** (`Ctrl+Shift+P`) — fuzzy-search every action and run it.
-- **Tools → Python Console**: a live Python REPL scoped to your project.
-- **Tools → Record Macro** → make edits → **Save Recorded Macro…** writes a runnable
-  script. **Tools → Run Script…** replays it.
-- **Tools → Batch Analysis (Recipe)…**: pick a recipe (JSON) and many data files; each
-  file is imported, analyzed, and gets a text report + a figure in the output folder.
-- **Tools → Batch Import…**: import many files as one undoable step.
-- **Tools → Record Macro**, **Save Recorded Macro…**, and **Run Script…** cover
-  macro workflows; the console exposes `api`, `project`, numpy/scipy/math, and the
-  model classes. See [scripting and plugins](scripting.md) for the full API.
-
-## Live data
-
-**Tools → Live Data…** tails a delimited text file into a worksheet. Choose the
-file, separator (comma, tab, semicolon, space, pipe, or a custom character),
-target workbook, and poll interval in milliseconds. **Start** creates or reuses a
-sheet named `Live <file>` in the chosen workbook and appends new numeric rows on
-each poll as one undoable command, so open worksheets and graphs refresh live.
-**Stop All** stops every feed; **Preview first rows** shows the detected columns
-and first rows.
-
-The first non-numeric line is treated as a header; otherwise columns are named
-`C1`, `C2`, etc. Non-numeric or ragged fields become NaN, blank lines are skipped,
-and a truncated file resets the source to its beginning. Live feeds are session
-state and are not saved into the project. `graphmatrix.core.live.LiveFileSource`
-provides the same polling logic for scripts and MCP workflows.
-
-## Linked brushing
-
-Selecting worksheet rows highlights the matching points on any open graph, and
-clicking a point on a graph selects the corresponding worksheet row. The brush
-shows an orange row tint in the sheet and a ring overlay on matching graph
-points. The brush points at one worksheet at a time; selecting rows on a different
-sheet clears the previous brush. Brush state is view state: it is not saved in the
-project and is not part of undo/redo.
-
-## Project versions
-
-The toolbar **Version** button and **View → Project Versions** manage named
-snapshots stored inside the project file. **New Version…** asks for a name and
-optional note; click an existing version to restore it (with confirmation, since
-current project contents are replaced); **Delete Version** removes a snapshot.
-Project versions are included in MCP `summary` output and survive save/load.
-
-## Plugins
-
-The **Plugins** menu contains actions contributed by discovered plugin modules.
-A plugin is a Python module under `graphmatrix.plugins` exposing
-`register(context)`, where `context` has `window`, `registry`, `commands`, and
-`plugins_menu`. Imports or registration errors are reported and do not stop the
-application from starting. The bundled `hello` plugin adds **Say Hello** as an
-example. Custom data formats can be registered through
-`graphmatrix.core.io.importer.register_importer`.
-
-## Help and diagnostics
-
-- **Help → User Guide** opens this guide; **Help → Open Log Folder** opens the
-  state directory; **Help → Keyboard Shortcuts…** opens the editable shortcut
-  list; **Help → About GraphMatrix** shows versions, log path, and repository
-  link.
-- Logs rotate at 1 MB in `~/.local/state/graphmatrix/graphmatrix.log`. Set
-  `GRAPHMATRIX_LOG_LEVEL=DEBUG` for detailed logging. **Help → Open Log Folder**
-  opens the folder.
-- The running window publishes `instance.json` and an IPC socket/endpoint under
-  the same state directory for live MCP tools. `GRAPHMATRIX_IPC_TRANSPORT=tcp`
-  forces loopback TCP.
-- `graphmatrix doctor` checks Python, required and optional modules, and display
-  environment. See [diagnostics and limitations](troubleshooting.md) for headless
-  setup and known limits.
-
-## MCP server
-
-Install the optional extra (`pip install "graphmatrix[mcp]"`). The server is
-started by the *client* (Pi, Claude Desktop, …), so GraphMatrix itself has no
-server UI to configure:
+Install `pip install -e ".[mcp]"`. Client-launched stdio is recommended:
 
 ```bash
-graphmatrix-mcp                                   # stdio (the usual setup)
-graphmatrix-mcp --transport http --port 8765     # a shared, persistent endpoint
+graphmatrix-mcp
+graphmatrix-mcp --transport http --port 8765   # loopback by default
 ```
 
 Client config:
@@ -375,234 +270,62 @@ Client config:
 { "mcpServers": { "graphmatrix": { "command": "graphmatrix-mcp" } } }
 ```
 
-```json
-{ "mcpServers": { "graphmatrix-live": { "url": "http://127.0.0.1:8765/mcp" } } }
-```
+A running GraphMatrix window's sidecar publishes a same-user Unix socket and
+endpoint file (`~/.local/state/graphmatrix/ipc-<pid>.sock` / `.json` on POSIX).
+Live tools act on the open project through the GUI command stack, so changes
+appear immediately and are undoable. `live_ui` can inspect/drive UI action ids
+for automation and tests. Start with `live_describe`, use `live_add_data`,
+`live_create_graph`, `live_add_plot`, `live_set_property`, `live_save`/
+`live_export`, or `live_run` for arbitrary Python against the live project.
+Shortcut tools (`live_list_shortcuts`, `live_set_shortcut`,
+`live_reset_shortcut`) edit supported menu bindings and persist them to
+`shortcuts.json`; worksheet navigation shortcuts stay fixed.
 
-### The live bridge
+The sidecar live socket is currently POSIX-only. Standalone session tools
+(`connect`, `summary`, `run`, `digitize`, `export`) work wherever the MCP server
+runs, including Windows. See [MCP guide](mcp.md) and [SECURITY](https://github.com/hitaishi2222/GraphMatrix/blob/main/SECURITY.md).
 
-Every running window listens on a local Unix socket
-(`~/.local/state/graphmatrix/ipc-<pid>.sock`). That bridge is what the *live*
-tools use to edit the open project — it is part of the application, independent
-of the MCP server, and it needs no configuration. The window also registers
-itself in `~/.local/state/graphmatrix/instance.json` at startup so assistants
-can find it.
+## 10. Preferences and config
 
-### Driving the open window from an assistant
+**File → Preferences…** (`Ctrl+,`) edits:
 
-When GraphMatrix is already running, an assistant should use the *live* tools
-instead of `run`: they act on the project in the window, so results are visible
-immediately and remain undoable.
+- export directory
+- canvas theme preset and plot theme
+- UI zoom (%) and UI refresh rate (Native / 30 / 60 / 90 Hz)
+- autosave interval (minutes) and autosave toggle
+- legend background opacity
+- light/dark chrome, wheel zoom on canvas, warn before discarding changes,
+  show data readout on hover
 
-1. `live_describe` — find the data. It lists every worksheet with its typed
-   columns, the plottable X/Y pairs, every graph with its panels and series,
-   and the graph templates (`simple`, `stack`, `stack-line`, `double-y`,
-   `x-twin`, `grid`) and plot styles this build supports.
-2. `live_add_data` — when no data exists yet, create a sheet directly:
-   `columns=[{"name": "X", "type": "X", "generate": {"kind": "linspace", "start": 0, "stop": 10, "count": 41}}, {"name": "Y", "type": "Y", "generate": {"kind": "sin", "count": 41}}]`.
-3. `live_create_graph` — make the figure:
-   `name="Stacked", graph_type="stack", panels=2, source="Measurements/Run1", x="X", y="Oscillation", style="line"`.
-   The graph opens as a tab straight away.
-4. `live_add_plot` — fill the remaining panels:
-   `graph="Stacked", source="Measurements/Run1", x="X", y="Counts", panel=2, replace=True`.
-   `panel` is 1-based, `replace=True` clears the panel first, and
-   `y_axis="right"` puts the series on a double-Y graph's second axis.
-5. `live_set_property` — label it: `graph="Stacked", key="x_label", value="time (s)"`.
-6. `live_export` / `live_save` — write the figure out or persist the project.
+Preferences, recent projects, and shortcut overrides live in the user config
+directory (`$XDG_CONFIG_HOME/graphmatrix` or `~/.config/graphmatrix` on POSIX;
+`%APPDATA%\graphmatrix` on Windows). Python state (logs, autosave recovery, IPC
+endpoints) uses `$XDG_STATE_HOME/graphmatrix` or
+`~/.local/state/graphmatrix` on POSIX.
 
-`live_run` is still there for anything the high-level tools do not cover: it
-executes Python against the same live project through the same command stack.
+## 11. Project files and safety
 
-Keybindings can be driven by an assistant too: `live_list_shortcuts` returns the
-editable `action_id`s with their current and default shortcuts, `live_set_shortcut`
-rebinds one (for example `action_id="export.graph", shortcut="Ctrl+Alt+E"`; conflicts
-are refused) and `live_reset_shortcut` restores one action or all defaults when
-called without an id. These are live-only tools: they need a running GraphMatrix
-window and never edit settings offline from a standalone session. Changes apply
-to the running window immediately and persist.
+`.rsproj` is a zip archive containing `project.json` (format
+`graphmatrix-project`, version 3) and `arrays/*.npy` numeric payloads. It stores
+workbooks, typed columns, graphs, annotations, reference lines, layout/drawings,
+view3d, style settings, and named versions. Saving is atomic: a temporary file
+is written and the previous good copy is kept as `<name>.rsproj.bak`. Autosave
+writes recovery files under the state directory for dirty saved projects and is
+cleared on explicit save; the UI offers recovery when available. Opening a
+newer format version or a foreign/corrupt archive fails with a clear error and
+does not replace the current project. Origin `.opj`/`.opju` can be imported;
+GraphMatrix does not write Origin files.
 
-Digitizing is available headlessly too, without clicking anchors: the MCP tools
-`digitize` (session project) and `live_digitize` (open window) take
-`image_path`, `x_anchors`/`y_anchors` as `[[pixel, value], [pixel, value]]`
-(rows grow downward), plus optional `threshold`/`invert`, `color` (RGB list or
-`'#rrggbb'`) + `tolerance`, `x_start`/`x_end`, `aggregate`, and `x_scale`/`y_scale`
-(`'linear'` or `'log'`). They return the summary and recovered points, store the
-curve as columns, and — with `graph=` — plot it as `Digitized` on that graph for
-an overlay check. The same arguments work through `api.digitize(...)`, a
-`digitize` recipe, and a pipeline step (`graphmatrix run pipeline.yaml`):
+## 12. Help and diagnostics
 
-```yaml
-steps:
-  - digitize:
-      image: panel.png
-      x_anchors: [[102, 0.1], [880, 10]]
-      y_anchors: [[640, 0.001], [80, 1]]
-      y_scale: log
-      graph: BTDF            # optional overlay
-```
-
-### Analysis recipes
-
-A recipe records _what_ to compute (not the data), so it can be re-run anywhere:
-
-```python
-from graphmatrix.core.recipes import Recipe, run_recipe, save_recipe
-
-recipe = Recipe("fit", {"model": "Exponential Decay"}, label="exp decay")
-r = run_recipe(recipe, x, y)  # x, y from anywhere
-save_recipe(recipe, "exp.json")  # batch it via Tools → Batch Analysis
-```
-
-Supported operations: `descriptive`, `regression`, `fit`, `peaks`, `deconvolution`,
-`signal`, `slope`, `digitize` (params name the image and anchors instead of taking
-x/y; see the headless digitizing note above). A `signal` recipe can name a baseline, e.g.
-`Recipe("signal", {"operation": "Baseline (ALS)", "lam": 1e6})`, and a `slope` recipe
-takes optional `x0`/`x1` bounds.
-
-## Scripting examples
-
-The console exposes `api` (a `GraphMatrixAPI`), `project`, `np`, `numpy`, `scipy`, plus the
-model classes. Scripted changes go through the same commands as the GUI, so they are
-undoable.
-
-```python
-# Build a workbook and plot it
-api.add_workbook("Demo")
-api.add_worksheet("Demo", "Sheet1")
-x = np.linspace(0, 10, 300)
-api.add_column("Demo/Sheet1", "X1", "X", data=x, units="s")
-api.add_column("Demo/Sheet1", "Y1", "Y", data=3 * np.exp(-x / 2) + 0.1)
-api.add_graph("Fit", "Demo/Sheet1", "X1", "Y1")
-
-# Fit and inspect
-r = api.fit("Exponential Decay", "Demo/Sheet1", "X1", "Y1")
-print(r.to_text())
-
-# Add the fitted curve back as columns
-fitx, fity = r.curves["Fit"]
-api.add_column("Demo/Sheet1", "Fit_X", "X", data=fitx)
-api.add_column("Demo/Sheet1", "Fit_Y", "Y", data=fity)
-
-# Persist
-api.save("demo.rsproj")
-```
-
-Figure-as-code and reproducible bundles are one call each:
-
-```python
-from graphmatrix.core.code_export import project_to_script
-from graphmatrix.core.report import export_analysis_bundle
-
-print(project_to_script(project))  # a script that rebuilds the project
-export_analysis_bundle(
-    project, None, "bundle"
-)  # data/ + figures/ + reproduce.py + methods.md
-```
-
-The digitizer is also importable (pixel anchors → data values):
-
-```python
-from graphmatrix.core.analysis.digitize import digitize_curve
-
-result = digitize_curve(
-    "scan.png",
-    x_anchors=((60, 0.0), (740, 10.0)),  # (pixel, value) × 2 for the x axis
-    y_anchors=((560, 0.0), (60, 5.0)),  # (pixel, value) × 2 for the y axis
-)
-x, y = result.curves["Digitized"]
-```
-
-Pass `x_scale="log"` / `y_scale="log"` for a log axis (anchors stay in data units
-and must be positive). Both anchor pixels and values must differ, and finding no
-curve ink inside the calibrated span raises a `ValueError` naming the span and the
-threshold/colour tried — it never returns a silent empty curve.
-
-## Appearance / themes
-
-**View → Theme** (or the **Theme** dropdown on the toolbar) switches between six
-presets. The choice is remembered between runs.
-
-| Preset                     | Colour scheme | Design                                              |
-| -------------------------- | ------------- | --------------------------------------------------- |
-| **Classic Dark** (default) | dark          | neutral, square-ish                                 |
-| **Classic Light**          | light         | neutral, square-ish                                 |
-| **Modern Dark**            | dark          | deeper surfaces, indigo accent, rounded and compact |
-| **Modern Light**           | light         | airy surfaces, indigo accent, rounded and compact   |
-| **shadcn Dark**            | dark          | flat neutral surfaces, near-white primary, 10px radii |
-| **shadcn Light**           | light         | flat neutral surfaces, near-black primary, 10px radii |
-
-The design language ("classic", "modern", or "shadcn") and the colour scheme are
-independent, so the plot canvas, axes, legends, and annotations are recoloured to
-match whichever preset is active. The shadcn presets are the shadcn/ui token set
-(`background`/`foreground`/`muted`/`border`/`primary`) and stay monochrome — the
-selected series keeps a legible ring in the canvas instead of a colour.
-
-## Keyboard shortcuts
-
-| Action                     | Shortcut                 |
-| -------------------------- | ------------------------ |
-| New project                | Ctrl+N                   |
-| Open project               | Ctrl+O                   |
-| Save project               | Ctrl+S                   |
-| Save project as            | Ctrl+Shift+S             |
-| Import data                | Ctrl+I                   |
-| Close tab                  | Ctrl+W                   |
-| Next / previous tab        | Ctrl+Tab / Ctrl+Shift+Tab |
-| Copy / Cut / Paste (cells) | Ctrl+C / Ctrl+X / Ctrl+V |
-| Undo / Redo                | Ctrl+Z / Ctrl+Shift+Z    |
-| Rename selected item       | F2                       |
-| Export active graph        | Ctrl+E                   |
-| Command palette            | Ctrl+Shift+P             |
-| Preferences                | Ctrl+,                   |
-| All keyboard shortcuts     | F1 / Ctrl+Shift+K        |
-| Zoom in / out / fit panel  | Ctrl+= / Ctrl+- / Ctrl+0 |
-| Quit                       | Ctrl+Q                   |
-
-**Help → Keyboard Shortcuts…** (F1 / Ctrl+Shift+K) lists every command with its key,
-and the list can be filtered as you type. Select a menu/toolbar command to set a new
-shortcut; conflicts are refused, overrides are saved between launches and
-**Restore Default** puts the original back. Worksheet-only shortcuts stay fixed. On
-macOS the `Ctrl` keys are the Command key and `F1` is the platform's help key.
-
-## Preferences
-
-**View → Preferences…** (Ctrl+,) holds the settings that are yours to choose:
-
-| Tab         | Setting                                                     |
-| ----------- | ----------------------------------------------------------- |
-| Appearance  | Theme (the same six presets as View → Theme)                 |
-| Worksheet   | Decimals of newly created columns                            |
-| Canvas      | `Ctrl` + wheel zoom, and the renderer (matplotlib or pyqtgraph) |
-| Graph       | Layout template used by Data → Add Graph                     |
-| Export      | Default file format, resolution (DPI) and size in millimetres |
-| General     | Unsaved-change prompt and autosave interval                  |
-
-The values are stored with the theme preset and are remembered between runs.
-**Restore Defaults** puts every setting back to its original value. The window size,
-dock arrangement and expanded folders are saved when the window closes;
-**View → Reset Layout** puts them back to their defaults.
-
-## Zooming a graph
-
-Every graph panel has a small tool strip above the figure with **zoom in**,
-**zoom out**, **fit**, the **grid** switch and the **data readout** switch. The
-percentage next to
-them shows how much of the data the panel shows (100 % is the full range);
-clicking it fits the data again. The same three commands are on the keyboard
-(`Ctrl+=`, `Ctrl+-`, `Ctrl+0`) and act on the panel that is being edited, so a
-stack or a grid zooms one panel at a time. `Ctrl` + mouse wheel zooms around
-the pointer.
-
-## Project files
-
-`.rsproj` is a zip archive: `project.json` (manifest) plus `arrays/*.npy` for numeric
-column data. It stores workbooks, typed columns, graphs, annotations, reference
-lines, style settings, and project versions. It is inspectable and versioned, and
-does **not** try to read Origin's `.opj`/`.opju` format. Saving is atomic: a
-temporary file is written first and the previous good copy is kept as
-`<name>.rsproj.bak`; if the project cannot be opened, GraphMatrix offers that
-backup. Autosave writes `<name>.rsproj.autosave` while there are unsaved changes
-and offers to recover it on the next open. Opening a project written by a newer
-format version or a foreign file is refused with a clear error. If a clean project
-changes on disk it reloads automatically; if there are unsaved changes the window
-keeps them and reports the external change.
+- **Help → Keyboard shortcuts** (`F1`): reference list of current shortcuts.
+- **Help → Documentation**: brief in-app overview; repository docs are the full
+  reference.
+- **Help → About GraphMatrix**: app/bridge connection status and project name.
+- **Help → Open Log Folder** is not present in the native Help menu; use the
+  state directory path in [Troubleshooting](troubleshooting.md).
+- `graphmatrix doctor` checks Python modules, the `graphmatrix-gpui` binary,
+  display environment, and matplotlib's Agg backend.
+- Logs rotate at 1 MB in `~/.local/state/graphmatrix/graphmatrix.log` (POSIX;
+  overridden by `XDG_STATE_HOME`); set `GRAPHMATRIX_LOG_LEVEL=DEBUG` for detail.
+- `QT_QPA_PLATFORM` and other Qt variables are ignored by the native UI.

@@ -1,14 +1,111 @@
 //! Timeline workspace: branching undo history tree and selected step details.
 
+use gm_ui::px;
 use gpui::prelude::*;
 use gpui::{AnyElement, Div, Entity, FontWeight, IntoElement, ParentElement, Styled, div};
-use gm_ui::px;
 
 use gm_bridge::{Timeline, TimelineStep, UsedBy};
 use gm_ui::{
     ActionDispatch, BadgeTone, FONT_MONO, FONT_SANS, TextInputState, Theme, badge, click_action,
     icon, micro_small, one_line,
 };
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StepFlags {
+    pub side: bool,
+    pub current: bool,
+    pub future: bool,
+}
+
+pub fn step_flags(state: &str, branch: bool) -> StepFlags {
+    StepFlags {
+        side: state == "side" || branch,
+        current: state == "current",
+        future: state == "future",
+    }
+}
+
+pub fn tag_tone(tag: &str) -> BadgeTone {
+    match tag {
+        "BRANCH" | "SIDE BRANCH" => BadgeTone::Violet,
+        "CURRENT" => BadgeTone::Accent,
+        _ => BadgeTone::Neutral,
+    }
+}
+
+pub fn main_branch_heading(count: usize) -> String {
+    format!(
+        "MAIN BRANCH · {} {}",
+        count,
+        if count == 1 { "STEP" } else { "STEPS" }
+    )
+}
+
+pub fn side_branch_badge(count: usize) -> String {
+    format!("{} {}", count, if count == 1 { "step" } else { "steps" })
+}
+
+pub fn step_matches_filter(step: &TimelineStep, filter: &str) -> bool {
+    let q = filter.trim().to_lowercase();
+    q.is_empty()
+        || step.title.to_lowercase().contains(&q)
+        || step.subtitle.to_lowercase().contains(&q)
+        || step.number.to_lowercase().contains(&q)
+}
+
+/// Select a step on either branch, moving the previous current step back to
+/// past/main or side/side-branch state and returning the newly selected step.
+pub fn select_step(tl: &mut Timeline, number: &str) -> Option<TimelineStep> {
+    let mut selected = None;
+    for step in tl.steps.iter_mut() {
+        if step.number == number {
+            step.state = "current".into();
+            step.tag = "CURRENT".into();
+            selected = Some(step.clone());
+        } else if step.state == "current" {
+            step.state = "past".into();
+            if step.tag == "CURRENT" {
+                step.tag.clear();
+            }
+        }
+    }
+    for step in tl.side_steps.iter_mut() {
+        if step.number == number {
+            step.state = "current".into();
+            step.tag = "CURRENT".into();
+            selected = Some(step.clone());
+        } else if step.state == "current" {
+            step.state = "side".into();
+            if step.tag == "CURRENT" {
+                step.tag = "SIDE BRANCH".into();
+            }
+        }
+    }
+    selected
+}
+
+/// Swap the main and side branches, mirroring the branch picker. Returns
+/// false when there is no distinct side branch to activate.
+pub fn switch_active_branch(tl: &mut Timeline) -> bool {
+    if tl.side_label.trim().is_empty() || tl.side_label == tl.branch {
+        return false;
+    }
+    let old_branch = std::mem::replace(&mut tl.branch, tl.side_label.clone());
+    tl.side_label = old_branch;
+    std::mem::swap(&mut tl.steps, &mut tl.side_steps);
+    let main_count = tl.steps.len();
+    tl.side_detail = format!(
+        "{} step{}",
+        main_count,
+        if main_count == 1 { "" } else { "s" }
+    );
+    tl.steps_badge = format!(
+        "{} step{} · 2 branches",
+        main_count,
+        if main_count == 1 { "" } else { "s" }
+    );
+    true
+}
 
 fn step_icon(name: &str) -> &'static str {
     match name {
@@ -26,6 +123,11 @@ fn step_icon(name: &str) -> &'static str {
     }
 }
 
+fn pluralize_step_count(text: &str) -> String {
+    text.replace("1 steps", "1 step")
+        .replace("1 branches", "1 branch")
+}
+
 fn step_row(
     step: &TimelineStep,
     th: Theme,
@@ -35,9 +137,11 @@ fn step_row(
     timelineless: bool,
     dispatch: &ActionDispatch,
 ) -> gpui::Stateful<Div> {
-    let side = step.state == "side" || branch;
-    let current = step.state == "current";
-    let future = step.state == "future";
+    let StepFlags {
+        side,
+        current,
+        future,
+    } = step_flags(&step.state, branch);
     let line_color = if side {
         th.violet()
     } else {
@@ -55,7 +159,7 @@ fn step_row(
                 .bg(line_color),
         );
     }
-    if is_last && step.state != "future" || current || (is_last && step.state == "future") {
+    if is_last || current {
         // Top half line for the final node.
         if is_first || step.state == "future" {
             rail = rail.child(
@@ -136,11 +240,7 @@ fn step_row(
         card = card.bg(th.bg_card()).border_color(th.border_subtle());
     }
 
-    let badge_tone = match step.tag.as_str() {
-        "BRANCH" | "SIDE BRANCH" => BadgeTone::Violet,
-        "CURRENT" => BadgeTone::Accent,
-        _ => BadgeTone::Neutral,
-    };
+    let badge_tone = tag_tone(&step.tag);
     let tag = if step.tag.is_empty() {
         div()
     } else if step.tag == "CURRENT" {
@@ -353,18 +453,23 @@ fn history_card(
                 }),
         );
 
-    let q = filter.trim().to_lowercase();
     let shown_count = tl
         .steps
         .iter()
         .chain(tl.side_steps.iter())
-        .filter(|s| {
-            q.is_empty()
-                || s.title.to_lowercase().contains(&q)
-                || s.subtitle.to_lowercase().contains(&q)
-                || s.number.to_lowercase().contains(&q)
-        })
+        .filter(|s| step_matches_filter(s, filter))
         .count();
+    let main_steps: Vec<&TimelineStep> = tl
+        .steps
+        .iter()
+        .filter(|s| step_matches_filter(s, filter))
+        .collect();
+    let side_steps: Vec<&TimelineStep> = tl
+        .side_steps
+        .iter()
+        .filter(|s| step_matches_filter(s, filter))
+        .collect();
+    let main_label = main_branch_heading(main_steps.len());
     let mut rows: Vec<AnyElement> = Vec::new();
     rows.push(
         div()
@@ -377,7 +482,7 @@ fn history_card(
             .child(
                 div()
                     .pl(px(52.0))
-                    .child(micro_small("MAIN BRANCH · STEPS 9–19", th.text_tertiary())),
+                    .child(micro_small(&main_label, th.text_tertiary())),
             )
             .child(
                 div()
@@ -389,66 +494,47 @@ fn history_card(
             )
             .into_any_element(),
     );
-    let main_steps: Vec<&TimelineStep> = tl
-        .steps
-        .iter()
-        .filter(|s| {
-            q.is_empty()
-                || s.title.to_lowercase().contains(&q)
-                || s.subtitle.to_lowercase().contains(&q)
-                || s.number.to_lowercase().contains(&q)
-        })
-        .collect();
     for (i, step) in main_steps.iter().enumerate() {
         let is_first = i == 0;
         let is_last = i + 1 == main_steps.len();
-        rows.push(
-            step_row(step, th, is_first, is_last, false, false, dispatch).into_any_element(),
-        );
+        rows.push(step_row(step, th, is_first, is_last, false, false, dispatch).into_any_element());
     }
-    // Side branch header.
-    rows.push(
-        div()
-            .h(px(30.0))
-            .w_full()
-            .flex()
-            .flex_row()
-            .items_center()
-            .child(div().w(px(52.0)))
-            .child(icon("git-branch", 12.0, th.violet()))
-            .child(div().w(px(8.0)))
-            .child(micro_small(&tl.side_label, th.violet()))
-            .child(div().w(px(10.0)))
-            .child(one_line(
-                tl.side_detail.clone(),
-                10.0,
-                400.0,
-                th.text_tertiary(),
-            ))
-            .child(div().flex_1())
-            .child(badge(
-                format!("{} steps", tl.side_steps.len()),
-                BadgeTone::Violet,
-                th,
-                20.0,
-            ))
-            .child(div().w(px(6.0)))
-            .into_any_element(),
-    );
-    let side_steps: Vec<&TimelineStep> = tl
-        .side_steps
-        .iter()
-        .filter(|s| {
-            q.is_empty()
-                || s.title.to_lowercase().contains(&q)
-                || s.subtitle.to_lowercase().contains(&q)
-                || s.number.to_lowercase().contains(&q)
-        })
-        .collect();
-    for (i, step) in side_steps.iter().enumerate() {
-        let is_first = i == 0;
-        let is_last = i + 1 == side_steps.len();
-        rows.push(step_row(step, th, is_first, is_last, true, false, dispatch).into_any_element());
+    if !side_steps.is_empty() {
+        rows.push(
+            div()
+                .h(px(30.0))
+                .w_full()
+                .flex()
+                .flex_row()
+                .items_center()
+                .child(div().w(px(52.0)))
+                .child(icon("git-branch", 12.0, th.violet()))
+                .child(div().w(px(8.0)))
+                .child(micro_small(&tl.side_label, th.violet()))
+                .child(div().w(px(10.0)))
+                .child(one_line(
+                    tl.side_detail.clone(),
+                    10.0,
+                    400.0,
+                    th.text_tertiary(),
+                ))
+                .child(div().flex_1())
+                .child(badge(
+                    side_branch_badge(side_steps.len()),
+                    BadgeTone::Violet,
+                    th,
+                    20.0,
+                ))
+                .child(div().w(px(6.0)))
+                .into_any_element(),
+        );
+        for (i, step) in side_steps.iter().enumerate() {
+            let is_first = i == 0;
+            let is_last = i + 1 == side_steps.len();
+            rows.push(
+                step_row(step, th, is_first, is_last, true, false, dispatch).into_any_element(),
+            );
+        }
     }
 
     let footer = div()
@@ -471,7 +557,7 @@ fn history_card(
                 .font_family(FONT_MONO)
                 .text_size(px(9.5))
                 .text_color(th.text_muted())
-                .child(tl.steps_badge.clone()),
+                .child(pluralize_step_count(&tl.steps_badge)),
         );
 
     div()
@@ -648,7 +734,10 @@ fn details_card(tl: &Timeline, th: Theme, dispatch: &ActionDispatch) -> Div {
     for v in &tl.versions {
         versions = versions.child(
             div()
-                .id(gpui::SharedString::from(format!("tl-version-{}", v.name.replace(' ', "-"))))
+                .id(gpui::SharedString::from(format!(
+                    "tl-version-{}",
+                    v.name.replace(' ', "-")
+                )))
                 .cursor_pointer()
                 .hover(move |s| s.bg(th.bg_hover()))
                 .on_click(click_action(
@@ -858,7 +947,7 @@ pub fn render_with_focus(
                 .flex_row()
                 .items_center()
                 .gap(px(8.0))
-                .child(badge(tl.steps_badge.clone(), BadgeTone::Neutral, th, 20.0))
+                .child(badge(pluralize_step_count(&tl.steps_badge), BadgeTone::Neutral, th, 20.0))
                 .child(badge(tl.versions_badge.clone(), BadgeTone::Violet, th, 20.0)),
         );
 
@@ -878,7 +967,345 @@ pub fn render_with_focus(
                 .flex_row()
                 .gap(px(12.0))
                 .overflow_hidden()
-                .child(history_card(tl, th, dispatch, filter, filter_focused, input_state))
+                .child(history_card(
+                    tl,
+                    th,
+                    dispatch,
+                    filter,
+                    filter_focused,
+                    input_state,
+                ))
                 .child(details_card(tl, th, dispatch)),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gm_bridge::demo_snapshot;
+
+    #[test]
+    fn step_flags_distinguish_past_current_future_and_side_branch() {
+        assert_eq!(
+            step_flags("past", false),
+            StepFlags {
+                side: false,
+                current: false,
+                future: false
+            }
+        );
+        assert_eq!(
+            step_flags("current", false),
+            StepFlags {
+                side: false,
+                current: true,
+                future: false
+            }
+        );
+        assert_eq!(
+            step_flags("future", false),
+            StepFlags {
+                side: false,
+                current: false,
+                future: true
+            }
+        );
+        assert_eq!(
+            step_flags("side", false),
+            StepFlags {
+                side: true,
+                current: false,
+                future: false
+            }
+        );
+        assert_eq!(
+            step_flags("past", true),
+            StepFlags {
+                side: true,
+                current: false,
+                future: false
+            }
+        );
+        assert_eq!(
+            step_flags("current", true),
+            StepFlags {
+                side: true,
+                current: true,
+                future: false
+            }
+        );
+    }
+
+    #[test]
+    fn tag_tone_maps_branch_current_and_neutral_badges() {
+        assert_eq!(tag_tone("BRANCH"), BadgeTone::Violet);
+        assert_eq!(tag_tone("SIDE BRANCH"), BadgeTone::Violet);
+        assert_eq!(tag_tone("CURRENT"), BadgeTone::Accent);
+        assert_eq!(tag_tone("REDO"), BadgeTone::Neutral);
+        assert_eq!(tag_tone(""), BadgeTone::Neutral);
+    }
+
+    #[test]
+    fn branch_headings_and_step_badges_pluralize_one_vs_many() {
+        assert_eq!(main_branch_heading(0), "MAIN BRANCH · 0 STEPS");
+        assert_eq!(main_branch_heading(1), "MAIN BRANCH · 1 STEP");
+        assert_eq!(main_branch_heading(2), "MAIN BRANCH · 2 STEPS");
+        assert_eq!(side_branch_badge(0), "0 steps");
+        assert_eq!(side_branch_badge(1), "1 step");
+        assert_eq!(side_branch_badge(2), "2 steps");
+
+        assert_eq!(
+            pluralize_step_count("19 steps · 2 branches"),
+            "19 steps · 2 branches"
+        );
+        assert_eq!(
+            pluralize_step_count("1 steps · 2 branches"),
+            "1 step · 2 branches"
+        );
+        assert_eq!(
+            pluralize_step_count("1 steps · 1 branches"),
+            "1 step · 1 branch"
+        );
+        assert_eq!(
+            pluralize_step_count("0 steps · 2 branches"),
+            "0 steps · 2 branches"
+        );
+    }
+
+    #[test]
+    fn step_icons_cover_demo_steps_and_fall_back_to_activity() {
+        for icon in [
+            "type",
+            "move",
+            "table-2",
+            "waves",
+            "plus",
+            "chart-spline",
+            "crosshair",
+            "sliders-horizontal",
+            "activity",
+            "clipboard-list",
+        ] {
+            assert_eq!(step_icon(icon), icon);
+        }
+        assert_eq!(step_icon("not-embedded"), "activity");
+        let timeline = demo_snapshot().timeline;
+        assert!(
+            timeline
+                .steps
+                .iter()
+                .chain(timeline.side_steps.iter())
+                .all(|step| !step_icon(&step.icon).is_empty())
+        );
+    }
+
+    #[test]
+    fn filter_matches_title_subtitle_and_step_number_across_branches() {
+        let timeline = demo_snapshot().timeline;
+        let count = timeline
+            .steps
+            .iter()
+            .chain(timeline.side_steps.iter())
+            .filter(|step| step_matches_filter(step, "peak"))
+            .count();
+        assert!(count >= 2);
+        assert!(
+            timeline
+                .steps
+                .iter()
+                .any(|step| step_matches_filter(step, "PEAK"))
+        );
+        assert!(
+            timeline
+                .side_steps
+                .iter()
+                .any(|step| step_matches_filter(step, "refit peaks"))
+        );
+        assert!(
+            timeline
+                .side_steps
+                .iter()
+                .any(|step| step_matches_filter(step, " b1 "))
+        );
+        assert!(
+            timeline
+                .steps
+                .iter()
+                .any(|step| step_matches_filter(step, "book1 / sheet1"))
+        );
+        assert!(
+            timeline
+                .steps
+                .iter()
+                .chain(timeline.side_steps.iter())
+                .all(|step| step_matches_filter(step, "   "))
+        );
+        assert!(
+            !timeline
+                .steps
+                .iter()
+                .chain(timeline.side_steps.iter())
+                .any(|step| step_matches_filter(step, "no-such-step"))
+        );
+    }
+
+    #[test]
+    fn select_step_moves_current_state_between_main_and_side_branches() {
+        let mut timeline = demo_snapshot().timeline;
+        let current_before: Vec<&str> = timeline
+            .steps
+            .iter()
+            .filter(|step| step.state == "current")
+            .map(|step| step.number.as_str())
+            .collect();
+        assert_eq!(current_before, vec!["18"]);
+
+        let selected = select_step(&mut timeline, "12").expect("step 12 exists");
+        assert_eq!(selected.number, "12");
+        assert_eq!(selected.state, "current");
+        assert_eq!(selected.tag, "CURRENT");
+        let previous = timeline
+            .steps
+            .iter()
+            .find(|step| step.number == "18")
+            .unwrap();
+        assert_eq!(previous.state, "past");
+        assert_eq!(previous.tag, "");
+
+        let side_selected = select_step(&mut timeline, "B2").expect("side step B2 exists");
+        assert_eq!(side_selected.state, "current");
+        assert_eq!(side_selected.tag, "CURRENT");
+        assert_eq!(
+            timeline
+                .steps
+                .iter()
+                .find(|step| step.number == "12")
+                .unwrap()
+                .state,
+            "past"
+        );
+
+        let other_side = select_step(&mut timeline, "B1").expect("side step B1 exists");
+        assert_eq!(other_side.state, "current");
+        let b2 = timeline
+            .side_steps
+            .iter()
+            .find(|step| step.number == "B2")
+            .unwrap();
+        assert_eq!(b2.state, "side");
+        assert_eq!(b2.tag, "SIDE BRANCH");
+
+        let main_future = select_step(&mut timeline, "19").expect("step 19 exists");
+        assert_eq!(main_future.state, "current");
+        assert_eq!(main_future.tag, "CURRENT");
+        let b1 = timeline
+            .side_steps
+            .iter()
+            .find(|step| step.number == "B1")
+            .unwrap();
+        assert_eq!(b1.state, "side");
+        assert_eq!(b1.tag, "SIDE BRANCH");
+    }
+
+    #[test]
+    fn switching_branches_swaps_step_lists_and_updates_labels_and_badge() {
+        let original = demo_snapshot().timeline;
+        let mut timeline = original.clone();
+        assert!(switch_active_branch(&mut timeline));
+        assert_eq!(timeline.branch, original.side_label);
+        assert_eq!(timeline.side_label, "main");
+        let side_numbers: Vec<&str> = timeline
+            .steps
+            .iter()
+            .map(|step| step.number.as_str())
+            .collect();
+        assert_eq!(side_numbers, vec!["B1", "B2"]);
+        let old_main_numbers: Vec<String> = original
+            .steps
+            .iter()
+            .map(|step| step.number.clone())
+            .collect();
+        let new_side_numbers: Vec<String> = timeline
+            .side_steps
+            .iter()
+            .map(|step| step.number.clone())
+            .collect();
+        assert_eq!(new_side_numbers, old_main_numbers);
+        assert_eq!(timeline.side_detail, "2 steps");
+        assert_eq!(timeline.steps_badge, "2 steps · 2 branches");
+
+        assert!(switch_active_branch(&mut timeline));
+        assert_eq!(timeline.branch, "main");
+        assert_eq!(timeline.side_label, original.side_label);
+        assert_eq!(timeline.steps.len(), original.steps.len());
+        assert_eq!(timeline.side_steps.len(), original.side_steps.len());
+        assert_eq!(
+            timeline.side_detail,
+            format!("{} steps", original.steps.len())
+        );
+
+        let mut empty_side = demo_snapshot().timeline;
+        empty_side.side_label.clear();
+        let before = empty_side.branch.clone();
+        assert!(!switch_active_branch(&mut empty_side));
+        assert_eq!(empty_side.branch, before);
+
+        let mut same_label = demo_snapshot().timeline;
+        same_label.side_label = same_label.branch.clone();
+        assert!(!switch_active_branch(&mut same_label));
+    }
+
+    #[test]
+    fn tone_colors_follow_theme_palette_and_default_to_accent() {
+        for theme in [Theme::dark(), Theme::light()] {
+            assert_eq!(
+                tone_colors("amber", theme),
+                (theme.amber(), theme.amber_soft())
+            );
+            assert_eq!(
+                tone_colors("violet", theme),
+                (theme.violet(), theme.violet_soft())
+            );
+            assert_eq!(
+                tone_colors("accent", theme),
+                (theme.accent_text(), theme.accent_soft())
+            );
+            assert_eq!(
+                tone_colors("unknown", theme),
+                (theme.accent_text(), theme.accent_soft())
+            );
+        }
+        assert_ne!(
+            tone_colors("violet", Theme::dark()),
+            tone_colors("violet", Theme::light())
+        );
+    }
+
+    #[test]
+    fn demo_timeline_has_one_current_step_and_active_side_branch() {
+        let timeline = demo_snapshot().timeline;
+        let current: Vec<&TimelineStep> = timeline
+            .steps
+            .iter()
+            .filter(|step| step.state == "current")
+            .collect();
+        assert_eq!(current.len(), 1);
+        assert_eq!(current[0].number, "18");
+        assert_eq!(timeline.selected.number, 18);
+        assert_eq!(timeline.selected.title, current[0].title);
+        assert!(
+            timeline
+                .side_steps
+                .iter()
+                .all(|step| step.state == "side" && step.tag == "SIDE BRANCH")
+        );
+        assert_eq!(
+            timeline
+                .versions
+                .iter()
+                .filter(|version| version.current)
+                .count(),
+            1
+        );
+    }
 }

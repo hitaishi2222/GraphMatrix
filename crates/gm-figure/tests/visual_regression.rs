@@ -1,0 +1,845 @@
+//! Deterministic SVG export fixtures covering every plot style, graph layout,
+//! theme, axis scale and annotation feature. Assertions compare structural
+//! attributes, labels and mapped geometry rather than platform-dependent pixels.
+
+use gm_bridge::{Annotation, Figure, FigurePanel, Plot, PlotGrid, RefLine, View3D, demo_snapshot};
+use gm_figure::layout::{figure_style, uses_panels};
+use gm_figure::marks::cmap_color;
+use gm_figure::{FigureLayout, SvgOptions, figure_svg, render_math};
+
+const SVG_DARK: &str = "112233";
+const SVG_LIGHT: &str = "445566";
+
+fn base_figure() -> Figure {
+    let mut fig = demo_snapshot().figure;
+    fig.graph_type = "simple".into();
+    fig.layout_rows = 1;
+    fig.layout_cols = 1;
+    fig.panel_gap_x = 12.0;
+    fig.panel_gap_y = 12.0;
+    fig.panels.clear();
+    fig.plots.clear();
+    fig.reflines.clear();
+    fig.legend.clear();
+    fig.show_legend = false;
+    fig.show_title = false;
+    fig.show_subtitle = false;
+    fig.title.clear();
+    fig.subtitle.clear();
+    fig.x_label = "X (s)".into();
+    fig.y_label = "Y (a.u.)".into();
+    fig.y2_label.clear();
+    fig.x_scale = "Linear".into();
+    fig.y_scale = "Linear".into();
+    fig.x_range = [0.0, 10.0];
+    fig.y_range = [0.0, 10.0];
+    fig.x_tick_count = 0;
+    fig.y_tick_count = 0;
+    fig.show_grid = false;
+    fig.show_x_axis = true;
+    fig.show_y_axis = true;
+    fig.tick_direction = "out".into();
+    fig.axis_style = "l".into();
+    fig.axis_color.clear();
+    fig.axis_width = 1.4;
+    fig.show_minor_ticks = false;
+    fig.journal = "Default".into();
+    fig.plot_theme.clear();
+    fig.paper_label = "Light · 180 × 120 mm".into();
+    fig.width_mm = 180.0;
+    fig.height_mm = 120.0;
+    fig.dpi = 300;
+    fig.annotation = Annotation {
+        text: String::new(),
+        x: 5.0,
+        y: 5.0,
+        size: 11.0,
+        bold: false,
+        leader: false,
+        color: "18222F".into(),
+        leader_x: 5.0,
+        leader_y: 5.0,
+    };
+    fig.view3d = View3D::default();
+    fig.hover.active = false;
+    fig
+}
+
+fn svg(fig: &Figure) -> String {
+    figure_svg(fig, &SvgOptions::default())
+}
+
+fn svg_transparent(fig: &Figure) -> String {
+    figure_svg(fig, &SvgOptions { transparent: true })
+}
+
+fn plot(style_kind: &str, color: &str, points: Vec<[f64; 2]>) -> Plot {
+    Plot {
+        name: style_kind.into(),
+        style_kind: style_kind.into(),
+        legend: style_kind.into(),
+        color: color.into(),
+        points,
+        ..Plot::default()
+    }
+}
+
+fn grid_3x3() -> PlotGrid {
+    PlotGrid {
+        x: vec![0.0, 5.0, 10.0],
+        y: vec![0.0, 5.0, 10.0],
+        z: vec![
+            Some(0.0),
+            Some(2.0),
+            Some(4.0),
+            Some(1.0),
+            Some(5.0),
+            Some(3.0),
+            Some(2.0),
+            Some(6.0),
+            Some(10.0),
+        ],
+    }
+}
+
+fn panel(x_label: &str, y_label: &str) -> FigurePanel {
+    FigurePanel {
+        x_label: x_label.into(),
+        y_label: y_label.into(),
+        x_range: [0.0, 10.0],
+        y_range: [0.0, 10.0],
+        show_x_axis: true,
+        show_y_axis: true,
+        show_legend: false,
+        ..FigurePanel::default()
+    }
+}
+
+#[test]
+fn line_style_emits_polyline_through_mapped_points() {
+    let mut fig = base_figure();
+    let points = vec![[0.0, 0.0], [5.0, 5.0], [10.0, 10.0]];
+    fig.plots = vec![plot("line", SVG_DARK, points.clone())];
+    let layout = FigureLayout::compute(&fig);
+    let out = svg(&fig);
+    assert_eq!(out.matches(&format!("stroke=\"#{SVG_DARK}\"")).count(), 1);
+    assert!(out.contains("stroke-width=\"2.00\""));
+    for (index, point) in points.iter().enumerate() {
+        let (x, y) = layout.map(point[0], point[1]);
+        let token = format!("{} {x:.2} {y:.2}", if index == 0 { "M" } else { "L" });
+        assert!(out.contains(&token), "missing path token {token}");
+    }
+    assert!(!out.contains("<polygon"));
+}
+
+#[test]
+fn scatter_style_emits_one_filled_marker_per_point_without_line() {
+    let mut fig = base_figure();
+    fig.plots = vec![Plot {
+        symbol: "o".into(),
+        ..plot(
+            "scatter",
+            SVG_DARK,
+            vec![[1.0, 2.0], [5.0, 6.0], [9.0, 3.0]],
+        )
+    }];
+    let out = svg(&fig);
+    assert_eq!(out.matches("<polygon").count(), 3);
+    assert_eq!(out.matches(&format!("fill=\"#{SVG_DARK}\"")).count(), 3);
+    assert!(!out.contains("<path"));
+}
+
+#[test]
+fn line_plus_symbol_style_emits_both_path_and_markers() {
+    let mut fig = base_figure();
+    let points = vec![[0.0, 2.0], [4.0, 6.0], [8.0, 3.0]];
+    fig.plots = vec![Plot {
+        symbol: "s".into(),
+        ..plot("line+symbol", SVG_DARK, points.clone())
+    }];
+    let out = svg(&fig);
+    assert!(out.contains("<path d=\"M "));
+    assert_eq!(out.matches("<polygon").count(), points.len());
+    assert_eq!(
+        out.matches(&format!(
+            "stroke=\"#{SVG_DARK}\" stroke-width=\"1.0\" stroke-linejoin=\"round\""
+        ))
+        .count(),
+        points.len()
+    );
+    assert!(out.contains("<path"));
+}
+
+#[test]
+fn bar_style_emits_one_baseline_anchored_rect_per_point() {
+    let mut fig = base_figure();
+    let points = vec![[1.0, 4.0], [5.0, 7.0], [9.0, 2.0]];
+    fig.plots = vec![plot("bar", SVG_DARK, points.clone())];
+    let layout = FigureLayout::compute(&fig);
+    let out = svg(&fig);
+    assert_eq!(
+        out.matches(&format!("fill=\"#{SVG_DARK}\" fill-opacity=\"1.000\""))
+            .count(),
+        points.len()
+    );
+    let width = (layout.plot.w / points.len() as f32 * 0.72).clamp(2.0, 42.0);
+    let baseline = layout.map_y(0.0).clamp(layout.plot.y, layout.plot.bottom());
+    let (x, y) = layout.map(points[0][0], points[0][1]);
+    let top = y.min(baseline);
+    let height = (baseline - y).abs().max(1.0);
+    assert!(out.contains(&format!(
+        "<rect x=\"{:.2}\" y=\"{:.2}\" width=\"{width:.2}\" height=\"{height:.2}\" fill=\"#{SVG_DARK}\"",
+        x - width * 0.5,
+        top
+    )));
+}
+
+#[test]
+fn area_style_emits_translucent_fill_polygon_and_stroke() {
+    let mut fig = base_figure();
+    let points = vec![[0.0, 2.0], [5.0, 8.0], [10.0, 3.0]];
+    fig.plots = vec![plot("area", SVG_DARK, points)];
+    let layout = FigureLayout::compute(&fig);
+    let out = svg(&fig);
+    assert!(out.contains(&format!(
+        "<polygon points=\"{:.2},{:.2}",
+        layout.map_x(0.0),
+        layout.map_y(0.0)
+    )));
+    assert!(out.contains(&format!("fill=\"#{SVG_DARK}\" fill-opacity=\"0.149\"")));
+    assert!(out.contains(&format!(
+        "stroke=\"#{SVG_DARK}\" stroke-opacity=\"1.000\" stroke-width=\"2.00\""
+    )));
+}
+
+#[test]
+fn step_style_emits_midpoint_staircase_path() {
+    let mut fig = base_figure();
+    let points = vec![[0.0, 0.0], [4.0, 4.0], [10.0, 2.0]];
+    fig.plots = vec![plot("step", SVG_DARK, points)];
+    let layout = FigureLayout::compute(&fig);
+    let out = svg(&fig);
+    assert_eq!(out.matches(" L ").count(), 6);
+    let mid_x = layout.map_x(2.0);
+    let y0 = layout.map_y(0.0);
+    let y1 = layout.map_y(4.0);
+    assert!(out.contains(&format!("L {mid_x:.2} {y0:.2}")));
+    assert!(out.contains(&format!("L {mid_x:.2} {y1:.2}")));
+}
+
+#[test]
+fn errorbar_style_emits_series_markers_and_capped_xy_bars() {
+    let mut fig = base_figure();
+    let points = vec![[1.0, 3.0], [5.0, 6.0], [9.0, 4.0]];
+    fig.plots = vec![Plot {
+        symbol: "o".into(),
+        yerr: vec![0.5, 0.8, 0.6],
+        xerr: vec![0.2, 0.2, 0.2],
+        ..plot("errorbar", SVG_DARK, points.clone())
+    }];
+    let layout = FigureLayout::compute(&fig);
+    let out = svg(&fig);
+    assert_eq!(out.matches("<polygon").count(), points.len());
+    assert_eq!(
+        out.matches(&format!(
+            "stroke=\"#{SVG_DARK}\" stroke-opacity=\"1.000\" stroke-width=\""
+        ))
+        .count(),
+        1 + 6 * points.len()
+    );
+    let (x, y_top) = layout.map(points[0][0], points[0][1] - 0.5);
+    let (_, y_bottom) = layout.map(points[0][0], points[0][1] + 0.5);
+    assert!(out.contains(&format!("M {x:.2} {y_top:.2} L {x:.2} {y_bottom:.2}")));
+}
+
+#[test]
+fn color_mapped_scatter_uses_cmap_colors_for_markers_and_colorbar() {
+    let mut fig = base_figure();
+    fig.plots = vec![Plot {
+        symbol: "o".into(),
+        cmap: "plasma".into(),
+        z: vec![0.0, 5.0, 10.0],
+        z_label: "Intensity".into(),
+        ..plot(
+            "color-mapped scatter",
+            SVG_DARK,
+            vec![[1.0, 2.0], [5.0, 6.0], [9.0, 3.0]],
+        )
+    }];
+    let layout = FigureLayout::compute(&fig);
+    assert!(layout.has_colorbar);
+    assert_eq!(layout.colorbar_range, [0.0, 10.0]);
+    let out = svg(&fig);
+    assert_eq!(out.matches("<polygon").count(), 3);
+    let low = format!("#{:06X}", cmap_color("plasma", 0.0));
+    let high = format!("#{:06X}", cmap_color("plasma", 1.0));
+    assert_eq!(out.matches(&format!("fill=\"{low}\"")).count(), 1);
+    assert_eq!(out.matches(&format!("fill=\"{high}\"")).count(), 1);
+    assert!(out.contains("Intensity"));
+    assert!(out.matches("<rect").count() >= 64);
+}
+
+#[test]
+fn heatmap_style_emits_grid_cells_and_colorbar() {
+    let mut fig = base_figure();
+    fig.plots = vec![Plot {
+        cmap: "viridis".into(),
+        z_label: "Temp".into(),
+        grid: Some(grid_3x3()),
+        ..plot("heatmap", SVG_DARK, Vec::new())
+    }];
+    let layout = FigureLayout::compute(&fig);
+    assert!(layout.has_colorbar);
+    assert_eq!(layout.colorbar_range, [0.0, 10.0]);
+    let out = svg(&fig);
+    let low = format!("#{:06X}", cmap_color("viridis", 0.0));
+    let high = format!("#{:06X}", cmap_color("viridis", 1.0));
+    assert!(out.contains(&format!("fill=\"{low}\"")));
+    assert!(out.contains(&format!("fill=\"{high}\"")));
+    assert!(out.contains("Temp"));
+    // 3×3 cells + 64 colorbar steps + colorbar border + paper background.
+    assert!(out.matches("<rect").count() >= 9 + 64 + 2);
+}
+
+#[test]
+fn contour_style_emits_heatmap_cells_plus_iso_lines() {
+    let mut fig = base_figure();
+    fig.plots = vec![Plot {
+        cmap: "viridis".into(),
+        z_label: "Level".into(),
+        grid: Some(grid_3x3()),
+        ..plot("contour", SVG_DARK, Vec::new())
+    }];
+    let out = svg(&fig);
+    assert!(out.contains("Level"));
+    assert!(out.matches("<rect").count() >= 9 + 64 + 2);
+    let iso = out
+        .matches("stroke=\"#000000\" stroke-opacity=\"0.400\" stroke-width=\"0.70\"")
+        .count();
+    assert!(iso > 0, "contour overlay should emit iso-line paths");
+}
+
+#[test]
+fn three_d_scatter_style_emits_projected_markers_and_cube_axes() {
+    let mut fig = base_figure();
+    fig.plots = vec![Plot {
+        symbol: "o".into(),
+        cmap: "viridis".into(),
+        z: vec![0.0, 1.0, 2.0, 3.0],
+        ..plot(
+            "3d scatter",
+            SVG_DARK,
+            vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]],
+        )
+    }];
+    let layout = FigureLayout::compute(&fig);
+    assert!(!layout.has_colorbar);
+    let out = svg(&fig);
+    assert_eq!(
+        out.matches("stroke=\"#4C5B6D\" stroke-opacity=\"0.502\" stroke-width=\"0.80\"")
+            .count(),
+        12
+    );
+    assert_eq!(out.matches("<polygon").count(), 4);
+    let low = format!("#{:06X}", cmap_color("viridis", 0.0));
+    let high = format!("#{:06X}", cmap_color("viridis", 1.0));
+    assert_eq!(out.matches(&format!("fill=\"{low}\"")).count(), 1);
+    assert_eq!(out.matches(&format!("fill=\"{high}\"")).count(), 1);
+    assert!(!out.contains("X (s)"));
+    assert!(!out.contains("Y (a.u.)"));
+    assert!(!out.contains("rotate(-90"));
+}
+
+#[test]
+fn three_d_surface_style_emits_surface_grid_and_colorbar() {
+    let mut fig = base_figure();
+    let grid = PlotGrid {
+        x: vec![0.0, 1.0, 2.0, 3.0],
+        y: vec![0.0, 1.0, 2.0, 3.0],
+        z: (0..16)
+            .map(|index| Some(((index % 4) as f64) * ((index / 4) as f64)))
+            .collect(),
+    };
+    fig.plots = vec![Plot {
+        cmap: "viridis".into(),
+        z_label: "Height".into(),
+        grid: Some(grid),
+        ..plot("3d surface", SVG_DARK, Vec::new())
+    }];
+    let layout = FigureLayout::compute(&fig);
+    assert!(layout.has_colorbar);
+    let out = svg(&fig);
+    assert!(out.contains("Height"));
+    assert_eq!(
+        out.matches("stroke=\"#4C5B6D\" stroke-opacity=\"0.502\" stroke-width=\"0.80\"")
+            .count(),
+        12
+    );
+    assert_eq!(out.matches("<path ").count(), 20);
+    assert_eq!(
+        out.matches("stroke-opacity=\"1.000\" stroke-width=\"")
+            .count(),
+        8
+    );
+    assert!(!out.contains("<polygon"));
+}
+
+#[test]
+fn simple_layout_emits_single_panel() {
+    let mut fig = base_figure();
+    fig.plots = vec![plot("line", SVG_DARK, vec![[0.0, 0.0], [10.0, 10.0]])];
+    let layout = FigureLayout::compute(&fig);
+    assert_eq!(layout.panels.len(), 1);
+    assert!(!uses_panels(&fig));
+    let out = svg(&fig);
+    assert_eq!(out.matches("<clipPath").count(), 1);
+    assert!(out.contains("id=\"plot-clip-0\""));
+    assert!(!out.contains("plot-clip-1"));
+    assert!(out.contains("X (s)"));
+    assert!(out.contains("Y (a.u.)"));
+    assert_eq!(layout.paper.w, 660.0);
+    assert_eq!(layout.paper.h, 440.0);
+}
+
+#[test]
+fn stack_layout_tiles_two_panels_with_shared_x() {
+    let mut fig = base_figure();
+    fig.graph_type = "stack".into();
+    fig.layout_rows = 2;
+    fig.layout_cols = 1;
+    let mut bottom = panel("Time (s)", "Bottom signal");
+    bottom.show_x_axis = false;
+    bottom.y_range = [0.0, 1.0];
+    let mut top = panel("Time (s)", "Top signal");
+    top.y_range = [1.0, 2.0];
+    fig.panels = vec![bottom, top];
+    fig.plots = vec![
+        plot("line", SVG_DARK, vec![[0.0, 0.0], [10.0, 1.0]]),
+        Plot {
+            panel: 1,
+            ..plot("line", SVG_LIGHT, vec![[0.0, 1.0], [10.0, 2.0]])
+        },
+    ];
+    assert!(uses_panels(&fig));
+    let layout = FigureLayout::compute(&fig);
+    assert_eq!(layout.panels.len(), 2);
+    assert!(!layout.panels[0].show_x_axis);
+    assert!(layout.panels[1].show_x_axis);
+    assert_eq!(layout.panels[0].plot.x, layout.panels[1].plot.x);
+    assert_eq!(layout.panels[0].plot.w, layout.panels[1].plot.w);
+    assert!(layout.panels[0].plot.bottom() < layout.panels[1].plot.y);
+    assert_eq!(layout.panels[0].x_range, layout.panels[1].x_range);
+    let out = svg(&fig);
+    assert!(out.contains("plot-clip-0") && out.contains("plot-clip-1"));
+    assert!(out.contains("Bottom signal") && out.contains("Top signal"));
+    assert!(out.contains(&format!("stroke=\"#{SVG_DARK}\"")));
+    assert!(out.contains(&format!("stroke=\"#{SVG_LIGHT}\"")));
+    assert_eq!(out.matches(">Time (s)</text>").count(), 1);
+}
+
+#[test]
+fn stack_line_layout_suppresses_y_label() {
+    let mut fig = base_figure();
+    fig.graph_type = "stack-line".into();
+    fig.x_label = "Time (s)".into();
+    fig.y_label = "Amplitude (a.u.)".into();
+    fig.plots = vec![plot("line", SVG_DARK, vec![[0.0, 2.0], [10.0, 8.0]])];
+    assert!(!uses_panels(&fig));
+    let layout = FigureLayout::compute(&fig);
+    assert_eq!(layout.panels.len(), 1);
+    let out = svg(&fig);
+    assert!(out.contains("Time (s)"));
+    assert!(!out.contains("Amplitude (a.u.)"));
+    assert!(out.contains(&format!("stroke=\"#{SVG_DARK}\"")));
+}
+
+#[test]
+fn double_y_layout_maps_right_series_to_y2_axis() {
+    let mut fig = base_figure();
+    fig.graph_type = "double-y".into();
+    fig.x_label = "Time (s)".into();
+    fig.y_label = "Left axis".into();
+    fig.y_range = [0.0, 10.0];
+    let mut meta = panel("Time (s)", "Left axis");
+    meta.has_y2 = true;
+    meta.y2_range = [100.0, 200.0];
+    meta.y2_label = "Phase (deg)".into();
+    fig.panels = vec![meta];
+    fig.plots = vec![
+        plot("line", SVG_DARK, vec![[0.0, 0.0], [10.0, 10.0]]),
+        Plot {
+            y_axis: "right".into(),
+            ..plot("line", SVG_LIGHT, vec![[0.0, 100.0], [10.0, 200.0]])
+        },
+    ];
+    let layout = FigureLayout::compute(&fig);
+    assert_eq!(layout.panels.len(), 1);
+    assert!(layout.has_y2);
+    assert_eq!(layout.plot.w, 482.0);
+    let out = svg(&fig);
+    assert!(out.contains("Left axis"));
+    assert!(out.contains("Phase (deg)"));
+    let (x0, y0) = (layout.map_x(0.0), layout.map_y2(100.0));
+    let (x1, y1) = (layout.map_x(10.0), layout.map_y2(200.0));
+    assert!(out.contains(&format!("M {x0:.2} {y0:.2} L {x1:.2} {y1:.2}")));
+    assert!((y0 - layout.plot.bottom()).abs() < 0.01);
+    assert!((y1 - layout.plot.y).abs() < 0.01);
+    let first_right_tick = layout.y2_ticks.first().expect("y2 ticks exist").clone();
+    let rendered = render_math(&format!("${}$", first_right_tick.1));
+    assert!(out.contains(&rendered));
+}
+
+#[test]
+fn x_twin_layout_places_two_panels_side_by_side() {
+    let mut fig = base_figure();
+    fig.graph_type = "x-twin".into();
+    fig.layout_rows = 1;
+    fig.layout_cols = 2;
+    let p0 = panel("Frequency (Hz)", "Left axis");
+    let mut p1 = panel("Energy (eV)", "Right axis");
+    p1.x_range = [0.0, 1.0];
+    p1.y_range = [0.0, 1.0];
+    fig.panels = vec![p0, p1];
+    fig.plots = vec![
+        plot("line", SVG_DARK, vec![[0.0, 0.0], [10.0, 10.0]]),
+        Plot {
+            panel: 1,
+            ..plot("line", SVG_LIGHT, vec![[0.0, 0.0], [1.0, 1.0]])
+        },
+    ];
+    let layout = FigureLayout::compute(&fig);
+    assert_eq!(layout.panels.len(), 2);
+    assert_eq!(layout.panels[0].plot.y, layout.panels[1].plot.y);
+    assert_eq!(layout.panels[0].plot.w, layout.panels[1].plot.w);
+    assert!(layout.panels[0].plot.right() < layout.panels[1].plot.x);
+    let out = svg(&fig);
+    assert!(out.contains("Frequency (Hz)"));
+    assert!(out.contains("Energy (eV)"));
+    assert!(out.contains("Left axis"));
+    assert!(!out.contains("Right axis"));
+    assert!(out.contains("plot-clip-0") && out.contains("plot-clip-1"));
+    assert!(out.contains(&format!("stroke=\"#{SVG_DARK}\"")));
+    assert!(out.contains(&format!("stroke=\"#{SVG_LIGHT}\"")));
+}
+
+#[test]
+fn grid_layout_places_four_panels_in_two_by_two() {
+    let mut fig = base_figure();
+    fig.graph_type = "grid".into();
+    fig.layout_rows = 2;
+    fig.layout_cols = 2;
+    fig.panels = vec![
+        panel("X0", "Y0"),
+        panel("X1", "Y1"),
+        panel("X2", "Y2"),
+        panel("X3", "Y3"),
+    ];
+    fig.plots = (0..4)
+        .map(|index| Plot {
+            panel: index,
+            ..plot(
+                "line",
+                [SVG_DARK, SVG_LIGHT, "778899", "AABBCC"][index as usize],
+                vec![[0.0, 0.0], [10.0, 10.0]],
+            )
+        })
+        .collect();
+    let layout = FigureLayout::compute(&fig);
+    assert_eq!(layout.panels.len(), 4);
+    assert_eq!(layout.panels[0].plot.x, layout.panels[2].plot.x);
+    assert_eq!(layout.panels[1].plot.x, layout.panels[3].plot.x);
+    assert_eq!(layout.panels[0].plot.y, layout.panels[1].plot.y);
+    assert_eq!(layout.panels[2].plot.y, layout.panels[3].plot.y);
+    assert!(layout.panels[1].plot.x > layout.panels[0].plot.x);
+    assert!(layout.panels[2].plot.y > layout.panels[0].plot.y);
+    let out = svg(&fig);
+    for index in 0..4 {
+        assert!(out.contains(&format!("id=\"plot-clip-{index}\"")));
+        assert!(out.contains(&format!(">X{index}</text>")));
+        assert!(out.contains(&format!(">Y{index}</text>")));
+    }
+}
+
+#[test]
+fn classic_dark_and_light_plot_themes_swap_svg_colors() {
+    let mut fig = base_figure();
+    fig.show_grid = true;
+    fig.plots = vec![plot("line", SVG_DARK, vec![[0.0, 0.0], [10.0, 10.0]])];
+
+    fig.plot_theme = "plot-classic-light".into();
+    let light_style = figure_style(&fig);
+    assert_eq!(light_style.paper_bg, 0xFFFFFF);
+    assert_eq!(light_style.ink, 0x202124);
+    let light_svg = svg(&fig);
+    assert!(light_svg.contains("width=\"660.00\" height=\"440.00\" rx=\"0.00\" fill=\"#FFFFFF\""));
+    assert!(light_svg.contains("fill=\"#202124\""));
+    assert!(light_svg.contains(&format!("stroke=\"#{:06X}\"", light_style.grid_color)));
+
+    fig.plot_theme = "plot-classic-dark".into();
+    let dark_style = figure_style(&fig);
+    assert_eq!(dark_style.paper_bg, 0x191A1D);
+    assert_eq!(dark_style.ink, 0xD7DAE0);
+    let dark_svg = svg(&fig);
+    assert!(dark_svg.contains("width=\"660.00\" height=\"440.00\" rx=\"0.00\" fill=\"#191A1D\""));
+    assert!(dark_svg.contains("fill=\"#D7DAE0\""));
+    assert!(dark_svg.contains(&format!("stroke=\"#{:06X}\"", dark_style.grid_color)));
+    assert_ne!(light_style.paper_bg, dark_style.paper_bg);
+    assert_ne!(light_style.grid_color, dark_style.grid_color);
+    assert_ne!(light_svg, dark_svg);
+
+    let transparent = svg_transparent(&fig);
+    assert!(transparent.starts_with("<svg "));
+    assert!(
+        !transparent.contains("width=\"660.00\" height=\"440.00\" rx=\"0.00\" fill=\"#191A1D\"")
+    );
+    assert!(transparent.contains("id=\"plot-clip-0\""));
+}
+
+#[test]
+fn paper_label_dark_white_and_light_fallbacks_change_background() {
+    let mut fig = base_figure();
+    fig.plots = vec![plot("line", SVG_DARK, vec![[0.0, 0.0], [10.0, 10.0]])];
+    for (label, expected) in [
+        ("Light · 180 × 120 mm", 0xFCFCF8),
+        ("White · 180 × 120 mm", 0xFFFFFF),
+        ("Dark · 180 × 120 mm", 0x1B232E),
+    ] {
+        fig.paper_label = label.into();
+        let style = figure_style(&fig);
+        assert_eq!(style.paper_bg, expected);
+        let out = svg(&fig);
+        assert!(out.contains(&format!("fill=\"#{expected:06X}\" fill-opacity=\"1.000\"")));
+    }
+}
+
+#[test]
+fn log_axes_map_decades_and_render_superscript_ticks() {
+    let mut fig = base_figure();
+    fig.x_scale = "Log".into();
+    fig.y_scale = "Log".into();
+    fig.x_range = [0.1, 100.0];
+    fig.y_range = [1.0, 1000.0];
+    fig.x_label = "Frequency (Hz)".into();
+    fig.y_label = "Signal (a.u.)".into();
+    let points = vec![[0.1, 1.0], [1.0, 10.0], [10.0, 100.0], [100.0, 1000.0]];
+    fig.plots = vec![plot("line", SVG_DARK, points.clone())];
+    let layout = FigureLayout::compute(&fig);
+    assert!(layout.x_log);
+    assert!(layout.y_log);
+    assert!((layout.map_x(0.1) - layout.plot.x).abs() < 0.01);
+    assert!((layout.map_x(100.0) - layout.plot.right()).abs() < 0.01);
+    assert!((layout.map_x(1.0) - (layout.plot.x + layout.plot.w / 3.0)).abs() < 0.01);
+    assert!((layout.map_y(1.0) - layout.plot.bottom()).abs() < 0.01);
+    assert!((layout.map_y(1000.0) - layout.plot.y).abs() < 0.01);
+    assert!((layout.map_y(10.0) - (layout.plot.bottom() - layout.plot.h / 3.0)).abs() < 0.01);
+    let out = svg(&fig);
+    for tick in [&layout.x_ticks, &layout.y_ticks] {
+        assert!(
+            tick.iter()
+                .all(|(value, _)| value.is_finite() && *value > 0.0)
+        );
+        assert!(tick.iter().any(|(_, label)| label.contains("10^")));
+    }
+    let x_ticks: Vec<String> = layout
+        .x_ticks
+        .iter()
+        .map(|(_, label)| render_math(&format!("${label}$")))
+        .collect();
+    assert!(
+        x_ticks
+            .iter()
+            .any(|label| out.contains(&format!(">{label}</text>")))
+    );
+    assert!(out.contains(&render_math("$10^1$")));
+    let (x0, y0) = layout.map(points[0][0], points[0][1]);
+    let (x1, y1) = layout.map(points[1][0], points[1][1]);
+    assert!(out.contains(&format!("M {x0:.2} {y0:.2} L {x1:.2} {y1:.2}")));
+}
+
+#[test]
+fn annotation_renders_math_leader_and_style() {
+    let mut fig = base_figure();
+    fig.plots = vec![plot("line", SVG_DARK, vec![[0.0, 0.0], [10.0, 10.0]])];
+    fig.annotation = Annotation {
+        text: "Peak $alpha$".into(),
+        x: 3.0,
+        y: 7.0,
+        size: 13.0,
+        bold: true,
+        leader: true,
+        color: "D8524F".into(),
+        leader_x: 1.0,
+        leader_y: 9.0,
+    };
+    let layout = FigureLayout::compute(&fig);
+    let out = svg(&fig);
+    let expected_text = render_math("Peak $alpha$");
+    assert!(out.contains(&format!(
+        "font-size=\"13.00\" font-weight=\"700\" fill=\"#D8524F\" text-anchor=\"middle\">{expected_text}</text>"
+    )));
+    let (px, py) = layout.map(1.0, 9.0);
+    assert!(out.contains(&format!(
+        "<circle cx=\"{px:.2}\" cy=\"{py:.2}\" r=\"3.0\" fill=\"#18222F\"/>"
+    )));
+    assert!(out.contains(&format!(
+        "<line x1=\"{px:.2}\" y1=\"{py:.2}\" x2=\"{:.2}\" y2=\"{:.2}\" stroke=\"#4C5B6D\" stroke-width=\"1.0\"/>",
+        layout.annotation.x + 3.0,
+        layout.annotation.y + layout.annotation.h - 3.0
+    )));
+    assert!(layout.hit_annotation(layout.annotation.x + 4.0, layout.annotation.y + 4.0));
+
+    fig.annotation.leader = false;
+    fig.annotation.bold = false;
+    fig.annotation.text = "Plain".into();
+    let plain = svg(&fig);
+    assert!(plain.contains("font-weight=\"600\""));
+    assert!(plain.contains(">Plain</text>"));
+    assert!(!plain.contains("r=\"3.0\""));
+}
+
+#[test]
+fn reference_lines_render_dashed_axes_and_in_range_labels() {
+    let mut fig = base_figure();
+    fig.plots = vec![plot("line", SVG_DARK, vec![[0.0, 0.0], [10.0, 10.0]])];
+    fig.reflines = vec![
+        RefLine {
+            axis: "h".into(),
+            value: 5.5,
+            label: "threshold 0.5".into(),
+        },
+        RefLine {
+            axis: "v".into(),
+            value: 3.0,
+            label: "x cutoff".into(),
+        },
+        RefLine {
+            axis: "h".into(),
+            value: 50.0,
+            label: "outside".into(),
+        },
+    ];
+    let layout = FigureLayout::compute(&fig);
+    let out = svg(&fig);
+    let dash = "stroke=\"#4C5B6D\" stroke-width=\"1.1\" stroke-dasharray=\"4 4\"";
+    assert_eq!(out.matches(dash).count(), 3);
+    let y = layout.map(0.0, 5.5).1;
+    assert!(out.contains(&format!(
+        "x1=\"{:.2}\" y1=\"{y:.2}\" x2=\"{:.2}\" y2=\"{y:.2}\" {dash}",
+        layout.plot.x,
+        layout.plot.right()
+    )));
+    let x = layout.map_x(3.0);
+    assert!(out.contains(&format!(
+        "x1=\"{x:.2}\" y1=\"{:.2}\" x2=\"{x:.2}\" y2=\"{:.2}\" {dash}",
+        layout.plot.y,
+        layout.plot.bottom()
+    )));
+    assert!(out.contains(">threshold 0.5</text>"));
+    assert!(out.contains(">x cutoff</text>"));
+    assert!(!out.contains(">outside</text>"));
+}
+
+#[test]
+fn legend_swatches_reflect_plot_style_and_skip_hidden_series() {
+    let mut fig = base_figure();
+    fig.show_legend = true;
+    fig.legend_border = true;
+    fig.legend_bg_opacity = 0.8;
+    fig.plots = vec![
+        Plot {
+            symbol: "o".into(),
+            ..plot("line+symbol", SVG_DARK, vec![[0.0, 0.0], [10.0, 10.0]])
+        },
+        {
+            let mut bar = plot("bar", SVG_LIGHT, vec![[1.0, 2.0], [2.0, 3.0]]);
+            bar.legend = "Bar series".into();
+            bar
+        },
+        {
+            let mut scatter = plot("scatter", "778899", vec![[3.0, 4.0], [4.0, 5.0]]);
+            scatter.symbol = "o".into();
+            scatter.legend = "Scatter series".into();
+            scatter
+        },
+        {
+            let mut hidden = plot("line", "AABBCC", vec![[0.0, 1.0], [1.0, 2.0]]);
+            hidden.hidden = true;
+            hidden.legend = "Hidden series".into();
+            hidden
+        },
+    ];
+    let out = svg(&fig);
+    assert!(out.contains("rx=\"2.0\" fill=\"#FCFCF8\" fill-opacity=\"0.800\" stroke=\"#E7ECF1\""));
+    assert!(out.contains(">Fit</text>") || out.contains(">line+symbol</text>"));
+    assert!(out.contains(">Bar series</text>"));
+    assert!(out.contains(">Scatter series</text>"));
+    assert!(!out.contains(">Hidden series</text>"));
+    assert!(out.contains(&format!("stroke=\"#{SVG_DARK}\" stroke-width=\"2.0\"")));
+    assert!(out.contains(&format!(
+        "width=\"20.00\" height=\"{:.2}\" fill=\"#{SVG_LIGHT}\" fill-opacity=\"0.9\"",
+        10.0 * 1.75 * 0.56
+    )));
+    assert!(out.contains("fill=\"#778899\" stroke=\"#778899\" stroke-width=\"1.0\""));
+}
+
+#[test]
+fn title_subtitle_labels_render_math_and_escape_xml() {
+    let mut fig = base_figure();
+    fig.show_title = true;
+    fig.title = "Damped & <Peak>".into();
+    fig.show_subtitle = true;
+    fig.subtitle = "Run 1 · $alpha$".into();
+    fig.x_label = "$mu m$".into();
+    fig.y_label = "Signal $mu$V".into();
+    fig.plots = vec![plot("line", SVG_DARK, vec![[0.0, 0.0], [10.0, 10.0]])];
+    let out = svg(&fig);
+    assert!(out.contains("Damped &amp; &lt;Peak&gt;"));
+    assert!(out.contains("Run 1 · α"));
+    assert!(out.contains(">μm</text>"));
+    assert!(out.contains(">Signal μV</text>"));
+    assert!(!out.contains("<Peak>"));
+}
+
+#[test]
+fn three_d_views_change_projection_while_keeping_scene_structure() {
+    let mut fig = base_figure();
+    fig.plots = vec![Plot {
+        symbol: "o".into(),
+        cmap: "viridis".into(),
+        z: vec![0.0, 1.0, 2.0, 3.0],
+        ..plot(
+            "3d scatter",
+            SVG_DARK,
+            vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]],
+        )
+    }];
+    let default_svg = svg(&fig);
+    assert_eq!(default_svg.matches("<polygon").count(), 4);
+    assert_eq!(default_svg.matches("stroke-opacity=\"0.502\"").count(), 12);
+
+    for view in [
+        View3D {
+            azimuth: 25.0,
+            ..View3D::default()
+        },
+        View3D {
+            elevation: 65.0,
+            ..View3D::default()
+        },
+        View3D {
+            zoom: 1.5,
+            ..View3D::default()
+        },
+        View3D {
+            pan_x: 0.12,
+            pan_y: -0.08,
+            ..View3D::default()
+        },
+    ] {
+        fig.view3d = view;
+        let other = svg(&fig);
+        assert_ne!(other, default_svg);
+        assert_eq!(other.matches("<polygon").count(), 4);
+        assert_eq!(other.matches("stroke-opacity=\"0.502\"").count(), 12);
+    }
+}

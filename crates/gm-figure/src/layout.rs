@@ -126,12 +126,7 @@ pub fn resolve_plot_theme(theme_id: &str) -> (u32, u32, f32) {
 pub fn figure_style(fig: &Figure) -> FigureStyle {
     let (paper_bg, ink, ink_secondary, grid_color) = if !fig.plot_theme.trim().is_empty() {
         let (bg, fg, alpha) = resolve_plot_theme(&fig.plot_theme);
-        (
-            bg,
-            fg,
-            blend_hex(fg, bg, 0.55),
-            blend_hex(fg, bg, alpha),
-        )
+        (bg, fg, blend_hex(fg, bg, 0.55), blend_hex(fg, bg, alpha))
     } else {
         let paper = fig.paper_label.to_lowercase();
         let dark_paper = paper.contains("dark");
@@ -308,9 +303,7 @@ pub fn uses_panels(fig: &Figure) -> bool {
     let rows = fig.layout_rows.max(1);
     let cols = fig.layout_cols.max(1);
     let kind = fig.graph_type.trim().to_ascii_lowercase();
-    fig.panels.len() > 1
-        && rows * cols > 1
-        && matches!(kind.as_str(), "stack" | "x-twin" | "grid")
+    fig.panels.len() > 1 && rows * cols > 1 && matches!(kind.as_str(), "stack" | "x-twin" | "grid")
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -420,8 +413,31 @@ impl FigureLayout {
         } else {
             (1, 1)
         };
-        let gap_x = 12.0 * sx;
-        let gap_y = 12.0 * sy;
+        // Panel gaps are percentages of a cell, matching the Python layout.
+        let gap_x_pct = ((fig.panel_gap_x.max(0.0) as f32) / 100.0).min(0.9);
+        let gap_y_pct = ((fig.panel_gap_y.max(0.0) as f32) / 100.0).min(0.9);
+        let base_cell_w = if cols > 1 {
+            ((area.w - gap_x_pct * area.w * (cols as f32 - 1.0) / cols as f32) / cols as f32)
+                .max(24.0)
+        } else {
+            area.w
+        };
+        let base_cell_h = if rows > 1 {
+            ((area.h - gap_y_pct * area.h * (rows as f32 - 1.0) / rows as f32) / rows as f32)
+                .max(24.0)
+        } else {
+            area.h
+        };
+        let gap_x = if cols > 1 {
+            gap_x_pct * base_cell_w
+        } else {
+            0.0
+        };
+        let gap_y = if rows > 1 {
+            gap_y_pct * base_cell_h
+        } else {
+            0.0
+        };
         // Reserve a per-cell left gutter for Y tick labels/label when there is
         // more than one column, and a bottom gutter for X tick labels/label
         // when rows share the page. Export uses constrained layout for the
@@ -434,7 +450,11 @@ impl FigureLayout {
         } else {
             area.w
         };
-        let slot_w = if cols > 1 { cell_w + inner_left } else { area.w };
+        let slot_w = if cols > 1 {
+            cell_w + inner_left
+        } else {
+            area.w
+        };
         let cell_h = if rows > 1 {
             let usable = (area.h - gap_y * (rows as f32 - 1.0)).max(28.0);
             (usable / rows as f32).max(28.0)
@@ -444,9 +464,10 @@ impl FigureLayout {
         let mut panels: Vec<PanelLayout> = Vec::with_capacity(panel_count);
         for index in 0..panel_count {
             let meta = fig.panels.get(index);
-            let panel_has_right = fig.plots.iter().any(|p| {
-                p.panel as usize == index && p.y_axis.eq_ignore_ascii_case("right")
-            });
+            let panel_has_right = fig
+                .plots
+                .iter()
+                .any(|p| p.panel as usize == index && p.y_axis.eq_ignore_ascii_case("right"));
             let (x_range, y_range, y2_range, x_scale, y_scale, has_y2, show_x_axis, show_y_axis) =
                 if multi {
                     if let Some(panel) = meta {
@@ -894,7 +915,7 @@ fn format_log_tick(value: f64) -> String {
     let exp = value.log10();
     if (exp - exp.round()).abs() < 1e-6 {
         format!("10^{}", exp.round() as i32)
-    } else if value >= 0.01 && value < 100000.0 {
+    } else if (0.01..100000.0).contains(&value) {
         let text = format!("{value:.3}");
         text.trim_end_matches('0').trim_end_matches('.').to_string()
     } else {
@@ -1038,11 +1059,13 @@ mod tests {
         fig.graph_type = "stack".into();
         fig.layout_rows = 2;
         fig.layout_cols = 1;
-        let mut bottom = gm_bridge::FigurePanel::default();
-        bottom.name = "Layer 1".into();
-        bottom.x_range = fig.x_range;
-        bottom.y_range = [0.0, 1.0];
-        bottom.show_x_axis = false;
+        let bottom = gm_bridge::FigurePanel {
+            name: "Layer 1".into(),
+            x_range: fig.x_range,
+            y_range: [0.0, 1.0],
+            show_x_axis: false,
+            ..Default::default()
+        };
         let mut top = bottom.clone();
         top.name = "Layer 2".into();
         top.y_range = [1.0, 2.0];
@@ -1059,10 +1082,7 @@ mod tests {
         assert_eq!(first.plot.x, second.plot.x);
         assert_eq!(first.plot.w, second.plot.w);
         assert_eq!(first.x_range, second.x_range);
-        let svg = crate::figure_svg(
-            &snap.figure,
-            &crate::SvgOptions::default(),
-        );
+        let svg = crate::figure_svg(&snap.figure, &crate::SvgOptions::default());
         assert!(svg.contains("plot-clip-0") && svg.contains("plot-clip-1"));
     }
 
@@ -1159,7 +1179,11 @@ mod tests {
         assert!(values.contains(&0.1) || values.contains(&1.0));
         assert!(values.contains(&10.0));
         let labels: Vec<&str> = layout.x_ticks.iter().map(|(_, l)| l.as_str()).collect();
-        assert!(labels.iter().any(|l| l.contains("10^") || *l == "1" || *l == "10"));
+        assert!(
+            labels
+                .iter()
+                .any(|l| l.contains("10^") || *l == "1" || *l == "10")
+        );
     }
 
     #[test]
@@ -1225,16 +1249,15 @@ mod tests {
         assert_eq!(line_style_label("double-dash"), "Double dashed");
         for (token, _) in LINE_STYLE_OPTIONS {
             if token != "solid" {
-                assert!(line_style_dashes(token).is_some(), "{token} needs a pattern");
+                assert!(
+                    line_style_dashes(token).is_some(),
+                    "{token} needs a pattern"
+                );
             }
         }
-        assert_ne!(
-            line_style_dashes("dash"),
-            line_style_dashes("double-dash")
-        );
+        assert_ne!(line_style_dashes("dash"), line_style_dashes("double-dash"));
     }
 }
-
 
 #[cfg(test)]
 mod explicit_tick_tests {

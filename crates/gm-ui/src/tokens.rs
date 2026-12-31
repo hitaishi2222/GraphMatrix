@@ -385,3 +385,178 @@ pub fn tracked(text: &str) -> String {
         .trim_end()
         .to_string()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    static ZOOM_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    struct ZoomRestore;
+
+    impl Drop for ZoomRestore {
+        fn drop(&mut self) {
+            UI_ZOOM_PERCENT.store(100, Ordering::Relaxed);
+        }
+    }
+
+    #[test]
+    fn theme_dark_and_light_expose_expected_palettes() {
+        assert_eq!(Theme::dark(), Theme { light: false });
+        assert_eq!(Theme::light(), Theme { light: true });
+        assert_eq!(Theme::new(true), Theme::light());
+        assert_eq!(Theme::new(false), Theme::dark());
+        assert_eq!(Theme::dark().p().accent, DARK.accent);
+        assert_eq!(Theme::dark().p().paper_grid, DARK.paper_grid);
+        assert_eq!(Theme::light().p().accent, LIGHT.accent);
+        assert_eq!(Theme::light().p().paper_grid, LIGHT.paper_grid);
+
+        for (theme, palette) in [(Theme::dark(), &DARK), (Theme::light(), &LIGHT)] {
+            assert_eq!(theme.bg_base(), rgb(palette.bg_base));
+            assert_eq!(theme.bg_chrome(), rgb(palette.bg_chrome));
+            assert_eq!(theme.bg_panel(), rgb(palette.bg_panel));
+            assert_eq!(theme.bg_input(), rgb(palette.bg_input));
+            assert_eq!(theme.bg_elevated(), rgb(palette.bg_elevated));
+            assert_eq!(theme.bg_popover(), rgb(palette.bg_popover));
+            assert_eq!(theme.bg_card(), rgb(palette.bg_card));
+            assert_eq!(theme.bg_workspace(), rgb(palette.bg_workspace));
+            assert_eq!(theme.bg_cell(), rgb(palette.bg_cell));
+            assert_eq!(theme.bg_row_header(), rgb(palette.bg_row_header));
+            assert_eq!(theme.bg_column_header(), rgb(palette.bg_column_header));
+            assert_eq!(theme.bg_selection_row(), rgb(palette.bg_selection_row));
+            assert_eq!(theme.bg_selection_tint(), rgb(palette.bg_selection_tint));
+            assert_eq!(theme.bg_hover(), rgb(palette.bg_hover));
+            assert_eq!(theme.bg_selected_cell(), rgb(palette.bg_selected_cell));
+            assert_eq!(theme.border_subtle(), rgb(palette.border_subtle));
+            assert_eq!(theme.border_strong(), rgb(palette.border_strong));
+            assert_eq!(theme.text_primary(), rgb(palette.text_primary));
+            assert_eq!(theme.text_secondary(), rgb(palette.text_secondary));
+            assert_eq!(theme.text_tertiary(), rgb(palette.text_tertiary));
+            assert_eq!(theme.text_muted(), rgb(palette.text_muted));
+            assert_eq!(theme.accent(), rgb(palette.accent));
+            assert_eq!(theme.accent_text(), rgb(palette.accent_text));
+            assert_eq!(theme.accent_soft(), rgb(palette.accent_soft));
+            assert_eq!(theme.accent_border(), rgb(palette.accent_border));
+            assert_eq!(theme.on_accent(), rgb(palette.on_accent));
+            assert_eq!(theme.amber(), rgb(palette.amber));
+            assert_eq!(theme.amber_soft(), rgb(palette.amber_soft));
+            assert_eq!(theme.danger(), rgb(palette.danger));
+            assert_eq!(theme.danger_soft(), rgb(palette.danger_soft));
+            assert_eq!(theme.violet(), rgb(palette.violet));
+            assert_eq!(theme.violet_soft(), rgb(palette.violet_soft));
+            assert_eq!(theme.success(), rgb(palette.success));
+            assert_eq!(theme.success_soft(), rgb(palette.success_soft));
+            assert_eq!(theme.canvas_bg(), rgb(palette.canvas_bg));
+            assert_eq!(theme.grid_minor(), rgb(palette.grid_minor));
+            assert_eq!(theme.grid_major(), rgb(palette.grid_major));
+            assert_eq!(theme.scrollbar(), rgb(palette.scrollbar));
+            assert_eq!(theme.code_bg(), rgb(palette.code_bg));
+            assert_eq!(theme.toggle_off(), rgb(palette.toggle_off));
+            assert_eq!(theme.toggle_knob(), rgb(palette.toggle_knob));
+            assert_eq!(theme.paper(), rgb(palette.paper));
+            assert_eq!(theme.ink(), rgb(palette.ink));
+            assert_eq!(theme.ink_secondary(), rgb(palette.ink_secondary));
+            assert_eq!(theme.paper_grid(), rgb(palette.paper_grid));
+        }
+
+        let dark = Theme::dark();
+        let light = Theme::light();
+        assert_ne!(dark.bg_base(), light.bg_base());
+        assert_ne!(dark.bg_panel(), light.bg_panel());
+        assert_ne!(dark.text_primary(), light.text_primary());
+        assert_ne!(dark.accent(), light.accent());
+        assert_ne!(dark.violet(), light.violet());
+        assert_ne!(dark.bg_base(), dark.text_primary());
+        assert_ne!(light.bg_base(), light.text_primary());
+    }
+
+    #[test]
+    fn paper_palette_and_series_roles_are_shared_and_distinct() {
+        assert_eq!(paper::PAPER, 0xFCFCF8);
+        assert_eq!(paper::INK, 0x18222F);
+        assert_eq!(paper::INK_SECONDARY, 0x4C5B6D);
+        assert_eq!(paper::GRID, 0xDCE4ED);
+        assert_eq!(paper::DATA_SIGNAL, 0x0C8C93);
+        assert_eq!(paper::DATA_REFERENCE, 0xD8524F);
+        assert_eq!(paper::DATA_FIT, 0x6B5BE0);
+        assert_eq!(paper::DATA_PEAK, 0xF5B455);
+        assert_eq!(paper::SERIES.len(), 8);
+        let mut unique = paper::SERIES.to_vec();
+        unique.sort_unstable();
+        unique.dedup();
+        assert_eq!(unique.len(), paper::SERIES.len());
+        assert_eq!(paper::SERIES[0], paper::DATA_SIGNAL);
+        assert_eq!(paper::SERIES[1], paper::DATA_REFERENCE);
+        assert_eq!(paper::SERIES[2], paper::DATA_FIT);
+    }
+
+    #[test]
+    fn ui_zoom_clamps_scales_px_and_restores_default() {
+        let _guard = ZOOM_TEST_LOCK.lock().unwrap();
+        let _restore = ZoomRestore;
+        assert_eq!(ui_zoom_percent(), 100);
+        assert_eq!(ui_scale(), 1.0);
+        assert_eq!(px(10.0), gpui::px(10.0));
+
+        set_ui_zoom_percent(150);
+        assert_eq!(ui_zoom_percent(), 150);
+        assert_eq!(ui_scale(), 1.5);
+        assert_eq!(px(10.0), gpui::px(15.0));
+        assert_eq!(px(-4.0), gpui::px(-6.0));
+
+        set_ui_zoom_percent(201);
+        assert_eq!(ui_zoom_percent(), UI_ZOOM_MAX);
+        assert_eq!(ui_scale(), 2.0);
+        assert_eq!(px(10.0), gpui::px(20.0));
+
+        set_ui_zoom_percent(1);
+        assert_eq!(ui_zoom_percent(), UI_ZOOM_MIN);
+        assert_eq!(ui_scale(), 0.5);
+        assert_eq!(px(10.0), gpui::px(5.0));
+
+        set_ui_zoom_percent(50);
+        assert_eq!(ui_zoom_percent(), 50);
+        set_ui_zoom_percent(100);
+        assert_eq!(ui_scale(), 1.0);
+    }
+
+    #[test]
+    fn shell_metrics_radii_and_fonts_are_stable_design_tokens() {
+        assert_eq!(FONT_SANS, "Inter");
+        assert_eq!(FONT_MONO, "JetBrains Mono");
+        assert_eq!(MENU_BAR, 40.0);
+        assert_eq!(TOOLBAR, 46.0);
+        assert_eq!(STATUS_BAR, 26.0);
+        assert_eq!(NAV, 216.0);
+        assert_eq!(INSPECTOR, 308.0);
+        assert_eq!(INSPECTOR_RAIL, 42.0);
+        assert_eq!(CANVAS_TAB_BAR, 36.0);
+        assert_eq!(SHEET_TAB_BAR, 32.0);
+        assert_eq!(DIALOG, 684.0);
+        assert_eq!(RADIUS_XS, 4.0);
+        assert_eq!(RADIUS_SM, 6.0);
+        assert_eq!(RADIUS_MD, 8.0);
+        assert_eq!(RADIUS_LG, 10.0);
+        assert_eq!(RADIUS_XL, 14.0);
+        assert_eq!(UI_ZOOM_MIN, 50);
+        assert_eq!(UI_ZOOM_MAX, 200);
+        assert_eq!(c(0x112233), rgb(0x112233));
+        assert_eq!(weight(600.0), FontWeight(600.0));
+    }
+
+    #[test]
+    fn tracked_simulates_letter_spacing_without_trailing_space() {
+        assert_eq!(tracked(""), "");
+        assert_eq!(tracked("A"), "A");
+        assert_eq!(tracked("AB"), "A\u{200A}B");
+        assert_eq!(
+            tracked("DETECT"),
+            "D\u{200A}E\u{200A}T\u{200A}E\u{200A}C\u{200A}T"
+        );
+        let tracked_text = tracked("PEAKS");
+        assert_eq!(tracked_text.chars().count(), 9);
+        assert!(!tracked_text.ends_with('\u{200A}'));
+        assert!(tracked_text.contains('\u{200A}'));
+    }
+}

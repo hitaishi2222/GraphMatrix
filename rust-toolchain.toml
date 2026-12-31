@@ -1,0 +1,13 @@
+# Pinned Rust toolchain for local development and CI (edition 2024 workspace).
+#
+# Update / MSRV policy:
+#   - 1.95.0 is the minimum supported Rust version (MSRV) for the workspace.
+#   - Bump this file only after the new stable toolchain has been available for
+#     at least four weeks, CI is green on Linux/Windows/macOS, and the change is
+#     recorded in the same PR as any required code fixes.
+#   - CI installs the exact toolchain named here so `cargo fmt`, `cargo clippy
+#     -D warnings`, and tests are reproducible across machines.
+[toolchain]
+channel = "1.95.0"
+components = ["rustfmt", "clippy"]
+profile = "minimal"

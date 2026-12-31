@@ -4,7 +4,9 @@ use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError, channel};
 use std::thread;
 use std::time::Duration;
 
@@ -18,14 +20,17 @@ pub struct BridgeClient {
     rx: Receiver<Value>,
     next_id: u64,
     events: VecDeque<Value>,
+    reader_alive: Arc<AtomicBool>,
+    reader_error: Arc<std::sync::Mutex<Option<String>>>,
+    dead: Option<String>,
 }
 
 fn python_candidates() -> Vec<String> {
     let mut candidates = Vec::new();
-    if let Ok(explicit) = std::env::var("GRAPHMATRIX_PYTHON") {
-        if !explicit.trim().is_empty() {
-            candidates.push(explicit);
-        }
+    if let Ok(explicit) = std::env::var("GRAPHMATRIX_PYTHON")
+        && !explicit.trim().is_empty()
+    {
+        candidates.push(explicit);
     }
     candidates.push("python3".into());
     if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
@@ -69,22 +74,22 @@ fn bundled_bridge_candidates() -> Vec<PathBuf> {
         "graphmatrix-bridge"
     };
     let mut out = Vec::new();
-    if let Ok(explicit) = std::env::var("GRAPHMATRIX_BRIDGE") {
-        if !explicit.trim().is_empty() {
-            out.push(PathBuf::from(explicit));
-        }
+    if let Ok(explicit) = std::env::var("GRAPHMATRIX_BRIDGE")
+        && !explicit.trim().is_empty()
+    {
+        out.push(PathBuf::from(explicit));
     }
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            out.push(dir.join(exe_name));
-            out.push(dir.join("resources").join(exe_name));
-            out.push(dir.join("resources").join("bin").join(exe_name));
-            out.push(dir.join("bridge").join(exe_name));
-            if cfg!(target_os = "macos") {
-                out.push(dir.join("../Resources").join(exe_name));
-            }
-            out.push(dir.join("../lib/graphmatrix").join(exe_name));
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        out.push(dir.join(exe_name));
+        out.push(dir.join("resources").join(exe_name));
+        out.push(dir.join("resources").join("bin").join(exe_name));
+        out.push(dir.join("bridge").join(exe_name));
+        if cfg!(target_os = "macos") {
+            out.push(dir.join("../Resources").join(exe_name));
         }
+        out.push(dir.join("../lib/graphmatrix").join(exe_name));
     }
     if let Ok(resources) = std::env::var("GRAPHMATRIX_RESOURCE_DIR") {
         out.push(Path::new(&resources).join(exe_name));
@@ -166,16 +171,43 @@ impl BridgeClient {
         let stdin = child.stdin.take().ok_or("bridge stdin unavailable")?;
         let mut stdout = child.stdout.take().ok_or("bridge stdout unavailable")?;
         let (tx, rx) = channel::<Value>();
+        let reader_alive = Arc::new(AtomicBool::new(true));
+        let reader_alive_for_thread = Arc::clone(&reader_alive);
+        let reader_error = Arc::new(std::sync::Mutex::new(None));
+        let reader_error_for_thread = Arc::clone(&reader_error);
         thread::Builder::new()
             .name("gm-bridge-reader".into())
             .spawn(move || {
-                while let Ok(frame) = read_frame(&mut stdout) {
-                    if let Ok(value) = serde_json::from_slice::<Value>(&frame) {
-                        if tx.send(value).is_err() {
+                loop {
+                    let frame = match read_frame(&mut stdout) {
+                        Ok(frame) => frame,
+                        Err(err) => {
+                            let message = if err.kind() == std::io::ErrorKind::UnexpectedEof {
+                                "bridge sidecar closed its stdout (EOF)".to_string()
+                            } else {
+                                format!("bridge sidecar protocol error: {err}")
+                            };
+                            if let Ok(mut slot) = reader_error_for_thread.lock() {
+                                *slot = Some(message);
+                            }
+                            break;
+                        }
+                    };
+                    match serde_json::from_slice::<Value>(&frame) {
+                        Ok(value) => {
+                            if tx.send(value).is_err() {
+                                break;
+                            }
+                        }
+                        Err(err) => {
+                            if let Ok(mut slot) = reader_error_for_thread.lock() {
+                                *slot = Some(format!("bridge sidecar sent invalid JSON: {err}"));
+                            }
                             break;
                         }
                     }
                 }
+                reader_alive_for_thread.store(false, Ordering::SeqCst);
             })
             .map_err(|e| format!("bridge reader thread: {e}"))?;
         Ok(Self {
@@ -184,20 +216,41 @@ impl BridgeClient {
             rx,
             next_id: 1,
             events: VecDeque::new(),
+            reader_alive,
+            reader_error,
+            dead: None,
         })
     }
 
+    pub fn is_alive(&mut self) -> Result<(), String> {
+        if let Some(reason) = &self.dead {
+            return Err(reason.clone());
+        }
+        if let Ok(Some(status)) = self.child.try_wait() {
+            let reason = format!("bridge sidecar exited ({status})");
+            self.dead = Some(reason.clone());
+            return Err(reason);
+        }
+        if !self.reader_alive.load(Ordering::SeqCst) {
+            let reason = self
+                .reader_error
+                .lock()
+                .ok()
+                .and_then(|slot| slot.clone())
+                .unwrap_or_else(|| "bridge sidecar disconnected".into());
+            self.dead = Some(reason.clone());
+            return Err(reason);
+        }
+        Ok(())
+    }
+
+    fn fail(&mut self, message: String) -> String {
+        self.dead = Some(message.clone());
+        message
+    }
+
     pub fn request(&mut self, method: &str, params: Value) -> Result<Value, String> {
-        let id = self.next_id;
-        self.next_id += 1;
-        let message = json!({"id": id, "method": method, "params": params});
-        let bytes = serde_json::to_vec(&message).map_err(|e| e.to_string())?;
-        let len = (bytes.len() as u32).to_le_bytes();
-        self.stdin
-            .write_all(&len)
-            .and_then(|_| self.stdin.write_all(&bytes))
-            .and_then(|_| self.stdin.flush())
-            .map_err(|e| format!("write bridge request: {e}"))?;
+        let id = self.send_request(method, params)?;
         let deadline = Duration::from_secs(15);
         loop {
             match self.rx.recv_timeout(deadline) {
@@ -217,10 +270,68 @@ impl BridgeClient {
                     self.events.push_back(value);
                 }
                 Err(RecvTimeoutError::Timeout) => {
-                    return Err(format!("bridge request `{method}` timed out"));
+                    return Err(format!("bridge request `{method}` timed out after 15s"));
                 }
                 Err(RecvTimeoutError::Disconnected) => {
-                    return Err("bridge sidecar disconnected".into());
+                    let reason = self
+                        .reader_error
+                        .lock()
+                        .ok()
+                        .and_then(|slot| slot.clone())
+                        .unwrap_or_else(|| "bridge sidecar disconnected".into());
+                    return Err(self.fail(reason));
+                }
+            }
+        }
+    }
+
+    /// Write a request without waiting for its response. The caller polls with
+    /// [`BridgeClient::poll_response`], which lets the UI keep repainting and
+    /// accept an interrupt (Console Stop) while long-running work is in flight.
+    pub fn send_request(&mut self, method: &str, params: Value) -> Result<u64, String> {
+        self.is_alive()?;
+        let id = self.next_id;
+        self.next_id += 1;
+        let message = json!({"id": id, "method": method, "params": params});
+        let bytes = serde_json::to_vec(&message).map_err(|e| e.to_string())?;
+        let len = (bytes.len() as u32).to_le_bytes();
+        if let Err(err) = self
+            .stdin
+            .write_all(&len)
+            .and_then(|_| self.stdin.write_all(&bytes))
+            .and_then(|_| self.stdin.flush())
+        {
+            return Err(self.fail(format!("write bridge request: {err}")));
+        }
+        Ok(id)
+    }
+
+    /// Non-blocking response check for a request started with `send_request`.
+    pub fn poll_response(&mut self, id: u64) -> Option<Result<Value, String>> {
+        loop {
+            match self.rx.try_recv() {
+                Ok(value) => {
+                    if value.get("id").and_then(Value::as_u64) == Some(id) {
+                        if value.get("ok").and_then(Value::as_bool) == Some(true) {
+                            return Some(Ok(value.get("result").cloned().unwrap_or(Value::Null)));
+                        }
+                        return Some(Err(value
+                            .get("error")
+                            .and_then(Value::as_str)
+                            .unwrap_or("bridge request failed")
+                            .to_string()));
+                    }
+                    self.events.push_back(value);
+                }
+                Err(TryRecvError::Empty) => return None,
+                Err(TryRecvError::Disconnected) => {
+                    let reason = self
+                        .reader_error
+                        .lock()
+                        .ok()
+                        .and_then(|slot| slot.clone())
+                        .unwrap_or_else(|| "bridge sidecar disconnected".into());
+                    return Some(Err(self.fail(reason)));
                 }
             }
         }
@@ -232,6 +343,25 @@ impl BridgeClient {
             self.events.push_back(value);
         }
         self.events.drain(..).collect()
+    }
+
+    /// Best-effort graceful shutdown: close stdin, give the sidecar a moment
+    /// to exit, then kill and reap it so no orphan process is left behind.
+    pub fn shutdown(&mut self) {
+        if let Some(status) = self.child.try_wait().ok().flatten() {
+            self.dead = Some(format!("bridge sidecar exited ({status})"));
+            return;
+        }
+        let deadline = std::time::Instant::now() + Duration::from_millis(300);
+        while std::time::Instant::now() < deadline {
+            if self.child.try_wait().ok().flatten().is_some() {
+                return;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        self.dead = Some("bridge sidecar stopped".into());
     }
 
     pub fn handshake(&mut self) -> Result<Value, String> {
@@ -295,6 +425,22 @@ mod tests {
         let frame = read_frame(&mut cursor).expect("frame");
         let decoded: Value = serde_json::from_slice(&frame).unwrap();
         assert_eq!(decoded, payload);
+    }
+
+    #[test]
+    fn truncated_and_oversized_frames_are_rejected() {
+        use std::io::Cursor;
+        let mut truncated = Cursor::new(vec![1u8, 0]);
+        assert!(read_frame(&mut truncated).is_err());
+        let oversized = (65u32 * 1024 * 1024).to_le_bytes();
+        let mut cursor = Cursor::new(oversized.to_vec());
+        let err = read_frame(&mut cursor).expect_err("oversized frame must fail");
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+        let mut body = Vec::new();
+        body.extend_from_slice(&32u32.to_le_bytes());
+        body.extend_from_slice(b"short");
+        let mut cursor = Cursor::new(body);
+        assert!(read_frame(&mut cursor).is_err());
     }
 
     #[test]

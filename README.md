@@ -9,22 +9,17 @@
   <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey?style=flat-square"/>
 </p>
 
-A cross-platform scientific data analysis and graphing GUI.
+A cross-platform scientific data analysis and graphing desktop application.
 
-GraphMatrix aims to be a Python-first, open alternative to tools like OriginPro:
-typed worksheet columns, publication-quality 2D graphs, a real analysis toolkit,
-and scriptable automation. It targets Windows, macOS, and Linux from a single codebase.
+GraphMatrix pairs a **native Rust/GPUI desktop UI** (`graphmatrix-gpui`) with a
+**frozen Python scientific sidecar** (`graphmatrix.bridge`). The Python core
+owns the project model, analysis, project I/O, and publication export; the Rust
+application owns rendering, direct-manipulation figure editing, and per-frame
+interaction. There is no Qt/PySide6 frontend.
 
-> Status: **M1–M10 functionally implemented** (M0 skeleton + worksheets, 2D graphs,
-> analysis, export, scripting, M7 graph-interaction, M8 provenance/journal output,
-> M9 digitizer + command palette, and M10 analysis-depth + colour-mapped/heatmap/
-> contour plots + 3D scatter/surface on **PyVista**) plus the M11 start —
-> **linked brushing** between worksheets and graphs. See [`PLAN.md`](PLAN.md) §0
-> for an honest per-milestone status, and [`ROADMAP.md`](ROADMAP.md) for what
-> comes next.
->
-> **GraphMatrix is still in active development.** APIs, file formats, and UI details
-> may change between releases; please report issues and back up your projects.
+> **Status:** 0.0.x alpha. Release 0.0.5 is the native trust baseline; interfaces,
+> project files, and UI behavior may still change. Back up important projects and
+> report issues with the details requested in the issue templates.
 
 ## Screenshots
 
@@ -42,6 +37,37 @@ shared-X stacks with hidden Y axes, dual axes, and side-by-side twins.
   </tr>
 </table>
 
+## Architecture
+
+```text
+graphmatrix-gpui (Rust/GPUI desktop UI)
+  gm-app, gm-ui, gm-figure, gm-worksheet,
+  gm-analysis, gm-console, gm-timeline, gm-bridge
+                  │
+                  │ length-prefixed JSON RPC (protocol v1, max 64 MiB frame)
+                  ▼
+graphmatrix.bridge (Python sidecar; frozen as graphmatrix-bridge in releases)
+  graphmatrix.bridge.runtime ──► graphmatrix.core
+  model · commands · analysis · project I/O · export · recipes · provenance
+```
+
+- `graphmatrix-gpui` launches the Python sidecar, performs the protocol
+  handshake, and exchanges snapshots and typed mutation commands. Sidecar
+  stderr is logging; stdout is reserved for framed protocol messages.
+- `graphmatrix.core` is the scientific and project-model authority: column
+  formulas, analysis, `.rsproj` I/O, recipes, provenance, and the matplotlib
+  publication exporter. It has no Qt dependency.
+- `graphmatrix.bridge` is the sidecar runtime, protocol validation, and live
+  IPC endpoint. The optional MCP server (`graphmatrix-mcp`) provides standalone
+  session tools and live control of a running window.
+- `src/graphmatrix/gpui/` contains pure headless layout/design helpers and
+  contract fixtures; it is not a frontend.
+
+See [`docs/GPUI.md`](docs/GPUI.md) for the desktop architecture and
+[`docs/historical/qt-python-host.md`](docs/historical/qt-python-host.md) for the
+retired Qt/PySide6 and Python `gpui-toolkit` implementations (historical only,
+not current instructions).
+
 ## Installation
 
 ### From source (recommended for now)
@@ -49,21 +75,59 @@ shared-X stacks with hidden Y axes, dual axes, and side-by-side twins.
 ```bash
 git clone https://github.com/hitaishi2222/GraphMatrix.git
 cd GraphMatrix
-python -m venv .venv && source .venv/bin/activate
-pip install -e ".[dev,mcp]"
+./scripts/bootstrap.sh      # POSIX: creates .venv, installs -e ".[dev]", checks Rust/system libs, builds UI
+source .venv/bin/activate
 graphmatrix
 ```
 
+Or manually:
+
+```bash
+python -m venv .venv
+source .venv/bin/activate              # Windows PowerShell: .venv\Scripts\Activate.ps1
+pip install -e ".[dev]"
+cargo build --release -p graphmatrix-gpui
+graphmatrix                           # launcher finds target/release/graphmatrix-gpui
+# or run the binary directly:
+./target/release/graphmatrix-gpui
+```
+
+The `graphmatrix` command is a small launcher: it finds the native binary via
+`GRAPHMATRIX_GPUI`, `PATH`, `CARGO_TARGET_DIR`, or the source tree's
+`target/{release,debug}` and then execs it. `python -m graphmatrix` uses the
+same launcher.
+
 ### Requirements
 
-- Rust stable (to build the native GPUI UI)
-- Python 3.10+ with NumPy, SciPy, matplotlib, lmfit, openpyxl, pyarrow
-- Optional: h5py (HDF5), fastmcp (MCP server)
+- **Python 3.10+** with NumPy, SciPy, matplotlib, lmfit, openpyxl, pyarrow,
+  click, PyYAML, and Pillow (installed from `pyproject.toml`).
+- **Rust 1.95.0+** to build the native UI; `rust-toolchain.toml` pins Rust 1.95.0
+  (MSRV 1.95.0) with rustfmt and Clippy (workspace edition 2024).
+- System build/runtime libraries per OS. See
+  [`docs/development.md`](docs/development.md#system-libraries) for exact
+  Ubuntu/Debian, Fedora, macOS, and Windows instructions.
+- Optional: `h5py` (HDF5/NetCDF import), `fastmcp` (MCP server), `rsvg-convert`
+  (PDF/EPS export from the native UI).
+
+Optional extras:
+
+```bash
+pip install -e ".[mcp]"     # standalone and live MCP server
+pip install -e ".[hdf5]"    # HDF5/NetCDF import
+pip install -e ".[docs]"    # Sphinx documentation site
+```
+
+The legacy `plot3d` extra (`pyvista`, `pyvistaqt`) remains only for old
+core/headless API compatibility. The native UI does not use PyVista.
 
 ### Prebuilt installers
 
-Download the latest Linux AppImage/tarball, Windows installer/zip, or macOS DMG
-from [GitHub Releases](https://github.com/hitaishi2222/GraphMatrix/releases).
+Download the latest Linux tarball/AppImage, Windows portable zip/installer, or
+macOS DMG from [GitHub Releases](https://github.com/hitaishi2222/GraphMatrix/releases).
+Release bundles include `SHA256SUMS`, `sbom.cdx.json`, and
+`THIRD_PARTY_NOTICES.md`; the installers refuse to proceed without a matching
+checksum. Verify checksums before running any artifact; builds are currently
+unsigned (see the release notes / `UNSIGNED_BUILDS.md`).
 
 ```bash
 # Linux / macOS
@@ -73,255 +137,265 @@ curl -fsSL https://github.com/hitaishi2222/GraphMatrix/releases/latest/download/
 irm https://github.com/hitaishi2222/GraphMatrix/releases/latest/download/install.ps1 | iex
 ```
 
+Prebuilt bundles include the Rust UI and frozen Python sidecar, so they do not
+require a system Python scientific stack. Building from source requires the
+requirements above.
+
 ## Quick start
 
 ```bash
-python -m venv .venv && source .venv/bin/activate
-pip install -r requirements-dev.txt
-cargo build --release -p graphmatrix-gpui
-
-# run the native default UI
-python -m graphmatrix
-# or directly: ./target/release/graphmatrix-gpui
-
-# run the tests
-pytest
-```
-
-Or install as a package:
-
-```bash
-pip install -e ".[dev]"
+./scripts/bootstrap.sh
+source .venv/bin/activate
 graphmatrix
 ```
 
+1. Open or import data with **File → Open project…** or **Data → Import data…**
+   (CSV/TSV/TXT/DAT, Excel, Parquet, HDF5/NetCDF, and Origin `.opj`, `.opju`,
+   `.ogw`, `.ogg`, `.ogm` projects and window variants).
+2. Edit worksheets, add graphs, fit and analyze data, then export figures from
+   the native figure exporter.
+3. Save `.rsproj` projects with **File → Save**. Projects use a versioned zip
+   archive (format version 3) with `project.json` and `arrays/*.npy` binary
+   column data.
+
 ## Layout
 
-```
-crates/         Rust GPUI desktop UI (gm-app, gm-figure, gm-worksheet, gm-bridge, …)
+```text
+crates/         Native Rust/GPUI UI
+  graphmatrix-gpui/  desktop binary and CLI flags
+  gm-app/            shell, menus, workspaces, dialogs, actions, native export
+  gm-ui/             tokens, icons, widgets, text rendering
+  gm-figure/         figure layout, Scene2D marks, 3D projection, SVG export
+  gm-worksheet/      virtualized worksheet grid and inspector
+  gm-analysis/       analysis tools, forms, results, previews
+  gm-console/        embedded Python console and scripts
+  gm-timeline/       branching history and named versions
+  gm-bridge/         protocol DTOs, sidecar supervisor, framed JSON client
 src/graphmatrix/
-  core/        Qt-free scientific engine: model, commands, project I/O, analysis
-  bridge/      Python sidecar service used by the native UI
-  gpui/        Pure state/layout helpers shared with the bridge
-tests/         Core + bridge + analysis + I/O + export + scripting tests
-packaging/     Sidecar PyInstaller spec, installers, AppImage/DMG/Inno Setup files
-docs/          Usage, packaging, gallery, notebooks, and Sphinx site
-.github/       CI matrix and tagged release packaging (Linux/Windows/macOS)
+  core/            Python scientific engine (Qt-free): model, commands, I/O, analysis
+  bridge/          Python sidecar runtime, server, DTOs, live IPC endpoint
+  gpui/            pure layout/design helpers shared with bridge tests
+  mcp_server.py    MCP server (standalone session + live tools)
+  cli.py           `graphmatrix` CLI (run/list/export/doctor/pipelines)
+  launcher.py      locates and launches `graphmatrix-gpui`
+tests/           Python core, bridge, export, analysis, MCP, and contract tests
+docs/            User/developer docs, gallery, notebooks, historical notes
+packaging/       Frozen-sidecar PyInstaller spec and platform installers
+scripts/         Developer bootstrap and fixture generation
+contracts/       Golden UI snapshot contract (`demo_snapshot.json`)
+vendor/          Patched upstream `gpui` and `xattr` sources (see provenance notes)
 ```
 
-The golden rule: **`core/` stays toolkit-free.** The native UI talks to the
-Python engine only through the `graphmatrix.bridge` sidecar process.
+The golden rule: **Python `core/` stays the scientific authority.** Rust owns
+the GPUI UI; it must not fork scientific behavior or silently discard sidecar
+errors. All mutations go through the bridge contract and project revisions.
 
 ## Capabilities
 
-- **Worksheets** — typed columns (X/Y/YErr/Z/label/group/date/text), units, comments,
-  masking, formulas, editable grid, undoable copy/paste, row/column operations,
-  column drag-reorder, drag-and-drop file import.
-- **Import/export** — CSV/TSV, Excel, Parquet, HDF5; export worksheets to CSV.
-- **Graphs** — multi-layer 2D; line/scatter/line+symbol/bar/area/step/error-bar;
-  dashed/dotted line styles; horizontal & vertical reference lines; hover crosshair
-  and nearest-point readout; secondary (dual) Y axis; text annotations; editable axes
-  and legend; style templates; drag a column from the tree to plot it; live-linked to data.
-- **Graph layout types** — Simple, Stack (vertical panels), Stacked line (one band per
-  curve, for curves that share an X axis but not a scale), Double Y (2Y), X-Twin
-  (side-by-side) and Grid (R×C), selectable from **Graph → Graph Type**, the toolbar,
-  the project tree's right-click menu, or **Properties**. The sidebar shows only the
-  fields that type uses — grid rows/columns and panel gaps for a grid, Y-delta for a
-  stack, band pitch for a stacked line, and so on — and changes are undoable.
-- **Trend instead of absolute values** — a layer's **Y mode** can be *Normalized
-  (0-1)*: the curve is scaled to its own range, so its shape is readable whatever
-  the absolute values are. The worksheet data is never touched; the readout still
-  reports the real numbers.
-- **Analysis** — descriptive stats, linear/polynomial regression, nonlinear fitting
-  (Gaussian, Lorentzian, exponential, sinusoid, sigmoid, … via lmfit), peak finding,
-  **peak deconvolution** (multi-peak Gaussian/Lorentzian), **slope over an X range**,
-  FFT, smoothing, filters, **baseline correction** (polynomial/linear/ALS/rolling-ball/
-  rubber-band/median), derivative/integral/interpolation, t-tests, ANOVA, correlation,
-  histogram.
-- **Recipes** — save an analysis and re-run it on any series, or batch it across many files.
-- **Provenance & reproducibility** — GraphMatrix records what you did in plain language
-  (**Tools → Analysis Methods…**) and exports an **analysis bundle** (project + data
-  CSVs + figures + `reproduce.py` + `methods.md`) that rebuilds every figure.
-- **Digitizing** — recover an `(x, y)` curve from a picture of a plot
-  (**Analyze → Digitize Curve from Image…**): calibrate with two anchors per axis, then
-  extract by darkness or by colour — on linear or **log** axes. The same extraction is
-  headless: `api.digitize(...)`, the MCP `digitize`/`live_digitize` tools, a `digitize`
-  recipe (including batch over images), or a pipeline step.
-- **Journal presets** — one-click Nature/Science/APS/IEEE figure sizes and typography
-  (**Graph → Journal Preset**), honoured by the exporter.
-- **Command palette** — `Ctrl+Shift+P` fuzzy-searches and runs any action.
-- **Publication export** — PDF/SVG/EPS/PNG/TIFF via matplotlib, sized in mm at your DPI,
-  dual-axis + annotations, and batch export of every graph in the project.
-- **Automation** — embedded Python console, macro recording → runnable script, batch
-  import, and a batch analysis pipeline (recipe → per-file report + figure).
-- **Appearance** — six theme presets (Classic/Modern × Dark/Light, plus shadcn
-  Dark/Light) with matching plot-canvas colours, switchable from **View → Theme**
-  and remembered between runs.
-- **Preferences** — **View → Preferences…** (`Ctrl+,`) holds the theme, the
-  decimals of new columns, the `Ctrl`+wheel zoom, the default export format /
-  DPI / size, and whether unsaved changes may be discarded silently.
-- **Discoverability** — the toolbar shows an icon and a label for every action
-  (and its shortcut in the tooltip), the welcome page lists the shortcuts worth
-  knowing, and **F1** / **Ctrl+Shift+K** opens a searchable list of all of them.
+- **Worksheets** — typed columns (`X`, `Y`, `YErr`, `XErr`, `Z`, `Label`,
+  `Group`, `Date`, `Text`, `Disregard`), units, comments, masks, decimal
+  formatting, formulas (restricted numpy expression evaluator), fill with
+  values, inline editing, keyboard navigation, cell-range copy/cut/paste,
+  column reorder, row/column insert/delete, and linked brushing with figures.
+- **Import/export** — CSV/TSV/TXT/DAT with preview options, Excel
+  (`.xlsx`/`.xlsm`), Parquet, HDF5/NetCDF (with `h5py`), and Origin projects
+  (`.opj`, `.opju`, `.ogw`, `.ogg`, `.ogm`, plus Unicode/window variants).
+  Worksheets export to CSV.
+- **Graphs** — 12 plot styles: line, scatter, line+symbol, bar, area, step,
+  error bar, colour-mapped scatter, heatmap, contour, 3D scatter, and 3D
+  surface; dashed/dotted line styles, markers, reference lines, annotations,
+  drawings, legends, dual Y axes, log scales, limits, minor ticks, tick
+  direction, axis visibility, normalized Y mode, plot themes, and journal
+  presets.
+- **Graph layouts** — Simple, Stack, Stacked line, Double Y, X-Twin, and Grid.
+- **Native 3D** — 3D scatter/surface are rendered by the Rust figure renderer
+  as interactive orthographic Scene2D projections (drag to rotate,
+  Shift/right-drag to pan, scroll to zoom). The view (`view3d`) is stored in
+  the graph layout and is used by exports. This is not the retired PyVista
+  Qt canvas.
+- **Analysis** — descriptive statistics, correlation/covariance, histogram,
+  linear regression, nonlinear least squares via lmfit (Exponential
+  Decay/Growth, Gaussian, Log-Normal, Lorentzian, Power Law, Pseudo-Voigt,
+  Sigmoid, Sinusoid, Step), slope over range, peak analysis with optional
+  integration, Gaussian/Lorentzian peak deconvolution, signal processing
+  (Savitzky-Golay, moving average, Butterworth filters, FFT, derivative,
+  integrate, interpolate), baseline correction (polynomial, linear, ALS,
+  rolling ball, rubber band, median), t-tests/ANOVA, batch statistics, and
+  curve digitization.
+- **Reproducibility** — branching command timeline, named project versions,
+  plain-language methods/provenance log, and project-to-Python script export.
+  The native **Export analysis bundle…** action writes a zip containing
+  `project.py`, `project.json`, and `manifest.json`; the core
+  `export_analysis_bundle` API writes the full folder (`project.rsproj`, CSV
+  data, figures, `reproduce.py`, `methods.md`, `provenance.json`).
+- **Export** — the native UI exports figures to SVG, PNG, JPEG, and TIFF
+  directly; PDF/EPS require `rsvg-convert`. The CLI, MCP tools, and analysis
+  bundles use the Python matplotlib exporter. Worksheet CSV, Python script,
+  and analysis bundle export go through the sidecar.
+- **Interface** — six workspaces (Figure, Worksheet, Explorer, Analysis,
+  Console, Timeline), Precision Instrument design tokens, light/dark chrome,
+  command palette (`Ctrl+K`), preferences, UI zoom, autosave/recovery, and
+  native menus/dialogs.
+- **Automation** — embedded Python console and script/macro runner, command
+  palette, YAML pipelines, batch import/analysis, live data, digitizer, CLI,
+  and MCP server with standalone sessions and live window tools.
 
 ## Command-line interface
 
-GraphMatrix ships a small CLI for scripting and headless use:
-
 ```bash
 graphmatrix --help
-graphmatrix run project.rsproj            # open project(s) in the GUI
-graphmatrix list project.rsproj          # list graphs in a project
+graphmatrix                           # launch the native GUI
+graphmatrix run project.rsproj        # open a project in the GUI
+graphmatrix run pipeline.yaml         # run a headless YAML pipeline
+graphmatrix list project.rsproj       # list graphs (1-based indices)
 graphmatrix export project.rsproj -g 1,3-5 --format pdf --out ./out
-graphmatrix run pipeline.yaml            # run a headless YAML pipeline
-graphmatrix doctor                      # check environment and dependencies
+graphmatrix doctor                    # check dependencies, native binary, and environment
 ```
 
-- `run` opens one or more project files in the GUI.
-- `list` prints the graphs available in a project (1-based indices).
-- `export` exports all or selected graphs (`1`, `1,3`, `1-3`, `(1,3)`).
-- `doctor` verifies Python, required/optional modules, and the display environment.
-- Pipelines are YAML files with steps: `import`, `column`, `graph`, `plot`, `fit`,
-  `analyze`, `export`, `save`, and `code`.
+`graphmatrix` starts the native UI when invoked without a subcommand. `run`
+opens projects or runs YAML pipelines; `export` uses the Python core exporter.
+See [`docs/cli.md`](docs/cli.md) for flags and pipeline steps.
 
 ## MCP server
 
-GraphMatrix exposes an MCP server for AI assistants. Install the optional extra
-first:
+Install the optional extra:
 
 ```bash
-pip install "graphmatrix[mcp]"
+pip install -e ".[mcp]"
 ```
 
-There are two ways to run it:
-
-- **Client-launched stdio (recommended):** point your client at the `graphmatrix-mcp`
-  command. The client starts and stops the server itself; GraphMatrix needs no
-  in-app server UI.
-- **Port-based server:** run it yourself when several clients should share one
-  endpoint.
-
-```bash
-graphmatrix-mcp                                   # stdio (clients launch this)
-graphmatrix-mcp --transport http --port 8765     # port-based server
-```
-
-Client config:
+- **Client-launched stdio (recommended):** point your MCP client at
+  `graphmatrix-mcp`.
+- **Loopback HTTP/SSE:** `graphmatrix-mcp --transport http --port 8765` binds
+  `127.0.0.1` by default. The server has no built-in authentication; do not
+  expose it beyond loopback without your own access control.
 
 ```json
 { "mcpServers": { "graphmatrix": { "command": "graphmatrix-mcp" } } }
 ```
 
-```json
-{ "mcpServers": { "graphmatrix-live": { "url": "http://127.0.0.1:8765/mcp" } } }
-```
+The **live tools** edit the project open in a running GraphMatrix window. The
+Python sidecar publishes a same-user Unix-domain socket and endpoint file
+(`~/.local/state/graphmatrix/ipc-<pid>.sock` / `.json` on POSIX) and wraps the
+live operations in the project command stack, so changes are visible and
+undoable. On Windows, the standalone session tools work; the native sidecar
+live socket is currently POSIX-only. See [`docs/mcp.md`](docs/mcp.md).
 
-**The live bridge.** A running GraphMatrix window always listens on a local
-Unix socket (`~/.local/state/graphmatrix/ipc-<pid>.sock`). The live tools use it
-to edit the open project: the changes appear at once, are undoable with
-`Ctrl+Z`, and are visible in the window. No server UI or configuration is
-involved — the bridge is part of the application, not of the MCP server.
-
-Tools: `connect`, `summary` (workbooks, sheets, graphs, layout types, and project
-versions), `run` (Python against the GraphMatrix API — including pipelines,
-versioning, batch statistics, colour/XYZ plots, numeric fit regions via
-`api.fit(..., x_min=..., x_max=...)`, and live data tailing via
-`graphmatrix.core.live.LiveFileSource`), `digitize` (recover a curve from a plot
-image into the session project), `export`, and the live tools that
-drive the running GUI over its local IPC bridge:
-
-| Live tool | What it does |
-| --- | --- |
-| `live_summary` | Quick map of the open project (workbooks, sheets, graphs). |
-| `live_describe` | Detailed map: every column with its type, which X/Y pairs are plottable, every graph with its panels and series, plus the supported graph types and plot styles. |
-| `live_add_data` | Create a worksheet and fill it with columns (literal values or a generator such as `linspace`/`sin`/`random`). |
-| `live_create_graph` | Create a graph of any template — `simple`, `stack`, `stack-line`, `double-y`, `x-twin`, `grid` — with its first series, and open it as a tab. |
-| `live_add_plot` | Add a series to a specific panel (1-based); `y_axis="right"` for the secondary axis, `replace=True` to clear the panel first. |
-| `live_set_graph_type` | Switch a graph's template or resize its panel grid. |
-| `live_set_property` | Set graph properties (`title`, `panel_gap_x`, `y_delta`, …) or panel properties (`x_label`, `y_label`, `y2_label`, `x_scale`, `show_y_axis`, …). |
-| `live_delete_graph` | Remove a graph (undoable in the GUI). |
-| `live_save` / `live_export` | Save the project / export graphs to PDF, SVG, PNG, … (same theme and proportions as the preview). |
-| `live_digitize` | Digitize a curve from a plot image (`[[pixel, value], …]` anchors, `x_scale`/`y_scale` may be `log`); with `graph=` the `Digitized` curve is plotted on that graph for an overlay check. |
-| `live_list_shortcuts` / `live_set_shortcut` / `live_reset_shortcut` | List effective keybindings and action ids, rebind a menu/toolbar action (conflicts are refused), or restore one/all defaults. Changes apply live and persist. |
-| `live_run` / `live_open` / `live_screenshot` | Raw Python against the live project, open a project file, capture the window. |
-
-Live edits go through the GUI's own command stack: they appear at once, are
-undoable with `Ctrl+Z`, and never touch a file behind your back.
-
-A ready-made skill for assistants lives in
-[`.agents/skills/graphmatrix-mcp/SKILL.md`](.agents/skills/graphmatrix-mcp/SKILL.md);
-`examples/mcp_live_demo.py` runs the whole workflow against a running window.
+MCP tools include standalone session tools (`connect`, `summary`, `run`,
+`digitize`, `export`) and live tools (`live_summary`, `live_describe`,
+`live_add_data`, `live_create_graph`, `live_add_plot`, `live_set_graph_type`,
+`live_set_property`, `live_delete_graph`, `live_run`, `live_open`, `live_save`,
+`live_export`, `live_digitize`, `live_screenshot`, `live_ui`, and shortcut
+tools). `live_run` executes arbitrary Python against the open project. See
+[`SECURITY.md`](SECURITY.md) for the trust model.
 
 ## Supported formats
 
-- **Import:** CSV/TSV, Excel (`.xlsx`/`.xlsm`), Parquet, HDF5/NetCDF (optional)
-- **Export:** PDF, SVG, EPS, PNG, TIFF, JPEG (sized in mm at your DPI, and drawn with
-  the same theme, grid, title and legend as the on-screen preview)
-- **3D plotting** (live scene): optional extra — `pip install pyvista pyvistaqt`
+- **Import:** CSV/TSV/TXT/DAT, Excel (`.xlsx`/`.xlsm`), Parquet, HDF5/NetCDF
+  (`h5py`), Origin (`.opj`, `.opju`, `.ogw`, `.ogg`, `.ogm`, and variants).
+- **Export:** figures to SVG, PNG, JPEG, TIFF (native UI); PDF/EPS (native UI
+  with `rsvg-convert`; Python core exporter always supports PDF/SVG/EPS/PNG/
+  TIFF/JPEG); worksheets to CSV; projects to runnable Python scripts and
+  analysis bundles.
+- **Project file:** `.rsproj` zip archive with `project.json` and
+  `arrays/*.npy` entries; atomic save with `.rsproj.bak` backup; autosave
+  recovery files under the state directory.
+- **3D:** native Rust Scene2D projection, no PyVista dependency. Project files
+  containing 3D styles can be read by the core; exports use matplotlib 3D via
+  the core or the Rust figure exporter.
 
 ## Keyboard shortcuts
 
-- `Ctrl+N` New project · `Ctrl+O` Open · `Ctrl+S` Save
-- `Ctrl+Z` / `Ctrl+Shift+Z` Undo / Redo
-- `Ctrl+Shift+P` Command palette · `F1` / `Ctrl+Shift+K` All keyboard shortcuts
-- `Ctrl+W` Close tab · `Ctrl+E` Export the active graph · `Ctrl+,` Preferences
-- `Ctrl+=` / `Ctrl+-` / `Ctrl+0` Zoom in / out / fit the active panel
-- `F2` Rename selected object / column
-- `Ctrl+Alt+N` / `Ctrl+Alt+C` Add row / column at the end of the active sheet
-- `Ctrl+Alt+=` Insert rows above the selection
-- `Ctrl+Alt+-` / `Ctrl+Alt+Shift+-` Delete selected rows / columns
+`Ctrl` is shown below; on macOS the platform modifier (Command) is used.
 
-`Help → Keyboard Shortcuts…` shows the full, searchable list. Menu actions can be
-rebound there (select a command, press the new combination, click Set Shortcut);
-overrides are saved and Restore Default removes them. On macOS the `Ctrl` keys are
-the Command key.
+- `Ctrl+N` New project · `Ctrl+O` Open · `Ctrl+S` Save · `Ctrl+Shift+S` Save as
+- `Ctrl+Z` / `Ctrl+Shift+Z` / `Ctrl+Y` Undo / Redo
+- `Ctrl+K` or `Ctrl+Shift+P` Command palette
+- `Ctrl+1`…`Ctrl+6` Switch workspace (Figure, Worksheet, Explorer, Analysis, Console, Timeline)
+- `Ctrl+E` Export figure · `Ctrl+,` Preferences
+- `F1` Keyboard shortcuts · `F2` Rename (Explorer) / edit column name (Worksheet)
+- `Ctrl+C` / `Ctrl+X` / `Ctrl+V` / `Delete` Worksheet cell/range operations
+- `Ctrl+=` / `Ctrl+-` / `Ctrl+0` Zoom in / out / fit figure
+- `Ctrl+Alt+N` / `Ctrl+Alt+C` Add row / column at end (worksheet workspace)
+- `Space` + drag pans the figure; mouse wheel zooms.
+- Row/column insert-below and delete operations are available from the Data
+  menu, worksheet context menus, and toolbar; only add-at-end row/column keys
+  are currently bound in the keyboard handler.
+
+Menu bindings can be changed through the live MCP shortcut tools
+(`live_list_shortcuts`, `live_set_shortcut`, `live_reset_shortcut`), which
+persist to `shortcuts.json`; the in-app shortcuts dialog is currently
+read-only. See [`docs/reference.md`](docs/reference.md) for the full menu map.
 
 ## Troubleshooting
 
-- **Hyprland / Wayland:** GraphMatrix sets its app id to `graphmatrix` so it tiles.
-  If your compositor still floats it, check window rules matching `python3` or `graphmatrix`.
-- **Headless tests:** run with `QT_QPA_PLATFORM=offscreen`.
-- **Missing optional deps:** run `graphmatrix doctor`.
+- Run `graphmatrix doctor` to check Python modules, the native UI binary, and
+  display environment.
+- Logs: `~/.local/state/graphmatrix/graphmatrix.log` (rotating; POSIX
+  `XDG_STATE_HOME` override); set `GRAPHMATRIX_LOG_LEVEL=DEBUG` for verbose
+  logs. Native preferences/recent/shortcut files live under
+  `~/.config/graphmatrix` (POSIX `XDG_CONFIG_HOME`) or `%APPDATA%\graphmatrix`
+  on Windows.
+- If the sidecar cannot start, the window shows a persistent disconnected state
+  instead of substituting demo data. Check `GRAPHMATRIX_PYTHON`,
+  `GRAPHMATRIX_BRIDGE`, and the Python environment, then reconnect or recover
+  from autosave. `--demo` is an explicit screenshot/demo mode and is not a
+  project session.
+- The native UI ignores `QT_QPA_PLATFORM` and other Qt variables. Legacy
+  test scripts or `doctor` output may still mention `QT_QPA_PLATFORM`; it has no
+  effect on the native application.
+- PDF/EPS export from the native UI needs `rsvg-convert` on `PATH` or
+  `GRAPHMATRIX_RSVG`; PNG/SVG/JPEG/TIFF export has no external requirement.
+
+See [`docs/troubleshooting.md`](docs/troubleshooting.md) and
+[`docs/development.md`](docs/development.md).
 
 ## Contributing
 
-Contributions are welcome. Please open an issue or pull request. Keep `core/` free of PySide6
-imports so the engine stays testable and headless.
-
-Before pushing, run the same gates as CI:
+Contributions are welcome. Start with [`CONTRIBUTING.md`](CONTRIBUTING.md) and
+the clean-checkout guide in [`docs/development.md`](docs/development.md).
 
 ```bash
-make test    # QT_QPA_PLATFORM=offscreen pytest
-make lint    # ruff check + ruff format --check + ty check
-make docs    # Sphinx site + gallery examples + marimo exports
-pre-commit run --all-files  # same checks plus the test suite and docs build
+./scripts/bootstrap.sh
+source .venv/bin/activate
+python -m pytest -q
+python -m ruff check src tests
+python -m ruff format --check src tests
+python -m ty check
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace --exclude graphmatrix-gpui
+cargo build --release -p graphmatrix-gpui
 ```
 
-Install the hooks once with `pre-commit install`. `ruff` covers the whole tree; `ty` is a
-ratchet over the modules that are type-clean today (see `[tool.ty.src] include` in
-`pyproject.toml`) — widen it as packages reach zero.
-Logs go to `~/.local/state/graphmatrix/graphmatrix.log`; set `GRAPHMATRIX_LOG_LEVEL=DEBUG`
-to see the exceptions the UI deliberately swallows.
+`scripts/bootstrap.sh` installs `-e ".[dev]"`, checks the Rust toolchain and
+system libraries, runs the Python checks, and builds the release UI when the
+environment is ready. CI runs Python and Rust checks on Linux, Windows, and
+macOS. Do not add Qt/PySide6 imports or UI code to `core/`; report security
+issues privately as described in [`SECURITY.md`](SECURITY.md).
 
 ## License
 
-MIT (see `LICENSE` if present).
+MIT. See [`LICENSE`](LICENSE).
 
 ## Documentation
 
-- [`PLAN.md`](PLAN.md) — architecture, decisions, milestones, current status, risks.
-- [`ROADMAP.md`](ROADMAP.md) — forward plan: backlog by area, M7+ sequencing.
-- [`docs/USAGE.md`](docs/USAGE.md) — how to use every feature, with scripting examples.
-- [`docs/features.md`](docs/features.md) — complete feature map by workflow area.
-- [`docs/reference.md`](docs/reference.md) — exhaustive menus, shortcuts, operations, formats, settings, and limits.
-- [`docs/scripting.md`](docs/scripting.md) — GraphMatrixAPI, analysis modules, recipes, reports, plugins, and importers.
-- [`docs/gallery.md`](docs/gallery.md) — executable plot examples built from source scripts.
-- [`docs/interactive.md`](docs/interactive.md) — marimo notebooks for interactive exploration.
-- [`docs/mcp.md`](docs/mcp.md) — live and standalone MCP tools.
+- [`PLAN.md`](PLAN.md) — current architecture, decisions, data model, and risks.
+- [`ROADMAP.md`](ROADMAP.md) — forward releases and release gates.
+- [`CONTRIBUTING.md`](CONTRIBUTING.md) — setup, boundaries, and PR checklist.
+- [`SECURITY.md`](SECURITY.md) — supported versions, reporting, and trust model.
+- [`docs/development.md`](docs/development.md) — bootstrap, system libraries, tests, MCP/live smoke, clean-checkout verification.
+- [`docs/GPUI.md`](docs/GPUI.md) — native GPUI UI, sidecar protocol, and limitations.
+- [`docs/USAGE.md`](docs/USAGE.md) — how to use the application, with scripting examples.
+- [`docs/features.md`](docs/features.md) — feature map by workflow area.
+- [`docs/reference.md`](docs/reference.md) — menus, shortcuts, formats, preferences, environment, and limits.
 - [`docs/cli.md`](docs/cli.md) — CLI commands, flags, and pipeline steps.
-- [`docs/troubleshooting.md`](docs/troubleshooting.md) — logs, state files, headless setup, and known limits.
-- [`docs/README.md`](docs/README.md) — documentation site plan and writing rules.
-- [`docs/PACKAGING.md`](docs/PACKAGING.md) — building and signing distributable bundles.
+- [`docs/scripting.md`](docs/scripting.md) — GraphMatrixAPI, recipes, reports, plugins, and importers.
+- [`docs/mcp.md`](docs/mcp.md) — standalone and live MCP tools.
+- [`docs/troubleshooting.md`](docs/troubleshooting.md) — logs, state files, recovery, and known limits.
+- [`docs/PACKAGING.md`](docs/PACKAGING.md) — release artifacts, checksums, SBOM, and smoke verification.
+- [`docs/installation.md`](docs/installation.md) — installation details and optional extras.
+- [`docs/historical/qt-python-host.md`](docs/historical/qt-python-host.md) — retired Qt/Python-host history.
 
-Build the full documentation website locally with `pip install -e ".[docs]"` and
-`python docs/build_docs.py`; the output lands in `docs/_build/html/`.
+Build the documentation site with `pip install -e ".[docs]"` and
+`python docs/build_docs.py`; output lands in `docs/_build/html/`.

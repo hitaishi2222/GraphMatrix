@@ -1,5 +1,11 @@
 # Trading and Scientific Plotting Research
 
+> **Historical research note.** This snapshot was written for an early GPUI
+> WYSIWYG prototype (2026-12-24) and references retired Python-side module
+> paths (`scene.py`, `interactions.py`, `document.py`, `gpui_toolkit`). It is
+> kept for license/algorithm survey context, not as current architecture or
+> instructions. See [`GPUI.md`](GPUI.md) for the shipped native Rust frontend.
+
 Research snapshot for the experimental GPUI WYSIWYG figure editor (branch
 `gpui`, 2026-12-24). The question: what can GraphMatrix copy or adapt from
 trading/market plotting systems instead of inventing interaction patterns from
@@ -34,7 +40,7 @@ ECharts 6.x/option docs, Plotly.js MIT, ScottPlot 5, and local `gpui-toolkit`
 | [Plotly.js](https://github.com/plotly/plotly.js) / [Plotly.py](https://github.com/plotly/plotly.py) | MIT | SVG + WebGL | `dragmode` (`zoom`, `pan`, `select`, `lasso`, `drawline`, `drawrect`, `drawcircle`), editable shapes via `layout.shapes[].editable`/`edits.shapePosition`, `newshape` layers (`below`/`between`/`above`), editable annotations, `uirevision`/`editrevision` persistence, selection events | Heavy SVG/DOM engine; Plotly.py figure model; do not embed as a second renderer |
 | [Apache ECharts](https://github.com/apache/echarts) | Apache-2.0 | Canvas/SVG via ZRender | `dataZoomInside` (`zoomOnMouseWheel`, `moveOnMouseMove`, `zoomLock`, `filterMode`), `dataZoomSlider`, `axisPointer` cross/link, `graphic` elements with drag (`draggable`/`ondrag`), `brush` component, toolbox, line `sampling` (`lttb`/`minmax`), progressive/large modes | Full JS option-object engine and animation system |
 | [ScottPlot 5](https://github.com/ScottPlot/ScottPlot) | MIT | .NET + SkiaSharp | Interactive plottables: draggable line segments, horizontal/vertical lines and spans, rectangles, trend lines and markers; `RenderManager.RenderActions` ordered pipeline; axis-line labels | C# API shape, .NET runtime; do not port its class hierarchy |
-| [pyqtgraph](https://github.com/pyqtgraph/pyqtgraph) | MIT | Qt GraphicsView / QPainter | Already the Qt frontend's engine: `InfiniteLine`, `LinearRegionItem`, `ViewBox` pan/zoom, `setDownsampling(auto, mode="peak")` + `setClipToView`, auto-range, crosshair examples | Qt-specific; GPUI cannot reuse widgets; borrow only peak+clip concepts |
+| [pyqtgraph](https://github.com/pyqtgraph/pyqtgraph) | MIT | Qt GraphicsView / QPainter | Retired Qt frontend's engine: `InfiniteLine`, `LinearRegionItem`, `ViewBox` pan/zoom, `setDownsampling(auto, mode="peak")` + `setClipToView`, auto-range, crosshair examples | Qt-specific; the native GPUI UI cannot reuse widgets; borrow only peak+clip concepts |
 | [VisPy](https://github.com/vispy/vispy) | BSD-3-Clause | OpenGL | GPU-backed line/scatter visuals, scene transforms, `PanZoomCamera`, high-throughput rendering patterns | New OpenGL stack/dependency; GPUI Scene2D already GPU-rendered |
 | [matplotlib](https://github.com/matplotlib/matplotlib) | Matplotlib License (PSF-style, BSD-compatible) | Agg/SVG/PDF | Selector widgets (`RectangleSelector`, `SpanSelector`, `LassoSelector`) semantics, margins/autoscale concepts, export reference | Not a high-refresh WYSIWYG editor; remains publication export backend |
 | [gpui-d3rs](https://crates.io/crates/gpui-d3rs) / [gpui-px](https://crates.io/crates/gpui-px) (local clone `/tmp/opencode/gpui-toolkit-src`, 0.12.1) | ISC (`license = "ISC"` in Cargo.toml, `LICENSE`) | GPUI / Vello / wgpu | Renderer-independent scales (linear/log/pow/symlog), ticks, time/timezone formatting, `ZoomTransform`/`ZoomState` with `zoom_around_pixel`/`rescaleX`, brush state + handle hit testing, drag state, `lod.rs` M4 `m4_indices` and `DensityPyramid`, axis/grid/legend layouts, quadtree, nearest-point monotonic search | Source clone is 0.12.x while project pins `<0.12`; verify what is exported in pinned 0.11.1. v2 Python `gpui_toolkit.d3`/`px` in the local venv exposed scales/ticks/`m4_indices`/`ChartInteraction` — not assumed available in 0.11.1 |
@@ -110,7 +116,7 @@ out what remains. Re-check the files before starting to avoid duplicate work.
    center. Move view state to per-panel domains (or a `ViewState` mapping),
    implement wheel zoom at pointer (log-aware), drag pan in domain space,
    double-click axis/plot reset, and per-axis lock. Ensure reducer stays under
-   the 8 ms budget in `GPUI_PLAN.md`.
+   the interaction/render latency budgets in [`GPUI.md`](GPUI.md).
 3. **Crosshair polish + shared X (scene/interactions).** Use/align with
    `chart_ux.crosshair_guides`/`axis_badge_rect`, place badges on real axis
    strips, add magnet snap toggle, draw one shared vertical guide across

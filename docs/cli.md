@@ -1,10 +1,12 @@
 # Command-line interface
 
-The `graphmatrix` command starts the GUI when run without a subcommand.
-`graphmatrix --help` lists all commands.
+The `graphmatrix` console script is installed by the Python package. It
+launches the native Rust/GPUI application (`graphmatrix-gpui`) when run without a
+subcommand; headless commands use the Python core directly and do not need a
+display or Qt.
 
 ```bash
-graphmatrix
+graphmatrix                       # launch the native UI
 graphmatrix --help
 graphmatrix run project.rsproj
 graphmatrix run project.rsproj -g "Signal"
@@ -14,25 +16,34 @@ graphmatrix list project.rsproj
 graphmatrix doctor
 ```
 
+> Looking for native application flags? Those belong to `graphmatrix-gpui`
+> (for example `--demo`, `--smoke-test`, `--workspace`, `--theme`); see
+> [GPUI](GPUI.md#binary-flags). The CLI `graphmatrix` itself is a Click command
+> group.
+
 ## Commands
 
 ### `graphmatrix run`
 
-Open one or more project files in the GUI. Each project file opens in its own
-window. `-g/--graph NAME` opens that graph tab when the project loads.
+Open one or more `.rsproj` project files in the native GUI. Paths are opened by
+the current `graphmatrix-gpui` binary (the launcher searches `GRAPHMATRIX_GPUI`,
+`PATH`, `CARGO_TARGET_DIR`, and the checkout `target/release` / `target/debug`).
+`-g/--graph NAME` is accepted for compatibility; project opening is handled by
+the native app.
 
 ```bash
 graphmatrix run a.rsproj b.rsproj
 graphmatrix run project.rsproj --graph "Fit result"
 ```
 
-YAML/YML arguments run headlessly through the pipeline runner instead of opening
-a window. If both pipeline files and project files are supplied, the pipeline
-runs first, then the GUI opens the project files.
+YAML/YML arguments run headlessly through the Python pipeline runner instead of
+opening a window. If both pipeline files and project files are supplied, the
+pipelines run first, then the GUI opens the project files.
 
 ### `graphmatrix export`
 
-Export graphs from a saved project file. Options:
+Export graphs from a saved project file using the Python core matplotlib
+exporter.
 
 | Option | Default | Meaning |
 | --- | --- | --- |
@@ -46,7 +57,9 @@ Export graphs from a saved project file. Options:
 | `--white` | off | Print-safe white paper and black ink |
 
 Exports use the graph's saved theme, journal preset, layout, annotations,
-reference lines, and view settings where applicable.
+reference lines, and saved view settings where applicable. The native UI's
+export dialog uses the Rust figure exporter instead (SVG/PNG/JPEG/TIFF directly;
+PDF/EPS via `rsvg-convert`); see [GPUI](GPUI.md#figure-rendering-export-and-3d).
 
 ### `graphmatrix list`
 
@@ -55,10 +68,20 @@ can be passed to `graphmatrix export`.
 
 ### `graphmatrix doctor`
 
-Check GraphMatrix and Python versions, required modules (NumPy, SciPy, lmfit,
-PySide6, matplotlib, pyqtgraph, openpyxl, pyarrow, click, PyYAML, Pillow),
-optional modules (h5py, FastMCP, PyVista, pyvistaqt), and display-related
-environment variables. It also checks the headless matplotlib backend.
+Check GraphMatrix/Python versions, required and optional Python modules, the
+native UI binary, display-related environment variables, and matplotlib's
+headless Agg backend:
+
+- Required modules: NumPy, SciPy, matplotlib, lmfit, openpyxl, pyarrow, click,
+  PyYAML, Pillow.
+- Optional modules: h5py (HDF5), fastmcp/mcp (MCP server).
+- Native binary: `graphmatrix-gpui` found by the launcher.
+- Environment: prints session variables including `XDG_SESSION_TYPE`,
+  `WAYLAND_DISPLAY`, `QT_QPA_PLATFORM`, and
+  `HYPRLAND_INSTANCE_SIGNATURE`. `QT_QPA_PLATFORM` is printed for diagnostic
+  completeness only; the native UI ignores Qt variables.
+
+`doctor` exits non-zero if a required module or the native UI binary is missing.
 
 ## Pipelines
 
@@ -68,7 +91,7 @@ A pipeline is a YAML mapping. Top-level keys:
 | --- | --- |
 | `name` | Project name when no project file is opened |
 | `project` | Existing `.rsproj` file to open |
-| `output` or `save` | Project file to save at the end |
+| `output` or `save` | Project file to save at the end (unless a `save` step ran) |
 | `steps` | Ordered list of step mappings |
 
 ```yaml
@@ -89,7 +112,6 @@ steps:
       x: X
       y: Y
       prominence: 0.2
-      integrate: true
   - export:
       out: out
       format: png
@@ -105,29 +127,34 @@ Supported steps:
 | Step | Keys |
 | --- | --- |
 | `import` | String path or mapping with `path`, optional `book` |
-| `column` | `source`, `name`, `type`, `data`, `units`, `comment` |
-| `graph` | `name`, `source`, `x`, `y`, `style`, `legend` |
-| `plot` | `graph`, `source`, `x`, `y`, `style`, `legend` |
+| `column` | `source`, `name`, `type`, `data`, optional `units`, `comment` |
+| `graph` | `name`, `source`, `x`, `y`, optional `style`, `legend` |
+| `plot` | `graph`, `source`, `x`, `y`, optional `style`, `legend` |
 | `fit` | `model`, `source`, `x`, `y`, optional `yerr` |
-| `analyze` | `kind` (`peaks` or `describe`), `source`, `x`, `y`, optional peak parameters |
-| `digitize` | `image`/`image_path`, `x_anchors`, `y_anchors`, threshold/color/scale/aggregate/graph/panel options |
-| `export` | `graphs` (or `all`), `out`, `format`, `width`, `height`, `dpi`, `transparent` |
+| `analyze` | `kind` (`peaks` or `describe`); peaks: `source`, `x`, `y`, optional peak parameters; describe: `source`, `name` |
+| `digitize` | `image`/`image_path`, `x_anchors`, `y_anchors`, optional threshold/color/scale/aggregate/graph/panel options |
+| `export` | `graphs` (or `all`), `out`, `format`, optional `width`, `height`, `dpi`, `transparent` |
 | `save` | String path or mapping with `path` |
-| `code` | Python source executed with `api` and `project` in scope |
+| `code` | Python source executed with `api` and `project` in scope (arbitrary code execution; trusted input only) |
 
 Graph names in export selections accept positions, comma lists, and ranges.
 Relative input paths (`import`, `project`, digitize images) resolve against the
-pipeline YAML file's directory.
+pipeline YAML file's directory. Pipeline execution prints analysis reports and
+export/save paths; failures abort the run.
 
 ## MCP server command
 
 Installing the `mcp` extra adds `graphmatrix-mcp`:
 
 ```bash
-graphmatrix-mcp
-graphmatrix-mcp --transport http --port 8765
+graphmatrix-mcp                                   # stdio (default)
+graphmatrix-mcp --transport http --port 8765     # loopback HTTP (127.0.0.1)
 graphmatrix-mcp --transport sse --host 127.0.0.1 --port 8765
 ```
 
-Use `--no-banner` to suppress the server startup banner. See the
-[MCP guide](mcp.md) for tool details.
+`--host` defaults to `127.0.0.1`; `--no-banner` suppresses the FastMCP startup
+banner. The server has no built-in authentication; keep HTTP/SSE bound to
+loopback unless you add access controls. Live tools require a running native
+window whose sidecar exposes its same-user Unix socket (POSIX); standalone
+session tools work without a window. See the [MCP guide](mcp.md) and
+[SECURITY](https://github.com/hitaishi2222/GraphMatrix/blob/main/SECURITY.md).

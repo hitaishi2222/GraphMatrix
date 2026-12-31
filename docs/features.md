@@ -1,232 +1,205 @@
 # Features
 
-This page is the complete feature map grouped by workflow area. Detailed steps
-live in the [usage guide](USAGE.md), the exhaustive lookup tables live in the
-[feature reference](reference.md), API details live in
-[scripting and plugins](scripting.md), and runnable figures live in the
+This page maps GraphMatrix's current capabilities by workflow area. Detailed
+steps live in the [usage guide](USAGE.md), exhaustive lookup tables in the
+[feature reference](reference.md), API details in
+[scripting and plugins](scripting.md), and runnable figures in the
 [gallery](gallery.md).
+
+Architecture: the **native Rust/GPUI application** (`graphmatrix-gpui`) renders
+the interface and edits figures; the **Python sidecar** (`graphmatrix.bridge`)
+owns the scientific/project model in `graphmatrix.core`. See [GPUI](GPUI.md).
+
+## Workspaces and interface
+
+- Six workspaces: **Figure**, **Worksheet**, **Explorer**, **Analysis**,
+  **Console**, and **Timeline**.
+- Native menus for File, Edit, Data, Graph, Analyze, Export, View, Tools, and
+  Help; contextual toolbars; welcome page with recent projects; command palette
+  (`Ctrl+K` or `Ctrl+Shift+P`); preferences dialog; keyboard shortcuts dialog
+  (`F1`); About dialog showing bridge connection state.
+- Precision Instrument design tokens with light/dark chrome, UI zoom
+  (50–200%), configurable UI refresh rate, and paper/plot themes.
+- Status bar shows operation/selection messages, workspace context, zoom,
+  unsaved state, and sidecar connection errors. A disconnected sidecar surfaces
+  a persistent banner with reconnect/recovery actions instead of silently
+  substituting demo data.
+- Native figure export dialog (format, width/height in mm, DPI, transparency,
+  print-safe white background, grid lines, preserve zoom, match aspect).
 
 ## Data and worksheets
 
-- Workbook, worksheet, graph, and column tree with undoable create, rename,
-  delete, insert, and reorder operations.
-- Typed columns: `X`, `Y`, `YErr`, `Z`, `Label`, `Group`, `Date`, and `Text`.
-- Column metadata: units, comments, display type, decimal places, formula, and
-  mask. `Name (units)` headers round-trip through CSV.
+- Workbook/worksheet/column/graph tree with add, rename, duplicate, delete, and
+  plot actions in the Explorer.
+- Typed columns: `X`, `Y`, `YErr`, `XErr`, `Z`, `Label`, `Group`, `Date`,
+  `Text`, and `Disregard`; metadata includes units, comments, decimal
+  formatting, formula, and mask.
 - Formula evaluation references columns by name and numpy functions, e.g.
   `sin(X1) + 2`, `Y1 * exp(-X1/3)`, `log(Y1)`. Formulas run in a restricted AST
   environment and reject arbitrary code.
-- **Set Formula…** dialog shows a live preview count or an error while typing,
-  applies the formula as one undoable step, and stores the formula with the
-  column. An empty formula clears it.
-- **Fill Column with Values…** generates a range with `start`, `stop` (included),
-  and `step`, then applies an expression of `x`; live status shows value count or
-  error. Works with other columns in the expression too.
-- Edit cells in the grid; editing the last row extends the sheet. Column headers
-  support multi-selection with Ctrl/Shift click and plotting only the selected Y
-  columns.
-- Copy, cut, and paste cell blocks as one undoable step. Drag column headers to
-  reorder them. Right-click menus cover rows, columns, and cells.
-- Row operations: append, insert above/below, delete. Column operations: append,
-  insert left/right, delete, insert with name.
-- Undo/redo stack for every model change, with a 500-step default limit.
-- Linked brushing: selecting worksheet rows highlights matching points on open
-  graphs; clicking a point on a graph selects its worksheet row. One sheet is
-  brushed at a time; orange overlay is view state only and is not saved or
-  undoable.
+- **Fill column** generates ranges/series from first/last/step and an expression
+  of `x`; column inspector edits name, type/role, units, comment, decimals, and
+  formula.
+- Grid editing with inline typing/F2/Enter, keyboard navigation, range select
+  (`Shift`+arrows), copy/cut/paste as one undoable step, delete/clear, row and
+  column insert/delete/append, and column operations (`Ctrl+Alt+N` / `Ctrl+Alt+C`
+  add row/column at end; other row/column actions are menu/context-menu/toolbar
+  actions in the native UI).
+- **Linked brushing**: selecting worksheet rows highlights matching figure
+  points with rings; selecting a point can select its worksheet row. Brush state
+  is view state and is not saved or undoable.
 
 ## Import and export
 
-- Import CSV, TSV, TXT, and DAT with a live preview for encoding, delimiter,
-  header row, and skipped preamble rows.
-- Import Excel (`.xlsx`, `.xlsm`), Parquet, HDF5, and NetCDF (`.h5`, `.hdf5`,
-  `.nc`) when the corresponding modules are installed. Legacy `.xls` shows a
-  clear message to save as `.xlsx`.
-- Import Origin/OriginPro projects (`.opj`, `.opju`, `.ogw`, `.oggu`, `.ogg`,
-  `.ogm`, `.ogmu`) directly: every workbook, worksheet, column
-  label/unit/designation and Origin graph is converted into GraphMatrix data
-  and plottable graphs.
-- Text import detects delimiters and headers, falls back to Latin-1 when UTF-8
-  fails, removes duplicate header names, tolerates ragged rows, turns missing or
-  non-numeric fields into gaps/NaN, rejects binary and empty files, and supports
-  custom extensions through `register_importer`.
-- Drag and drop data files or `.rsproj` project files onto the window. Batch
-  import many files in one undoable step.
+- Import CSV/TSV/TXT/DAT with delimiter and header detection, encoding/Latin-1
+  fallback, duplicate-header handling, ragged rows, missing/non-numeric values
+  as NaN, and binary/empty-file rejection. The native UI import dialog shows a
+  preview and uses the sidecar importer.
+- Import Excel (`.xlsx`, `.xlsm`), Parquet, HDF5/NetCDF (`.h5`, `.hdf5`,
+  `.nc`, requires `h5py`), and **Origin** projects (`.opj`, `.opju`, `.ogw`,
+  `.ogg`, `.ogm`, plus Unicode/window variants `.ogwu`, `.oggu`, `.ogmu`).
+  Origin import converts worksheets, column labels/units/designations, and
+  graph series into GraphMatrix workbooks and plottable graphs. Legacy `.xls`
+  is rejected with a message to save as `.xlsx`.
+- Custom importers can be registered headlessly with `register_importer`.
 - Export worksheets to CSV.
-- Export graphs to PDF, SVG, EPS, PNG, TIFF, and JPEG. Options: width/height in
-  millimetres, DPI, transparent background, print-safe white background, grid
-  lines, "Match on-screen proportions", and ratio presets (1:1, 4:3, 3:2, 16:9,
-  golden).
-- Export every graph in a project in one batch with overwrite confirmation and a
-  per-file failure summary. Exports preserve layout, theme, journal preset,
-  annotations, reference lines, legend, title, and axis labels.
+- Native figure export: SVG, PNG, JPEG, TIFF directly; PDF/EPS with
+  `rsvg-convert` (`GRAPHMATRIX_RSVG`, resources, or `PATH`). Options cover size
+  in millimetres, DPI, transparent/print-white background, grid, aspect, and
+  zoom preservation. Export all graphs uses the same native path and reports
+  per-file failures.
+- Python-core export (CLI, MCP, pipeline, analysis bundle) uses matplotlib and
+  supports PDF, SVG, EPS, PNG, TIFF, and JPEG.
 - Export a project as a runnable Python script and export an analysis bundle
-  (project, CSV data, figures, `reproduce.py`, `methods.md`, `provenance.json`).
+  (`project.rsproj`, CSV data, figures, `reproduce.py`, `methods.md`,
+  `provenance.json`).
 
-## Graphs
+## Graphs and 3D
 
-- Multi-layer 2D graphs with line, scatter, line+symbol, bar, area, step, and
-  error-bar styles; dashed/dotted/dash-dot/long-dash line styles; marker symbols
-  with size control; per-plot color, line width, legend label, and Y-axis side.
-- Z/colour plot styles: color-mapped scatter, heatmap, and contour using a Z
-  column and colour map. Scattered XYZ samples are gridded for heatmap/contour.
-- Interactive 3D scatter and surface plots with PyVista when the `plot3d` extra is
-  installed. 3D figures export through the matplotlib renderer.
-- Graph templates: **Simple**, **Stack** (vertical panels sharing X),
-  **Stacked line** (one band per layer; band pitch and normalized/absolute layer
-  Y modes), **Double Y** (secondary right axis), **X-Twin** (side-by-side panels
-  sharing Y), and **Grid** (R×C panels).
-- Per-panel properties: title, X/Y/Y2/Z labels, linear or log scales, limits,
-  legend visibility, Y-axis visibility, Y mode (`absolute` or `normalized`),
-  minor ticks, tick direction, label font family/size/color, title size/color,
-  plot theme, and layout fields (rows, columns, panel gaps, Y delta, band pitch).
-- Reference lines (horizontal and vertical) with orientation, position, color,
-  width, dash style, and optional label. Lines belong to a layer, are undoable,
-  and are included in exports.
-- Text annotations placed on the graph, drawn in exports. Graph style templates
-  save and apply the look of a graph without changing its data.
-- Journal presets: Default, Nature single/double, Science single/double, APS
-  single, IEEE single/double. Presets set figure size and typography and restore
-  them on export.
-- Plot themes: Follow app theme, Classic light/dark, Seaborn, Earth, Monochrome,
-  Publication. The export follows the graph's theme or the app theme.
-- Canvas tools: zoom in, zoom out, fit, grid switch, and data readout switch. The
-  grid setting is saved with the graph. Canvas overlay widgets never appear in
-  exported figures.
-- Hover data readout shows a crosshair and nearest point's series, X, and Y. The
-  readout is interface only.
-- Panel marker names and frames the edited panel in grid, stack, and X-twin
-  layouts; selecting a plot jumps to its panel.
-- Empty-graph overlay explains how to add data or reports missing data when the
-  source column or sheet was renamed or deleted.
-- Plot list supports add/remove plot, add/remove layer, rename, move up/down, and
-  remove; drag a column from the Project Explorer onto a graph to plot it.
-- View limits on screen are preserved on export, so a zoomed or panned figure
-  exports what you see.
+- **Plot styles (12):** line, scatter, line+symbol, bar, area, step, error bar,
+  colour-mapped scatter, heatmap, contour, 3D scatter, and 3D surface.
+- **Line styles:** solid, dash, dot, dashdot, longdash. Markers/symbol sizes,
+  per-plot colour, line width, area fill/opacity, legend label, Y-axis side,
+  and error columns.
+- **Graph layouts (6):** Simple, Stack, Stacked line (bands with pitch and
+  normalized/absolute Y modes), Double Y, X-Twin, and Grid (R×C).
+- **Panel/graph properties:** titles, X/Y/Y2/Z labels, fonts/sizes/colors, log
+  or linear scales, limits, legends, Y-axis visibility, normalized Y mode,
+  minor ticks, tick direction, plot theme, journal presets, panel gaps, Y delta,
+  and band pitch.
+- **Annotations and reference lines:** text annotations, horizontal/vertical
+  reference lines with label/dash/width/color; WYSIWYG layout overrides and
+  drawings (trend line, arrow, rectangle, ellipse, text) are stored in graph
+  layout; drawings are included in exports.
+- **Native 3D:** 3D scatter/surface render in the Rust Scene2D figure renderer
+  as interactive orthographic projections. Drag rotates, Shift/right-drag pans,
+  and the wheel zooms; the stored `view3d` is saved in the graph layout and used
+  by exports. PyVista is not required by the native UI; `plot3d` remains a
+  legacy core/headless extra.
+- **Interactive figure canvas:** hit testing, select/drag/resize annotations and
+  axes, inline text editing, arrow-key nudge, delete, zoom/pan/fit, hover
+  crosshair/readout, grid toggle, linked-brushing rings, M4 pixel-column
+  decimation, and plot style picker.
+- **Templates and presets:** graph style templates save/apply via
+  `graphmatrix.core.templates`; journal presets (Default, Nature, Science, APS,
+  IEEE) set figure dimensions and typography for export. Plot themes follow the
+  shared core theme tables.
 
 ## Analysis
 
-- Descriptive statistics: N, mean, standard deviation, quartiles, skew, kurtosis,
-  confidence interval; single-column and multi-column summaries.
-- Linear and polynomial regression (degree 2–10), multiple regression via the
-  Python API, and optional X fit regions (`x_min`/`x_max`) for regression and
-  nonlinear fits.
-- Nonlinear fitting through `lmfit`: Exponential Decay, Exponential Growth,
-  Gaussian, Log-Normal, Lorentzian, Power Law, Sigmoid, Sinusoid, and Step.
-  Reports parameters with standard errors, R², χ², AIC/BIC; optional Y-error
-  column, initial parameters, and fit region.
-- Peak finding with prominence and distance controls, FWHM, and optional area
-  integration between prominence bases.
-- Multi-peak Gaussian/Lorentzian deconvolution with approximate centers or
-  automatic detection and a constant baseline.
-- Slope over an X range with intercept, R², slope standard error, Δy/Δx, and
-  annotate-on-graph.
-- Signal processing: FFT spectrum, Savitzky-Golay smoothing, moving average,
-  Butterworth low-pass/high-pass filters, derivative, integration, interpolation,
-  and baseline correction (polynomial, linear, ALS, rolling ball, rubber band,
-  median). Baseline results return the baseline and corrected curves.
-- Statistics: independent, paired, and one-sample t-tests; one-way ANOVA; Pearson
-  and Spearman correlation; correlation matrix; histogram.
-- Batch statistics table over every numeric column in the project.
-- Recipes save an operation and parameters as JSON and re-run on another series
-  or batch over files. Supported recipes: descriptive, regression, fit, peaks,
-  deconvolution, signal, slope, digitize.
-- Every report can add curves back as columns or plot them on the active graph;
-  slope and summary reports can annotate the graph. Reports with curves include
-  undoable commands.
+- **Descriptive statistics:** N, mean, standard deviation, quartiles, skew,
+  kurtosis, confidence interval; single-column and multi-column summaries.
+- **Correlation & covariance / histogram:** Pearson/Spearman correlation,
+  correlation matrix, configurable histogram bins.
+- **Regression:** linear and polynomial (degree 2–10) regression with optional
+  X fit regions (`x_min`/`x_max`); multiple regression is available through the
+  Python API.
+- **Nonlinear fitting:** lmfit models Exponential Decay, Exponential Growth,
+  Gaussian, Log-Normal, Lorentzian, Power Law, Pseudo-Voigt, Sigmoid, Sinusoid,
+  and Step. Reports parameter values ± standard errors, R², χ², AIC/BIC;
+  supports optional Y errors, initial parameters (API), and fit regions.
+- **Peak analysis:** position, height, prominence, distance, FWHM, and optional
+  per-peak area integration between prominence bases.
+- **Peak deconvolution:** Gaussian or Lorentzian multi-peak fits with explicit
+  or auto-detected centers and constant baseline.
+- **Slope over range:** slope, intercept, R², slope standard error, Δy/Δx for an
+  X window, with annotate-on-graph support.
+- **Signal processing:** Savitzky-Golay smoothing, moving average, Butterworth
+  low/high-pass filters, FFT spectrum, derivative, integrate, interpolate, and
+  baseline correction (polynomial, linear, ALS, rolling ball, rubber band,
+  median).
+- **Statistics:** independent, paired, and one-sample t-tests; one-way ANOVA;
+  Pearson/Spearman correlation; correlation matrix; histogram; batch statistics
+  over numeric columns.
+- Result tables can add curves back as worksheet columns (undoable), plot them
+  on the active graph, annotate the graph, or export the table. Provenance
+  records analysis operations.
+
+## Digitizing and live data
+
+- **Digitize from image:** native UI form takes an image path and full-image
+  X/Y bounds, runs the sidecar digitizer (image pixels to data coordinates),
+  and adds the recovered curve to the active sheet/graph. Advanced options
+  (four anchors, threshold/invert, colour isolation/tolerance, X range,
+  aggregation, linear/log axes) are available through `api.digitize(...)`, MCP
+  `digitize`/`live_digitize`, recipes, and pipeline steps.
+- **Live data:** the Tools form configures a delimited file source, target
+  sheet, rate, and row count; the sidecar samples rows into the target sheet
+  and marks the feed running/session state (`Stop` clears it). Continuous
+  background tailing is not yet implemented in the native sidecar;
+  `graphmatrix.core.live.LiveFileSource` and MCP `run` provide headless
+  tailing helpers.
 
 ## Reproducibility and projects
 
-- Command history with undo/redo, a branching undo **Timeline** (**Edit → Timeline** / **View → Timeline**): jump to any earlier step, and edit from there to branch off while the old future branch stays available; macro recording to a runnable script.
-- Provenance log that records imports and analysis results in plain language.
-- **Tools → Analysis Methods…** shows the methods write-up; **Export Analysis
-  Bundle…** writes project, CSV data, figures, `reproduce.py`, `methods.md`, and
-  `provenance.json`.
-- Project versions via the toolbar **Version** menu or **View → Project
-  Versions**: create named snapshots with notes, restore one, or delete one.
-  Versions are stored inside the project file and included in MCP summaries.
-- Project files are atomic `.rsproj` zip archives with `project.json` and
-  `arrays/*.npy`; saving keeps `<name>.rsproj.bak`; autosave writes
-  `<name>.rsproj.autosave` and offers recovery. Newer format versions and foreign
-  files are refused with clear errors.
-- External file changes reload clean projects; unsaved changes are kept and
-  reported instead.
-- Recent projects list (last five, missing files pruned) on the Welcome page and
-  **File → Open Recent**.
-
-## Digitizing
-
-- Recover an `(x, y)` curve from a PNG/JPEG/TIFF plot image with four
-  calibration anchors (X1, X2, Y1, Y2); pixel values can be nudged.
-- Extract by darkness threshold or colour isolation with tolerance, inversion,
-  X range restriction, aggregate mode, and linear or log axes. Invalid anchors
-  and empty spans raise descriptive errors.
-- Available from the GUI dialog, `api.digitize(...)`, MCP `digitize` and
-  `live_digitize`, a recipe, and a YAML pipeline step. Optionally plot the
-  recovered curve on an existing graph for an overlay check.
-
-## Live data
-
-- **Tools → Live Data…** tails a delimited text file (CSV, TSV, TXT, DAT, or
-  custom separator) into a new or existing worksheet in a chosen workbook.
-- Poll interval setting, Start, Stop All, and preview-first-rows actions.
-- Polled rows append as undoable commands, so grids and graphs refresh live.
-- Numeric values convert to floats; non-numeric or ragged fields become NaN;
-  header lines are skipped; truncated files restart from the beginning; blank
-  lines are ignored.
-- Live feeds are session state and are not serialized into the project file.
-- `graphmatrix.core.live.LiveFileSource` exposes the same tail logic headlessly.
+- Branching command history in the **Timeline** workspace (click a step to jump;
+  future branches remain available). Python `CommandStack` is the authority for
+  project undo/redo/timeline; Rust keeps ephemeral view state.
+- **Named project versions** create/restore/delete snapshots stored inside the
+  project file and reported by MCP/session summaries.
+- **Provenance/methods:** commands and analysis records describe what happened;
+  `methods.md` and `provenance.json` are produced by the core
+  `export_analysis_bundle` API (the native Export analysis bundle action writes
+  a zip with `project.py`, `project.json`, `manifest.json`).
+- **Project files:** `.rsproj` zip archive with `project.json` and
+  `arrays/*.npy` (format version 3). Atomic save keeps `.rsproj.bak`; autosave
+  recovery files are written under the state directory and cleared on explicit
+  save; newer format versions and foreign archives are rejected with clear
+  errors. Recent projects list the last five existing projects in the native UI
+  config directory.
 
 ## Automation and scripting
 
-- Embedded Python console and script runner with the project, commands, numpy,
-  scipy, math, model classes, and `GraphMatrixAPI`.
-- Macro recording captures model commands and writes a runnable Python script.
-- Batch import (one undoable step) and batch analysis recipes over many files
-  with report and figure output.
-- YAML pipelines with `import`, `column`, `graph`, `plot`, `fit`, `analyze`
-  (peaks/describe), `digitize`, `export`, `save`, and `code` steps.
-- Command-line interface: bare `graphmatrix` opens the GUI; `run`, `export`,
-  `list`, `doctor`, and pipeline execution; see the [CLI reference](cli.md).
-- MCP server with standalone session tools and live window tools (data, graphs,
-  properties, export, digitizing, screenshots, shortcuts). See the
-  [MCP guide](mcp.md).
-- Plugin system discovers modules under `graphmatrix.plugins` with
-  `register(context)` and adds actions to the **Plugins** menu. Failures are
-  reported without preventing startup. Custom importers are registered through
-  `register_importer`. See [scripting and plugins](scripting.md).
+- Embedded Python **Console** backed by `GraphMatrixAPI` with script/macro
+  list, runnable history, completions, variable namespace, console output
+  cards, Stop/interrupt, Record Macro, and script save/run.
+- **Recipes:** save/re-run analysis operations as JSON (`descriptive`,
+  `regression`, `fit`, `peaks`, `deconvolution`, `signal`, `slope`,
+  `digitize`).
+- **YAML pipelines:** `import`, `column`, `graph`, `plot`, `fit`, `analyze`,
+  `digitize`, `export`, `save`, and `code` steps; run headlessly with
+  `graphmatrix run pipeline.yaml`.
+- **Batch:** native batch import (comma/newline list), batch analysis form
+  (tool across listed sheets), and headless batch/report helpers in
+  `graphmatrix.core.batch`.
+- **CLI:** `graphmatrix` (launch GUI), `run`, `export`, `list`, `doctor`; see
+  the [CLI reference](cli.md).
+- **MCP server:** standalone session tools (`connect`, `summary`, `run`,
+  `digitize`, `export`) and live tools for a running window (data, graphs,
+  properties, export, digitizing, UI state/actions, screenshots, shortcuts) over
+  the sidecar's same-user Unix socket on POSIX. See [MCP guide](mcp.md).
+- **Python extension APIs:** custom importers via `register_importer`, plugin
+  loader in `graphmatrix.plugins` (headless/core API; the native UI does not
+  currently have a plugin menu).
 
-## Interface and discoverability
+## Packaging and documentation
 
-- Project Explorer, Properties inspector (editable Name and graph layout
-  fields), tabbed workspace with per-tab close buttons, Graph Editor dock with
-  collapsible Plots/Plot Properties/Reference Lines sections, and Python Console.
-- Welcome page with recent projects, quick-start actions, and keybinding chips.
-- Six appearance themes: Classic Dark/Light, Modern Dark/Light, shadcn Dark/Light.
-  Theme colors also drive the plot canvas; each graph can override with a plot
-  theme.
-- Preferences: theme, new-column decimals, Ctrl+wheel zoom, default canvas
-  renderer, default graph type, export defaults, autosave interval, and
-  discard-change warnings.
-- Command palette (`Ctrl+Shift+P`) fuzzy-searches and runs registered actions
-  with their shortcuts.
-- Searchable keyboard shortcuts dialog (`F1` / `Ctrl+Shift+K`): filter commands,
-  select a menu/toolbar action, set a new shortcut, reject conflicts, restore one
-  or all defaults, and persist overrides. Worksheet-only shortcuts are read-only.
-- MCP keybinding tools (`live_list_shortcuts`, `live_set_shortcut`,
-  `live_reset_shortcut`) work only against a running live window.
-- Help menu: User Guide, Open Log Folder, Keyboard Shortcuts, About GraphMatrix.
-- Logging to `~/.local/state/graphmatrix/graphmatrix.log` (rotating) with
-  `GRAPHMATRIX_LOG_LEVEL=DEBUG` for detailed output.
-- Single-instance endpoint and IPC bridge files allow live MCP clients to find
-  and drive the running window on POSIX sockets or loopback TCP.
-
-## Project layout and packaging
-
-- Core/UI separation keeps `core/` free of PySide6 imports for headless analysis
-  and tests.
-- PyInstaller spec and build script produce per-platform bundles; CI runs tests
-  on Linux, macOS, and Windows and builds bundles on version tags. See
-  [Packaging](PACKAGING.md).
-- Documentation site builds from this repository with Sphinx, MyST,
-  sphinx-gallery, and marimo notebooks.
+- Native Rust binary plus frozen PyInstaller Python sidecar; release artifacts
+  for Linux, Windows, and macOS with `install.sh`, `install.ps1`, and
+  `SHA256SUMS`. See [Packaging](PACKAGING.md).
+- Sphinx/MyST documentation site, sphinx-gallery plot examples, and marimo
+  notebooks; build with `python docs/build_docs.py` after installing the `docs`
+  extra.
+- Python core stays free of Qt/UI dependencies; Rust owns GPUI rendering and
+  interaction; the sidecar IPC contract lives in `crates/gm-bridge` and
+  `src/graphmatrix/bridge`.

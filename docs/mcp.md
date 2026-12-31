@@ -3,32 +3,44 @@
 GraphMatrix ships an MCP server for AI assistants. Install the optional extra:
 
 ```bash
-pip install "graphmatrix[mcp]"
+pip install -e ".[mcp]"
 ```
+
+The server has two families of tools: **standalone session tools** that work on
+a project inside the MCP server process, and **live tools** that control a
+running native GraphMatrix window through its Python sidecar's same-user local
+IPC bridge.
 
 ## Run modes
 
 ### Client-launched stdio
 
-Point the MCP client at `graphmatrix-mcp`. The client starts and stops the server
-process.
+Point the MCP client at `graphmatrix-mcp`. The client starts and stops the
+server process.
 
 ```json
 { "mcpServers": { "graphmatrix": { "command": "graphmatrix-mcp" } } }
 ```
 
-### Port-based server
+### Loopback HTTP/SSE
 
-Run the server yourself when several clients should share one endpoint.
+Run the server yourself when several clients should share one endpoint. The
+default host is `127.0.0.1`.
 
 ```bash
 graphmatrix-mcp                                   # stdio
-graphmatrix-mcp --transport http --port 8765     # HTTP
+graphmatrix-mcp --transport http --port 8765     # HTTP (127.0.0.1)
+graphmatrix-mcp --transport sse --host 127.0.0.1 --port 8765
 ```
 
 ```json
 { "mcpServers": { "graphmatrix-live": { "url": "http://127.0.0.1:8765/mcp" } } }
 ```
+
+The server has no built-in authentication or TLS. Keep HTTP/SSE bound to
+loopback and do not expose it to other machines without your own access control.
+`--no-banner` suppresses the FastMCP startup banner. See
+[SECURITY](https://github.com/hitaishi2222/GraphMatrix/blob/main/SECURITY.md).
 
 ## Standalone session tools
 
@@ -41,14 +53,21 @@ need a running GUI.
 | `summary` | Return workbooks, sheets, columns, graphs, layout types, and versions. |
 | `run` | Execute Python against the session project through `GraphMatrixAPI`. |
 | `digitize` | Recover a curve from an image into the session project. |
-| `export` | Export selected graphs from the session project. |
+| `export` | Export selected graphs from the session project (Python matplotlib exporter). |
+
+`run` executes arbitrary Python in the server process with your user
+privileges; only connect/run trusted projects and code.
 
 ## Live bridge
 
-A running GraphMatrix window listens on a local socket and publishes an endpoint
-file in the state directory. Live tools use that bridge to edit the open project.
-Changes appear immediately in the window and use the GUI command stack, so undo
-works as usual.
+A running native GraphMatrix window's Python sidecar publishes a same-user
+Unix-domain socket (`~/.local/state/graphmatrix/ipc-<pid>.sock`, mode `0600`) and
+endpoint JSON (`ipc-<pid>.json`) on POSIX. `GRAPHMATRIX_SIDECAR_IPC=0` disables
+it. Live tools read the endpoint, send operations to the sidecar, and receive
+snapshot events that the Rust window applies. Project edits use the GUI command
+stack, so changes appear immediately and are undoable. The live sidecar socket
+is currently POSIX-only; on Windows the standalone session tools remain
+available.
 
 | Tool | Purpose |
 | --- | --- |
@@ -60,17 +79,19 @@ works as usual.
 | `live_set_graph_type` | Switch a graph template or resize its panel grid. |
 | `live_set_property` | Set graph and panel properties such as labels, scales, limits, legend, and themes. |
 | `live_delete_graph` | Remove a graph. |
-| `live_save` / `live_export` | Save the project or export graphs using the current theme and proportions. |
+| `live_save` / `live_export` | Save the project or export graphs using the Python core exporter. |
 | `live_digitize` | Digitize a curve into the open project, optionally plotting it on a graph. |
 | `live_run` | Execute Python against the live project. |
 | `live_open` | Open a project file in the running window. |
-| `live_screenshot` | Capture the window to an image file. |
+| `live_screenshot` | Capture the window (currently Hyprland via `hyprctl` + `grim`; briefly focuses the window). |
+| `live_ui` | Inspect or drive the native window: state, app actions, UI action ids, synthetic keys, workspace/sheet/graph/cell selection, forms, toggles, modals. |
 | `live_list_shortcuts` | List editable menu/toolbar actions and fixed worksheet shortcuts. |
 | `live_set_shortcut` | Rebind one menu/toolbar action; conflicting bindings are refused. |
 | `live_reset_shortcut` | Restore one action's default binding, or all bindings if omitted. |
 
-Live project edits go through the GUI command stack and remain undoable. The live
-bridge is part of the GraphMatrix process and needs no server configuration.
+Live project edits go through the Python `CommandStack` and remain undoable.
+The live bridge is part of the sidecar process and needs no MCP server
+configuration in the app.
 
 ## Driving the open window
 
@@ -79,48 +100,59 @@ bridge is part of the GraphMatrix process and needs no server configuration.
 2. Call `live_add_data` when the project needs data. Column generators include
    `linspace`, `arange`, `sin`, `cos`, `random`, and `ramp`.
 3. Call `live_create_graph` to create a figure and open its tab.
-4. Call `live_add_plot` for additional panels or series.
+4. Call `live_add_plot` for additional panels or series (`replace: true` clears
+   a replicated series; `panel` is 1-based).
 5. Call `live_set_property` for labels, scales, limits, or themes.
 6. Use `live_export` or `live_save` to persist output.
+7. Use `live_ui` for UI-only actions or inspection (for example `action="state"`
+   or an app action/action id from the listed `act` names).
 
 Use `live_run` for workflows that the high-level tools do not cover.
 
 ## Keybinding tools
 
-Keybinding tools are **live-only**. They require a running GraphMatrix window and
-there is no standalone fallback that edits preference files offline.
+Keybinding tools are **live-only**. They require a running GraphMatrix window
+and there is no standalone fallback that edits preference files offline.
 
 1. Call `live_list_shortcuts` with an optional `query` to find an `action_id`.
-   Example entries include `export.graph` and `tools.palette`.
+   Editable entries include save/open/undo/redo, command palette, preferences,
+   and export figure.
 2. Call `live_set_shortcut` with `action_id` and a portable shortcut string such
-   as `"Ctrl+Alt+E"`. Pass an empty string to clear the binding. A conflict with
-   another action returns an error and leaves both bindings unchanged.
+   as `"Ctrl+Alt+E"`. Pass an empty string to clear the binding (save/open/redo
+   defaults remain usable where fixed). A conflict with another action returns
+   an error and leaves both bindings unchanged.
 3. Call `live_reset_shortcut` with an `action_id` to restore that action, or call
    it without an `action_id` to restore every default.
 
-The change applies to the running window immediately and is saved to application
-settings for the next launch. Worksheet-local shortcuts such as cell copy and
-paste are listed under `fixed` and cannot be rebound through MCP.
+The change applies to the running window immediately and is saved to
+`shortcuts.json` in the config directory for the next launch. Worksheet-local
+shortcuts such as cell navigation, delete, and workspace switching are listed
+under `fixed` and cannot be rebound through MCP. The in-app shortcuts dialog is
+read-only.
 
 ## Digitizing through MCP
 
 Both `digitize` (session project) and `live_digitize` (open window) accept:
 
 - `image_path`
-- `x_anchors` and `y_anchors` as `[[pixel, value], [pixel, value]]`
-- `threshold` and `invert`, or `color` as an RGB list or `#rrggbb` with `tolerance`
+- `x_anchors` and `y_anchors` as `[[pixel, value], [pixel, value]]` (rows grow
+  downward)
+- `threshold` and `invert`, or `color` as an RGB list or `#rrggbb` with
+  `tolerance`
 - `x_start`, `x_end`, `aggregate`
 - `x_scale` and `y_scale` as `linear` or `log`
 - optional `graph` and `panel` for an overlay check
 
-The same extraction is available through `api.digitize(...)`, a `digitize` recipe,
-and a YAML pipeline step.
+The same extraction is available through `api.digitize(...)`, a `digitize`
+recipe, and a YAML pipeline step. Examples and a headless workflow live in
+[USAGE](USAGE.md#9-mcp-server-and-live-window-control).
 
 ## Related files
 
 - `src/graphmatrix/mcp_server.py`: tool definitions and registration.
-- `src/graphmatrix/core/ipc.py`: live bridge operations.
+- `src/graphmatrix/bridge/ipc_server.py`: sidecar live socket and UI action
+  bridge.
+- `src/graphmatrix/core/ipc.py`: endpoint discovery and client helpers.
 - `.agents/skills/graphmatrix-mcp/SKILL.md`: agent workflow instructions.
-- `examples/mcp_live_demo.py`: end-to-end live workflow.
-
-See the [usage guide](USAGE.md#mcp-server) for session examples.
+- `examples/mcp_live_demo.py`: end-to-end live workflow example.
+- [SECURITY](https://github.com/hitaishi2222/GraphMatrix/blob/main/SECURITY.md): trust model for MCP, live IPC, and code execution.
