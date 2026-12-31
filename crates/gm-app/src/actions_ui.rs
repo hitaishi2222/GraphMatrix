@@ -1673,6 +1673,12 @@ impl GraphMatrixApp {
                     "Show data readout on hover".to_string(),
                     self.prefs.show_readout,
                 ),
+                ("High contrast".to_string(), self.prefs.high_contrast),
+                ("Reduce motion".to_string(), self.prefs.reduced_motion),
+                (
+                    "Colour-vision safe plots".to_string(),
+                    self.prefs.color_vision_safe,
+                ),
             ],
             active_toggle: None,
         }));
@@ -1688,8 +1694,20 @@ impl GraphMatrixApp {
                 self.prefs.show_readout = !self.prefs.show_readout;
                 self.show_readout = self.prefs.show_readout;
             }
+            5 => self.prefs.high_contrast = !self.prefs.high_contrast,
+            6 => self.prefs.reduced_motion = !self.prefs.reduced_motion,
+            7 => {
+                self.prefs.color_vision_safe = !self.prefs.color_vision_safe;
+                self.prefs.plot_theme = if self.prefs.color_vision_safe {
+                    "plot-colorblind".into()
+                } else {
+                    "Precision Instrument".into()
+                };
+            }
             _ => {}
         }
+        gm_ui::set_high_contrast(self.prefs.high_contrast);
+        gm_ui::set_reduced_motion(self.prefs.reduced_motion);
         if let Some(Modal::Preferences(p)) = self.modal.as_mut() {
             if let Some((_, value)) = p.toggles.get_mut(index) {
                 *value = match index {
@@ -1698,6 +1716,9 @@ impl GraphMatrixApp {
                     2 => self.prefs.autosave,
                     3 => self.prefs.discard_warnings,
                     4 => self.prefs.show_readout,
+                    5 => self.prefs.high_contrast,
+                    6 => self.prefs.reduced_motion,
+                    7 => self.prefs.color_vision_safe,
                     _ => *value,
                 };
             }
@@ -1742,6 +1763,8 @@ impl GraphMatrixApp {
             .map(|f| crate::actions::parse_refresh_rate(&f.value))
             .unwrap_or(self.prefs.ui_refresh_rate_hz);
         gm_ui::set_ui_zoom_percent(self.prefs.ui_zoom);
+        gm_ui::set_high_contrast(self.prefs.high_contrast);
+        gm_ui::set_reduced_motion(self.prefs.reduced_motion);
         gpui::set_target_frame_rate(self.prefs.ui_refresh_rate_hz);
         let payload = json!({
             "chrome_theme": if self.light { "light" } else { "dark" },
@@ -1756,6 +1779,9 @@ impl GraphMatrixApp {
             "show_readout": self.prefs.show_readout,
             "legend_bg_opacity": self.prefs.legend_bg_opacity,
             "ui_refresh_rate_hz": self.prefs.ui_refresh_rate_hz,
+            "high_contrast": self.prefs.high_contrast,
+            "reduced_motion": self.prefs.reduced_motion,
+            "color_vision_safe": self.prefs.color_vision_safe,
         });
         crate::actions::save_preferences(&self.prefs);
         self.view_sync("prefs.set", payload);
@@ -3528,21 +3554,15 @@ impl GraphMatrixApp {
                 }
             }
         }
-        match self.rpc("analysis.run", params) {
-            Ok(result) => {
-                self.last_analysis = Some(result.clone());
-                self.analysis_history.push(result.clone());
-                self.apply_analysis_result(&result);
-                self.status_message = Some(format!(
-                    "{} complete · {} result rows",
-                    self.snapshot.analysis.results.title,
-                    self.snapshot.analysis.results.rows.len()
-                ));
-            }
-            Err(err) => {
-                self.apply_analysis_local_fallback();
-                self.notify_error(format!("Analysis ran locally (bridge: {err})"), cx);
-            }
+        if !self.start_async_request(
+            "analysis.run",
+            params,
+            crate::PendingKind::Analysis,
+            "Analysis",
+            cx,
+        ) && self.bridge.is_none()
+        {
+            self.apply_analysis_local_fallback();
         }
         cx.notify();
     }
@@ -4552,6 +4572,7 @@ impl GraphMatrixApp {
 
     pub(crate) fn poll_bridge_events(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.finish_pending_console(cx);
+        self.poll_pending_requests(cx);
         if self.resync_pending {
             self.resync_pending = false;
             if self.bridge.is_some() {
@@ -4609,6 +4630,38 @@ impl GraphMatrixApp {
                             })
                             .unwrap_or_default();
                         self.apply_live_snapshot(snapshot, opened, cx);
+                    }
+                }
+                "task.progress" => {
+                    if let Some(task_id) = event.get("task_id").and_then(Value::as_u64)
+                        && let Some(pending) = self
+                            .pending_requests
+                            .iter()
+                            .find(|p| p.task_id == Some(task_id))
+                    {
+                        let context = pending.context.clone();
+                        let stage = event
+                            .get("stage")
+                            .and_then(Value::as_str)
+                            .unwrap_or("running");
+                        let progress = event.get("progress").and_then(Value::as_f64).unwrap_or(0.0);
+                        self.status_message = Some(format!(
+                            "{context} · {stage} {:.0}%",
+                            (progress * 100.0).clamp(0.0, 100.0)
+                        ));
+                    }
+                }
+                "task.completed" => {
+                    self.handle_task_completed_event(event, cx);
+                }
+                "task.cancelled" => {
+                    if let Some(task_id) = event.get("task_id").and_then(Value::as_u64)
+                        && let Some(idx) = self
+                            .pending_requests
+                            .iter()
+                            .position(|p| p.task_id == Some(task_id))
+                    {
+                        self.complete_pending_request(idx, Err("request cancelled".into()), cx);
                     }
                 }
                 "ui" => {
@@ -4795,6 +4848,13 @@ impl GraphMatrixApp {
                 "transcript_blocks": self.snapshot.console.transcript.len(),
                 "api_refs": self.snapshot.console.api_refs.iter().map(|r| r.call.clone()).collect::<Vec<_>>(),
             },
+            "pending_requests": self.pending_requests.iter().map(|p| json!({
+                "method": p.method,
+                "context": p.context,
+                "task_id": p.task_id,
+                "request_id": p.request_id,
+                "elapsed_ms": p.started.elapsed().as_millis() as u64,
+            })).collect::<Vec<_>>(),
             "modal": self.ipc_modal_json(),
             "open_menu": self.open_menu.map(|m| format!("{:?}", m)),
             "context_menu": self.context_menu.as_ref().map(|m| json!({
@@ -4824,6 +4884,9 @@ impl GraphMatrixApp {
                 "show_readout": self.prefs.show_readout,
                 "legend_bg_opacity": self.prefs.legend_bg_opacity,
                 "ui_refresh_rate_hz": self.prefs.ui_refresh_rate_hz,
+                "high_contrast": self.prefs.high_contrast,
+                "reduced_motion": self.prefs.reduced_motion,
+                "color_vision_safe": self.prefs.color_vision_safe,
             },
             "act_names": [
                 "workspace:figure", "workspace:worksheet", "workspace:explorer", "workspace:analysis", "workspace:console", "workspace:timeline",

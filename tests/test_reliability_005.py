@@ -1,4 +1,4 @@
-"""Release 0.0.5 reliability contracts: truthful mutations, history, recovery."""
+"""Release 0.0.5/0.1.0 baseline reliability contracts: truthful mutations, history, recovery."""
 
 from __future__ import annotations
 

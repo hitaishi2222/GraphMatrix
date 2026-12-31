@@ -28,7 +28,7 @@ hiddenimports = (
     ]
 )
 
-datas = collect_data_files("matplotlib")
+datas = collect_data_files("matplotlib") + collect_data_files("graphmatrix")
 
 a = Analysis(
     [ENTRY],

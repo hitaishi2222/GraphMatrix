@@ -30,7 +30,7 @@ body:
     attributes:
       label: GraphMatrix version / commit
       description: Version or commit you are using, if relevant.
-      placeholder: "0.0.5 / abc1234"
+      placeholder: "0.1.0 / abc1234"
   - type: input
     id: platform
     attributes:

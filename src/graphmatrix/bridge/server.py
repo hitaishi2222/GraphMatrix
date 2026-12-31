@@ -20,6 +20,8 @@ import numpy as np
 from .dto import PROTOCOL_VERSION
 from .handlers import HandlerRegistry
 from .runtime import BridgeError, BridgeRuntime
+from .scheduler import RequestScheduler
+from .schema import ASYNC_METHODS
 
 MAX_FRAME_BYTES = 64 * 1024 * 1024
 
@@ -117,6 +119,11 @@ def serve(
         with out_lock:
             write_frame(out_stream, payload)
 
+    scheduler = RequestScheduler(
+        runtime, registry, write_locked, exec_lock=runtime_lock
+    )
+    runtime.scheduler = scheduler
+
     ipc = None
     if os.environ.get("GRAPHMATRIX_SIDECAR_IPC", "1") != "0":
         with contextlib.suppress(Exception):
@@ -176,10 +183,41 @@ def serve(
                     {"id": message.get("id"), "ok": True, "result": {"ok": True}}
                 )
                 continue
-            if method_name == "console.interrupt":
-                # Handled without runtime_lock so Stop works while a console
-                # execution (which holds runtime_lock) is still running.
+            if method_name in (
+                "console.interrupt",
+                "analysis.cancel",
+                "task.status",
+                "task.cancel",
+                "task.list",
+            ):
+                # Handled without runtime_lock so cancellation/status requests
+                # reach the sidecar while a request holds the execution lock.
                 response = handle_message(registry, message)
+                write_locked(response)
+                continue
+            params = message.get("params") or {}
+            wants_async = isinstance(params, dict) and params.get("async") is True
+            if (
+                wants_async
+                and method_name in ASYNC_METHODS
+                and method_name
+                not in (
+                    "console.run",
+                    "console.run_script",
+                    "macro.run",
+                )
+            ):
+                request_id = message.get("id")
+                try:
+                    accepted = scheduler.submit(method_name, params)
+                    response = {"id": request_id, "ok": True, "result": accepted}
+                except BridgeError as exc:
+                    response = {
+                        "id": request_id,
+                        "ok": False,
+                        "error": exc.message,
+                        "code": exc.code,
+                    }
                 write_locked(response)
                 continue
             if method_name in ("console.run", "console.run_script", "macro.run"):
@@ -216,6 +254,7 @@ def serve(
                 )
                 break
     finally:
+        scheduler.drain()
         if ipc is not None:
             ipc.close()
     return 0

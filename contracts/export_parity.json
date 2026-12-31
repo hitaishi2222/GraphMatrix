@@ -1,0 +1,137 @@
+{
+  "title": "Parity Fixture",
+  "subtitle": "Shared semantic fixture",
+  "show_title": true,
+  "show_subtitle": true,
+  "graph_type": "simple",
+  "layout_rows": 1,
+  "layout_cols": 1,
+  "x_label": "Time (s)",
+  "y_label": "Amplitude",
+  "x_range": [
+    0.0,
+    2.0
+  ],
+  "y_range": [
+    -1.0,
+    1.0
+  ],
+  "x_scale": "linear",
+  "y_scale": "linear",
+  "show_legend": true,
+  "show_grid": false,
+  "paper_label": "Light \u00b7 100 \u00d7 75 mm",
+  "width_mm": 100.0,
+  "height_mm": 75.0,
+  "dpi": 300,
+  "axis_style": "l",
+  "tick_direction": "out",
+  "axis_width": 1.4,
+  "annotation": {
+    "text": "Parity note",
+    "x": 0.1,
+    "y": 0.9,
+    "size": 11.0,
+    "bold": false,
+    "leader": false,
+    "color": "#18222F"
+  },
+  "reflines": [
+    {
+      "axis": "y",
+      "value": 0.0,
+      "label": "Zero"
+    }
+  ],
+  "plots": [
+    {
+      "name": "Sin",
+      "style_kind": "line",
+      "legend": "Sin",
+      "color": "0072B2",
+      "y_axis": "left",
+      "panel": 0,
+      "line_width": 2.0,
+      "line_style": "solid",
+      "points": [
+        [
+          0.0,
+          0.0
+        ],
+        [
+          1.0,
+          0.8415
+        ],
+        [
+          2.0,
+          0.9093
+        ]
+      ]
+    },
+    {
+      "name": "Cos",
+      "style_kind": "line+symbol",
+      "legend": "Cos",
+      "color": "D55E00",
+      "symbol": "o",
+      "y_axis": "left",
+      "panel": 0,
+      "line_width": 2.0,
+      "line_style": "dash",
+      "points": [
+        [
+          0.0,
+          1.0
+        ],
+        [
+          1.0,
+          0.5403
+        ],
+        [
+          2.0,
+          -0.4161
+        ]
+      ]
+    }
+  ],
+  "panels": [
+    {
+      "name": "Layer 1",
+      "x_label": "Time (s)",
+      "y_label": "Amplitude",
+      "y2_label": "",
+      "x_scale": "linear",
+      "y_scale": "linear",
+      "x_range": [
+        0.0,
+        2.0
+      ],
+      "y_range": [
+        -1.0,
+        1.0
+      ],
+      "has_y2": false,
+      "show_y_axis": true,
+      "show_x_axis": true,
+      "show_legend": true,
+      "tick_direction": "out",
+      "axis_style": "l",
+      "axis_width": 1.4,
+      "show_minor_ticks": true
+    }
+  ],
+  "legend": [
+    {
+      "name": "Sin",
+      "color": "0072B2"
+    },
+    {
+      "name": "Cos",
+      "color": "D55E00"
+    }
+  ],
+  "layer_count": 1,
+  "show_x_axis": true,
+  "show_y_axis": true,
+  "show_tick_labels": true
+}

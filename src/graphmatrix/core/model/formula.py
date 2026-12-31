@@ -88,6 +88,11 @@ _ALLOWED_NODES = (
 )
 
 
+def formula_functions() -> tuple[str, ...]:
+    """Names available to restricted column formulas."""
+    return tuple(sorted(_FUNCTIONS))
+
+
 class FormulaError(ValueError):
     pass
 

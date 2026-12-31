@@ -231,6 +231,20 @@ def _export_from_project(
 ) -> dict[str, Any]:
     from graphmatrix.core.scripting.graphs import GraphToolError, export_graphs
 
+    if format.lower() in ("opj", "opju"):
+        from graphmatrix.core.io.origin_io import write_origin
+
+        directory = Path(out_dir)
+        directory.mkdir(parents=True, exist_ok=True)
+        stem = (
+            "".join(
+                ch if ch.isalnum() or ch in "-_." else "_"
+                for ch in (project.name or "project")
+            ).strip("_")
+            or "project"
+        )
+        target = write_origin(project, directory / f"{stem}.{format.lower()}")
+        return {"files": [str(target)]}
     if not project.graphs:
         raise ValueError("project has no graphs")
     try:

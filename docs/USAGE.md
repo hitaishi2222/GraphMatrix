@@ -66,7 +66,7 @@ this guide says Ctrl.
   files.
 - Origin import converts Origin worksheets, column labels/units/designations,
   and graph references into GraphMatrix workbooks and plottable graphs. It
-  reads Origin files; GraphMatrix does not write `.opj`.
+  can also export `.opj`/`.opju` archives from the project model.
 - Legacy `.xls` is rejected with a message to save as `.xlsx`. Empty, binary,
   and malformed files fail with a clear error instead of creating an empty
   sheet.
@@ -314,7 +314,10 @@ writes recovery files under the state directory for dirty saved projects and is
 cleared on explicit save; the UI offers recovery when available. Opening a
 newer format version or a foreign/corrupt archive fails with a clear error and
 does not replace the current project. Origin `.opj`/`.opju` can be imported;
-GraphMatrix does not write Origin files.
+GraphMatrix can export its project model to `.opj`/`.opju` archives through
+`api.export_origin(path)`, the bridge `export.origin` method, or
+`export_all(format="opj")`; see [COMPATIBILITY](COMPATIBILITY.md) for the
+supported subset.
 
 ## 12. Help and diagnostics
 

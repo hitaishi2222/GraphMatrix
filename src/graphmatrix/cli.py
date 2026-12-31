@@ -122,7 +122,19 @@ def run_cmd(paths: tuple[str, ...], open_graph: str | None) -> None:
     "fmt",
     default="pdf",
     type=click.Choice(
-        ["pdf", "svg", "eps", "png", "tif", "tiff", "jpg", "jpeg"], case_sensitive=False
+        [
+            "pdf",
+            "svg",
+            "eps",
+            "png",
+            "tif",
+            "tiff",
+            "jpg",
+            "jpeg",
+            "opj",
+            "opju",
+        ],
+        case_sensitive=False,
     ),
 )
 @click.option(
@@ -161,6 +173,23 @@ def export_cmd(
     from graphmatrix.core.model import Project
 
     proj = Project.open(project)
+    if fmt.lower() in ("opj", "opju"):
+        from graphmatrix.core.io.origin_io import write_origin
+
+        out_path = (
+            Path(out_dir) if out_dir is not None else Path(project).with_suffix("")
+        )
+        target = (
+            out_path
+            if out_path.suffix.lower() == f".{fmt.lower()}"
+            else out_path / f"{_sanitize(Path(project).stem)}.{fmt.lower()}"
+        )
+        write_origin(proj, target)
+        if json_output:
+            click.echo(json.dumps({"files": [str(target)]}, separators=(",", ":")))
+        else:
+            click.echo(f"exported: {target}")
+        return
     if not proj.graphs:
         raise click.ClickException("project has no graphs")
 

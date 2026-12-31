@@ -1,11 +1,11 @@
 # Packaging & distribution
 
-GraphMatrix 0.0.5 ships the native Rust/GPUI desktop UI (`graphmatrix-gpui`)
+GraphMatrix 0.1.0 ships the native Rust/GPUI desktop UI (`graphmatrix-gpui`)
 with a frozen Python sidecar (`graphmatrix-bridge`) that owns the Qt-free
 scientific core. Legacy Qt/PySide6 and Python `gpui-toolkit` frontends are not
 shipped. Release CI covers Linux, Windows, and macOS.
 
-This page describes the packaging pipeline and the **intended 0.0.5 release
+This page describes the packaging pipeline and the **intended 0.1.0 release
 process**. Release workflow implementation lives in
 `.github/workflows/release.yml` and `packaging/`.
 
@@ -20,8 +20,9 @@ Tagged releases (`v*`) build and upload:
 - **macOS:** `GraphMatrix-macos-x86_64.dmg` and
   `GraphMatrix-macos-arm64.dmg` (Intel and Apple Silicon).
 - `install.sh` (Linux/macOS curl installer), `install.ps1` (Windows PowerShell
-  installer), `SHA256SUMS`, `sbom.cdx.json` (CycloneDX), and
-  `THIRD_PARTY_NOTICES.md`. Unsigned builds are called out in the release notes
+  installer), `SHA256SUMS`, `sbom.cdx.json` (CycloneDX),
+  `THIRD_PARTY_NOTICES.md`, and `COMPATIBILITY.md` (supported OS/format and
+  upgrade/downgrade notes). Unsigned builds are called out in the release notes
   and `UNSIGNED_BUILDS.md`.
 
 Installers download helpers:
@@ -88,9 +89,19 @@ Python scientific stack. `graphmatrix-bridge` runs the sidecar entry point from
 `packaging/bridge_entry.py` and excludes Qt/PyVista/notebook stacks from the
 frozen bundle.
 
+## Supported platforms and upgrade notes
+
+- **Linux x86_64:** Ubuntu 22.04+ baseline (glibc 2.35+); runtime libraries
+  listed below.
+- **Windows x64:** Windows 10 21H2+ / Windows 11.
+- **macOS:** 13+ (Ventura or newer), Intel x86_64 and Apple Silicon arm64.
+- **Project format:** release 0.1.0 writes `.rsproj` version 3 and reads
+  versions 1–3 via explicit migrations (`docs/COMPATIBILITY.md`). Downgrading to
+  an older 0.0.x build may require exporting data or restoring the `.bak`.
+
 ## Checksums, SBOM, and release gates
 
-Release 0.0.5 adds trust artifacts to the release pipeline; publish only
+Release 0.1.0 publishes trust artifacts to the release pipeline; publish only
 artifacts that pass their gates:
 
 1. **Build/test gates** on Linux, Windows, and macOS: Python tests/lint/format/
@@ -122,7 +133,7 @@ artifacts that pass their gates:
    uploaded to the GitHub release; include signing status and known limitations
    in release notes. Unsigned artifacts must be labeled as unsigned.
 
-The release process is being hardened in Release 0.0.5; where a workflow check
+The release process is being hardened in Release 0.1.0; where a workflow check
 is not yet automated, maintainers run the corresponding gate manually and record
 the result before publishing. Signing/notarization requires external
 certificates:

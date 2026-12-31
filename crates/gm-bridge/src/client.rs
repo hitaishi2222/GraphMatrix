@@ -1,6 +1,6 @@
 //! Sidecar supervisor and framed JSON client for `python -m graphmatrix.bridge`.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -19,6 +19,7 @@ pub struct BridgeClient {
     stdin: ChildStdin,
     rx: Receiver<Value>,
     next_id: u64,
+    responses: HashMap<u64, Value>,
     events: VecDeque<Value>,
     reader_alive: Arc<AtomicBool>,
     reader_error: Arc<std::sync::Mutex<Option<String>>>,
@@ -220,6 +221,7 @@ impl BridgeClient {
             stdin,
             rx,
             next_id: 1,
+            responses: HashMap::new(),
             events: VecDeque::new(),
             reader_alive,
             reader_error,
@@ -261,18 +263,17 @@ impl BridgeClient {
             match self.rx.recv_timeout(deadline) {
                 Ok(value) => {
                     if value.get("id").and_then(Value::as_u64) == Some(id) {
-                        if value.get("ok").and_then(Value::as_bool) == Some(true) {
-                            return Ok(value.get("result").cloned().unwrap_or(Value::Null));
-                        }
-                        return Err(value
-                            .get("error")
-                            .and_then(Value::as_str)
-                            .unwrap_or("bridge request failed")
-                            .to_string());
+                        return decode_response(&value);
                     }
-                    // Asynchronous frames (live snapshot / UI events) arrive
-                    // between request responses; keep them for the UI loop.
-                    self.events.push_back(value);
+                    if is_response_frame(&value)
+                        && let Some(other) = value.get("id").and_then(Value::as_u64)
+                    {
+                        self.responses.insert(other, value);
+                    } else {
+                        // Asynchronous frames (live snapshot / UI events) arrive
+                        // between request responses; keep them for the UI loop.
+                        self.events.push_back(value);
+                    }
                 }
                 Err(RecvTimeoutError::Timeout) => {
                     return Err(format!("bridge request `{method}` timed out after 15s"));
@@ -313,20 +314,22 @@ impl BridgeClient {
 
     /// Non-blocking response check for a request started with `send_request`.
     pub fn poll_response(&mut self, id: u64) -> Option<Result<Value, String>> {
+        if let Some(value) = self.responses.remove(&id) {
+            return Some(decode_response(&value));
+        }
         loop {
             match self.rx.try_recv() {
                 Ok(value) => {
                     if value.get("id").and_then(Value::as_u64) == Some(id) {
-                        if value.get("ok").and_then(Value::as_bool) == Some(true) {
-                            return Some(Ok(value.get("result").cloned().unwrap_or(Value::Null)));
-                        }
-                        return Some(Err(value
-                            .get("error")
-                            .and_then(Value::as_str)
-                            .unwrap_or("bridge request failed")
-                            .to_string()));
+                        return Some(decode_response(&value));
                     }
-                    self.events.push_back(value);
+                    if is_response_frame(&value)
+                        && let Some(other) = value.get("id").and_then(Value::as_u64)
+                    {
+                        self.responses.insert(other, value);
+                    } else {
+                        self.events.push_back(value);
+                    }
                 }
                 Err(TryRecvError::Empty) => return None,
                 Err(TryRecvError::Disconnected) => {
@@ -342,10 +345,18 @@ impl BridgeClient {
         }
     }
 
-    /// Drain any asynchronous event frames sent by the sidecar.
+    /// Drain any asynchronous event frames sent by the sidecar. Response
+    /// frames are kept aside for [`BridgeClient::poll_response`] so a request
+    /// response can never be lost in the event queue.
     pub fn poll_events(&mut self) -> Vec<Value> {
         while let Ok(value) = self.rx.try_recv() {
-            self.events.push_back(value);
+            if is_response_frame(&value)
+                && let Some(id) = value.get("id").and_then(Value::as_u64)
+            {
+                self.responses.insert(id, value);
+            } else {
+                self.events.push_back(value);
+            }
         }
         self.events.drain(..).collect()
     }
@@ -399,6 +410,25 @@ impl Drop for BridgeClient {
     }
 }
 
+/// A response frame carries `ok` and a request `id` but is not an event.
+fn is_response_frame(value: &Value) -> bool {
+    value.get("event").is_none()
+        && value.get("id").is_some()
+        && value.get("ok").and_then(Value::as_bool).is_some()
+}
+
+fn decode_response(value: &Value) -> Result<Value, String> {
+    if value.get("ok").and_then(Value::as_bool) == Some(true) {
+        Ok(value.get("result").cloned().unwrap_or(Value::Null))
+    } else {
+        Err(value
+            .get("error")
+            .and_then(Value::as_str)
+            .unwrap_or("bridge request failed")
+            .to_string())
+    }
+}
+
 fn read_frame<R: Read>(reader: &mut R) -> std::io::Result<Vec<u8>> {
     let mut len = [0u8; 4];
     reader.read_exact(&mut len)?;
@@ -430,6 +460,18 @@ mod tests {
         let frame = read_frame(&mut cursor).expect("frame");
         let decoded: Value = serde_json::from_slice(&frame).unwrap();
         assert_eq!(decoded, payload);
+    }
+
+    #[test]
+    fn response_frames_are_not_mistaken_for_events() {
+        let response = json!({"id": 7, "ok": true, "result": {"task_id": 2}});
+        let event = json!({"event": "task.progress", "task_id": 2, "progress": 0.5});
+        let error = json!({"id": 8, "ok": false, "error": "x", "code": -32000});
+        assert!(is_response_frame(&response));
+        assert!(!is_response_frame(&event));
+        assert!(is_response_frame(&error));
+        assert_eq!(decode_response(&response).unwrap(), json!({"task_id": 2}));
+        assert!(decode_response(&error).is_err());
     }
 
     #[test]

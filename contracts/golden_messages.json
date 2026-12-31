@@ -1,0 +1,92 @@
+{
+  "protocol_version": 1,
+  "handshake_request": {
+    "id": 1,
+    "method": "app.handshake",
+    "params": {
+      "client": "graphmatrix-gpui",
+      "protocol_version": 1
+    }
+  },
+  "handshake_response": {
+    "id": 1,
+    "ok": true,
+    "result": {
+      "protocol_version": 1,
+      "server": "graphmatrix.bridge",
+      "capabilities": {
+        "undo_redo": true
+      }
+    }
+  },
+  "mutation_request": {
+    "id": 2,
+    "method": "graph.create",
+    "params": {
+      "name": "Golden",
+      "request_id": "req-2",
+      "base_revision": 1
+    }
+  },
+  "mutation_response": {
+    "id": 2,
+    "ok": true,
+    "result": {
+      "revision": 2,
+      "request_id": "req-2",
+      "graph": "Golden"
+    }
+  },
+  "stale_revision_error": {
+    "id": 3,
+    "ok": false,
+    "error": "stale revision: base 1, current 2",
+    "code": -32002
+  },
+  "async_request": {
+    "id": 4,
+    "method": "analysis.run",
+    "params": {
+      "tool": "linear",
+      "async": true,
+      "timeout": 15
+    }
+  },
+  "async_accepted": {
+    "id": 4,
+    "ok": true,
+    "result": {
+      "task_id": 1,
+      "status": "queued",
+      "revision": 2
+    }
+  },
+  "progress_event": {
+    "event": "task.progress",
+    "task_id": 1,
+    "method": "analysis.run",
+    "stage": "computing",
+    "progress": 0.4
+  },
+  "delta_response": {
+    "id": 5,
+    "ok": true,
+    "result": {
+      "revision": 3,
+      "base_revision": 2,
+      "changed": [
+        "figure"
+      ],
+      "full": false,
+      "sections": {
+        "figure": {}
+      }
+    }
+  },
+  "parse_error": {
+    "id": null,
+    "ok": false,
+    "error": "invalid JSON",
+    "code": -32700
+  }
+}

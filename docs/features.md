@@ -73,6 +73,11 @@ owns the scientific/project model in `graphmatrix.core`. See [GPUI](GPUI.md).
 - Export a project as a runnable Python script and export an analysis bundle
   (`project.rsproj`, CSV data, figures, `reproduce.py`, `methods.md`,
   `provenance.json`).
+- Export the project model as an Origin-style `.opj`/`.opju` archive (workbooks,
+  sheets, columns, graph windows/layers/plots) for GraphMatrix round-trip;
+  it is not validated with OriginPro (use CSV/XLSX for OriginPro exchange).
+  Unsupported Origin-only features are documented in
+  [COMPATIBILITY](COMPATIBILITY.md).
 
 ## Graphs and 3D
 

@@ -43,7 +43,7 @@ The app looks for a bundled sidecar first, then a source-checkout Python:
 | "Python bridge is unavailable" / disconnected banner | Install dependencies with `pip install -e ".[dev]"` in the active venv, run `python -m graphmatrix.bridge` manually to see the error, or set `GRAPHMATRIX_PYTHON` to the right interpreter. |
 | Wrong interpreter selected from a desktop launcher | Set `GRAPHMATRIX_PYTHON` to the venv's Python executable; desktop PATH environments are often minimal. |
 | Packaged app cannot find sidecar | Ensure `graphmatrix-bridge` (or `.exe`) sits next to `graphmatrix-gpui`, or set `GRAPHMATRIX_BRIDGE`. |
-| `request timed out after 15s` | The sidecar is busy or a long operation exceeded the synchronous timeout; avoid starting another blocking operation, check logs, and use the Console Stop path for console work. |
+| `request timed out after 15s` | A quick synchronous request exceeded its timeout; long operations should use the async scheduler (`async: true`/UI actions). Check logs and use Escape/task.cancel or Console Stop for cancellable work. |
 | Sidecar exited / EOF | Check logs/stderr for a Python traceback (missing dependency, corrupt project, crash), then reconnect/restart. Recovery uses the latest autosave or explicit save; unsaved in-memory edits may be lost. |
 | Mutations disabled in `--demo` or `GRAPHMATRIX_NO_BRIDGE=1` | Those modes are for screenshots/UI development. Start without them for a real project session. |
 

@@ -26,7 +26,12 @@ from ..gpui_layout_export import (
 )
 from ..journals import export_rcparams, figure_size
 from ..model import Z_STYLES, AxisScale, Graph, PlotStyle, Project, is_3d_style
-from ..plot_themes import resolve_theme, series_color
+from ..plot_themes import (
+    DEFAULT_PALETTE,
+    palette_for_theme,
+    resolve_theme,
+    series_color,
+)
 from ..plotting import auto_axis_labels, grid_xyz, resolve_layer
 
 log = get_logger(__name__)
@@ -175,6 +180,7 @@ def export_graph(
             # Default matches the GPUI paper canvas (light publication page),
             # so an export with no explicit theme looks like the preview.
             bg, fg, grid_alpha = ("#FCFCF8", "#18222F", 0.12)
+        palette = palette_for_theme(plot_theme) if plot_theme else DEFAULT_PALETTE
         _render_figure(
             fig,
             axes,
@@ -183,6 +189,7 @@ def export_graph(
             (bg, fg, grid_alpha),
             scale,
             view_limits=view_limits,
+            palette=palette,
         )
         _apply_theme(
             fig,
@@ -316,6 +323,7 @@ def _render_figure(
     colors: tuple[str, str, float],
     scale: float = 1.0,
     view_limits: dict[int, tuple[float, float, float, float]] | None = None,
+    palette: tuple[str, ...] | None = None,
 ) -> None:
     """Draw each layer onto its own panel, honouring the graph's layout type."""
     if not axes:
@@ -411,7 +419,8 @@ def _render_figure(
             # Every band of a stacked-line figure is another curve, so the
             # bands take the palette colours one after the other.
             color = spec.color or series_color(
-                (panel_index if stack_line else 0) + plot_index
+                (panel_index if stack_line else 0) + plot_index,
+                palette,
             )
             if color and not str(color).startswith("#"):
                 color = f"#{color}"
@@ -701,7 +710,13 @@ def _render_figure(
         else:
             axes[0].text(annotation.x, annotation.y, annotation.text, **common)
 
-    if graph.title:
+    layout = getattr(graph, "layout", None)
+    layout = layout if isinstance(layout, dict) else {}
+    title_text = str(layout.get("title_override", graph.title) or "")
+    subtitle_text = str(layout.get("subtitle", "") or "")
+    show_title = bool(layout.get("show_title", bool(title_text)))
+    show_subtitle = bool(layout.get("show_subtitle", bool(subtitle_text)))
+    if title_text and show_title:
         title_kwargs = {}
         if getattr(graph, "title_font_family", ""):
             title_kwargs["fontfamily"] = graph.title_font_family
@@ -719,13 +734,23 @@ def _render_figure(
         if title_override.has_offset:
             dx_fig, dy_fig = figure_delta(title_override)
             fig.suptitle(
-                graph.title,
+                title_text,
                 x=0.5 + dx_fig,
                 y=0.98 + dy_fig,
                 **title_kwargs,
             )
         else:
-            fig.suptitle(graph.title, **title_kwargs)
+            fig.suptitle(title_text, **title_kwargs)
+    if subtitle_text and show_subtitle:
+        fig.text(
+            0.5,
+            0.935 if title_text and show_title else 0.98,
+            subtitle_text,
+            ha="center",
+            va="top",
+            color=fg,
+            fontsize=max(MIN_FONT_SIZE, 9.0 * factor),
+        )
 
     # The panels are laid out by matplotlib's constrained layout engine: it
     # reserves room for tick labels, axis labels and the title, so a small

@@ -1546,6 +1546,9 @@ impl GraphMatrixApp {
                                     2 => self.prefs.autosave,
                                     3 => self.prefs.discard_warnings,
                                     4 => self.prefs.show_readout,
+                                    5 => self.prefs.high_contrast,
+                                    6 => self.prefs.reduced_motion,
+                                    7 => self.prefs.color_vision_safe,
                                     _ => *value,
                                 };
                             }

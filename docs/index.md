@@ -102,6 +102,15 @@ fill and a reference line.
   analysis operations, formats, preferences, environment, and limits.
 - [Usage guide](USAGE.md): workspaces, workflows, scripting examples, MCP, and
   project safety.
+- [Five-minute tutorial](tutorial.md): import → plot → fit → export with the
+  native desktop app.
+- [Accessibility baseline](accessibility.md): zoom, high contrast, reduced
+  motion, colour-vision-safe palettes, keyboard and focus behavior.
+- [Project compatibility](COMPATIBILITY.md): format versions, migrations,
+  upgrade/downgrade policy, limits, and recovery.
+- [Export roles and parity](EXPORT.md): native vs Python/matplotlib export.
+- [Trust model](trust-model.md): console, plugins, MCP, live IPC, and sidecar
+  capability boundaries.
 - [Plot gallery](gallery.md): executable examples that build figures with
   GraphMatrix and export them to PNG.
 - [Interactive notebooks](interactive.md): marimo pages for parameter exploration.
@@ -124,8 +133,13 @@ fill and a reference line.
 :maxdepth: 2
 
 installation
+tutorial
 development
 features
+accessibility
+COMPATIBILITY
+EXPORT
+trust-model
 reference
 USAGE
 gallery

@@ -1,4 +1,4 @@
-# Release 0.0.5 manual verification checklist
+# Release 0.1.0 manual verification checklist
 
 The automated release gate is the CI workflow suite plus the packaged-app smoke
 scripts. The checks below remain manual because they need a real desktop

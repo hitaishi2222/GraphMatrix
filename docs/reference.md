@@ -265,11 +265,13 @@ State/config paths:
 ## Known limitations
 
 See [Diagnostics and limitations](troubleshooting.md) and
-[GPUI limitations](GPUI.md#current-limitations) for the canonical list: sidecar
-is synchronous for most RPCs, full JSON snapshots with a 64 MiB frame limit,
-native vs matplotlib export differences and `rsvg-convert` for PDF/EPS,
-`rsvg-convert` dependency, orthographic 3D projection limits, POSIX-only live
-sidecar IPC, no plugin menu, no continuous live tailing, no CMYK output, no
-graph insets, NumPy-backed columns, and signing/notarization work for
-installers. `.opj`/`.opju` files can be imported; GraphMatrix does not write
-Origin files.
+[GPUI limitations](GPUI.md#current-limitations) for the canonical list. In
+short: the sidecar includes a cancellable async scheduler and `snapshot.delta`
+for long operations, while the Rust UI still applies full snapshot sections for
+some refreshes; full JSON snapshots have a 64 MiB frame limit; native vs
+matplotlib export differs in typography/features and PDF/EPS require
+`rsvg-convert` from the native UI; 3D uses an orthographic projection; live IPC
+is POSIX-only; no plugin menu, continuous live tailing, CMYK output, or graph
+insets; NumPy-backed columns; and signing/notarization work for installers.
+Origin `.opj`/`.opju` import and model-subset export are supported (see
+[COMPATIBILITY](COMPATIBILITY.md) and [EXPORT](EXPORT.md)).

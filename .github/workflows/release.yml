@@ -253,7 +253,6 @@ jobs:
     name: Package macOS (${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
-    continue-on-error: true
     strategy:
       fail-fast: false
       matrix:
@@ -405,7 +404,7 @@ jobs:
     needs: [linux, windows, macos, linux-clean-smoke]
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    if: always() && startsWith(github.ref, 'refs/tags/v')
+    if: startsWith(github.ref, 'refs/tags/v')
     steps:
       - uses: actions/checkout@v7
 
@@ -418,7 +417,7 @@ jobs:
       - name: Collect artifacts, notice and checksums
         run: |
           set -euo pipefail
-          cp packaging/install.sh packaging/install.ps1 dist/
+          cp packaging/install.sh packaging/install.ps1 docs/COMPATIBILITY.md dist/
           cat > dist/UNSIGNED_BUILDS.md <<'EOF'
           # Unsigned builds
 
@@ -435,7 +434,7 @@ jobs:
           test -s dist/sbom.cdx.json
           test -s dist/THIRD_PARTY_NOTICES.md
           shopt -s nullglob
-          files=(dist/GraphMatrix-* dist/sbom.cdx.json dist/THIRD_PARTY_NOTICES.md dist/UNSIGNED_BUILDS.md dist/install.sh dist/install.ps1)
+          files=(dist/GraphMatrix-* dist/sbom.cdx.json dist/THIRD_PARTY_NOTICES.md dist/COMPATIBILITY.md dist/UNSIGNED_BUILDS.md dist/install.sh dist/install.ps1)
           (cd dist && sha256sum "${files[@]#dist/}" > SHA256SUMS)
           (cd dist && sha256sum -c SHA256SUMS)
           ls -lh dist
@@ -455,13 +454,16 @@ jobs:
             Linux and packaged bridge smoke tests ran on clean GitHub-hosted Ubuntu
             runners; Windows and macOS packaged-bundle smoke tests ran on clean
             GitHub-hosted Windows/macOS runner images. Release metadata:
-            `sbom.cdx.json` (CycloneDX), `THIRD_PARTY_NOTICES.md`, and `SHA256SUMS`.
+            `sbom.cdx.json` (CycloneDX), `THIRD_PARTY_NOTICES.md`, `SHA256SUMS`,
+            and `COMPATIBILITY.md` (supported OS versions, project format
+            upgrade/downgrade policy, and release limitations).
           fail_on_unmatched_files: true
           files: |
             dist/GraphMatrix-*
             dist/sbom.cdx.json
             dist/THIRD_PARTY_NOTICES.md
             dist/UNSIGNED_BUILDS.md
+            dist/COMPATIBILITY.md
             dist/install.sh
             dist/install.ps1
             dist/SHA256SUMS

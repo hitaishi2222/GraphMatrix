@@ -651,6 +651,9 @@ pub struct Preferences {
     pub legend_bg_opacity: f64,
     pub ui_refresh_rate_hz: u32,
     pub color_slots: Vec<String>,
+    pub high_contrast: bool,
+    pub reduced_motion: bool,
+    pub color_vision_safe: bool,
 }
 
 impl Default for Preferences {
@@ -669,6 +672,9 @@ impl Default for Preferences {
             // 0 follows the display's native refresh rate.
             ui_refresh_rate_hz: 0,
             color_slots: vec![String::new(); 10],
+            high_contrast: false,
+            reduced_motion: false,
+            color_vision_safe: false,
         }
     }
 }
@@ -744,6 +750,40 @@ pub struct AppHistoryState {
     pub figures: Vec<Figure>,
 }
 
+#[derive(Clone, Debug)]
+pub enum PendingKind {
+    Analysis,
+    Import {
+        path: String,
+        rows: u64,
+        columns: usize,
+    },
+    Open {
+        path: String,
+    },
+    Save {
+        target: String,
+    },
+    ApplySnapshot {
+        success: String,
+        workspace: Option<Workspace>,
+        mark_dirty: bool,
+        select_sheet: bool,
+    },
+}
+
+#[derive(Clone, Debug)]
+pub struct PendingRequest {
+    pub id: u64,
+    pub method: String,
+    pub kind: PendingKind,
+    pub context: String,
+    pub request_id: u64,
+    pub base_revision: u64,
+    pub task_id: Option<u64>,
+    pub started: std::time::Instant,
+}
+
 pub struct GraphMatrixApp {
     pub snapshot: AppSnapshot,
     pub figures: Vec<Figure>,
@@ -753,6 +793,8 @@ pub struct GraphMatrixApp {
     pub recent_dismissed: bool,
     pub bridge: Option<BridgeClient>,
     pub pending_console: Option<(u64, String)>,
+    pub pending_requests: Vec<PendingRequest>,
+    pub buffered_task_events: HashMap<u64, serde_json::Value>,
     pub workspace: Workspace,
     pub light: bool,
     pub inspector_open: bool,
@@ -1032,6 +1074,8 @@ impl GraphMatrixApp {
             });
         let export_format = options.format.unwrap_or(0).min(5);
         let prefs = crate::actions::load_preferences();
+        gm_ui::set_high_contrast(prefs.high_contrast);
+        gm_ui::set_reduced_motion(prefs.reduced_motion);
         gpui::set_target_frame_rate(prefs.ui_refresh_rate_hz);
         let default_show_readout = prefs.show_readout;
         let shortcut_overrides = crate::actions::load_shortcut_overrides();
@@ -1076,6 +1120,8 @@ impl GraphMatrixApp {
             recent_dismissed: false,
             bridge,
             pending_console: None,
+            pending_requests: Vec::new(),
+            buffered_task_events: HashMap::new(),
             workspace,
             light: options.light,
             inspector_open: !options.inspector_collapsed,
@@ -1505,6 +1551,9 @@ impl GraphMatrixApp {
             }
         }
         if key == "escape" {
+            if self.workspace == Workspace::Analysis {
+                self.cancel_pending_analysis(cx);
+            }
             self.open_menu = None;
             self.quick_settings = None;
             self.color_picker = None;
@@ -2371,6 +2420,8 @@ impl GraphMatrixApp {
 impl Render for GraphMatrixApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         gm_ui::set_ui_zoom_percent(self.prefs.ui_zoom);
+        gm_ui::set_high_contrast(self.prefs.high_contrast);
+        gm_ui::set_reduced_motion(self.prefs.reduced_motion);
         let scale = gm_ui::ui_scale();
         let th = self.theme();
         gm_ui::sync_component_theme(th, cx);

@@ -2,14 +2,14 @@
 
 ## Supported versions
 
-GraphMatrix is pre-1.0 alpha software. Only the latest 0.0.x release receives
+GraphMatrix is pre-1.0 beta software. Only the latest 0.1.x release receives
 security fixes. Older releases, development snapshots, and forks are
 unsupported.
 
 | Version | Supported |
 | --- | --- |
-| 0.0.5 (latest 0.0.x alpha) | Yes — security fixes on a best-effort basis |
-| Older 0.0.x releases | No |
+| 0.1.0 (latest beta) | Yes — security fixes on a best-effort basis |
+| Older 0.0.x / 0.1.x releases | No |
 | Unreleased branches / development builds | No |
 
 ## Reporting a vulnerability
@@ -77,6 +77,17 @@ when the user asked it to" is not a vulnerability by itself.
 - Python plugin modules (`graphmatrix.plugins`) and custom importers
   (`register_importer`) execute in the Python process when loaded. There is no
   plugin capability sandbox or signature verification.
+
+### Capability boundaries and read-only inspection
+
+The sidecar advertises method metadata in `app.capabilities` and
+`contracts/bridge_schema.json`: read-only inspection methods
+(`snapshot.full`, `snapshot.delta`, `worksheet.rows`, `analysis.tools`,
+`schemas.get`, `task.status`/`task.list`, …) are separated from mutating
+methods (`mutation_methods`), which require `base_revision`/`request_id` and
+are serialized. This separation is a reliability contract, not an
+authentication boundary; same-user/loopback access still grants full
+authority. See `docs/trust-model.md` for the full trust-model summary.
 
 ### MCP server and live IPC
 

@@ -893,6 +893,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn shared_export_parity_fixture_keeps_semantics_in_native_svg() {
+        let fig: gm_bridge::Figure =
+            serde_json::from_str(include_str!("../../../contracts/export_parity.json"))
+                .expect("valid parity fixture");
+        let svg = figure_svg(&fig, &SvgOptions::default());
+        for token in [
+            "Parity Fixture",
+            "Shared semantic fixture",
+            "Time (s)",
+            "Amplitude",
+            "Sin",
+            "Cos",
+            "Parity note",
+        ] {
+            assert!(svg.contains(token), "missing {token:?} in native SVG");
+        }
+        assert!(svg.contains("<polyline") || svg.contains("<path"));
+        assert!(svg.contains("#0072B2") && svg.contains("#D55E00"));
+    }
+
+    #[test]
     fn scatter_draws_filled_markers_without_connecting_line() {
         let mut fig = gm_bridge::demo_snapshot().figure;
         fig.graph_type = "simple".into();

@@ -1,7 +1,61 @@
 # Changelog
 
 All notable changes to GraphMatrix are documented here. Versions follow
-semantic versioning; pre-1.0 releases are alpha.
+semantic versioning; pre-1.0 releases are alpha/beta.
+
+## [0.1.0] — 2026-12-31
+
+### Added
+- **Async bridge scheduler**: long-running analysis/import/export/open/save and
+  snapshot requests can run through a bounded, cancellable Python scheduler
+  (`bridge/scheduler.py`) with `task.progress`/`task.completed` events,
+  per-task timeouts, backpressure (`-32005`), and cooperative cancellation
+  (`analysis.cancel` / `task.cancel`). The Rust UI runs analysis, import,
+  project open/save, and snapshot refresh asynchronously, shows progress, and
+  cancels analysis with Escape.
+- **Revisioned snapshot deltas**: `snapshot.delta` returns only changed
+  top-level sections since a base revision, with bounded snapshot history and
+  full-snapshot fallback. `worksheet.rows` remains the visible-block path.
+- **Typed bridge contract**: canonical `contracts/bridge_schema.json` generated
+  by `scripts/build_bridge_schema.py`, golden message fixtures in
+  `contracts/golden_messages.json`, request/response validation, advertised
+  mutation/async/read-only method metadata, and `schemas.get` for core-owned
+  analysis, plot, journal, formula, and project-rule schemas (`core/schemas.py`).
+- **Origin project export**: `write_origin` / `api.export_origin` /
+  `export.origin` / `export_all(format="opj"|"opju")` write workbooks, sheets,
+  columns (values, roles, units/comments), and graph windows/layers/plots for
+  `.opj` and `.opju` round-trip with the importer.
+- **Project compatibility and recovery**: explicit v1→v2→v3 migrations,
+  committed format fixtures (`tests/fixtures/projects`), archive/manifest/array
+  resource limits and validation, directory fsync on save, backup recovery
+  (`project.recover_backup`), and interrupted-autosave recovery even when meta
+  is corrupt.
+- **Accessibility and inclusive design baseline**: high-contrast dark/light
+  palettes and reduced-motion preference (disables blinking caret) in the Rust
+  UI, colour-vision-safe `plot-colorblind` Okabe-Ito palette honored by the
+  Python exporter, sidebar preferences persistence, and accessibility/tutorial/
+  trust/compatibility/export documentation.
+- **Distribution metadata**: `docs/COMPATIBILITY.md` published with releases,
+  macOS builds required (no `continue-on-error`) for x86_64 and Apple Silicon,
+  and both macOS architectures exercised in CI. Release job only publishes when
+  all platform/smoke jobs pass.
+
+### Changed
+- Runtime helpers moved into cohesive bridge services
+  (`bridge/services/{snapshots,timeline,analysis}.py`) with characterization
+  tests; core analysis/plot schemas are now the single option source.
+- Shared export parity fixture (`contracts/export_parity.json`) and tests on
+  both Python/matplotlib and Rust native export; Python export now renders
+  layout subtitles.
+- Bridge capabilities advertise `async_requests`, `delta_snapshots`,
+  `cancellation`, `typed_schemas`, `async_methods`, `mutation_methods`, and
+  stable error codes.
+- Version bumped to **0.1.0** across Python, Rust workspace, and packaging
+  metadata; project README/docs/release checklist updated for 0.1.0.
+
+### Fixed
+- Issue audit regressions remain covered by the 29 fixed items from the
+  2026-12-30 six-workspace audit; `ISSUES.md` was removed after verification.
 
 ## [0.0.5] — 2026-12-30
 

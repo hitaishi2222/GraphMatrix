@@ -17,7 +17,7 @@ owns the project model, analysis, project I/O, and publication export; the Rust
 application owns rendering, direct-manipulation figure editing, and per-frame
 interaction. There is no Qt/PySide6 frontend.
 
-> **Status:** 0.0.x alpha. Release 0.0.5 is the native trust baseline; interfaces,
+> **Status:** 0.1.0 beta. Release 0.1.0 is the everyday-beta baseline; interfaces,
 > project files, and UI behavior may still change. Back up important projects and
 > report issues with the details requested in the issue templates.
 

@@ -6,17 +6,25 @@ from collections.abc import Callable
 from typing import Any
 
 from .runtime import BridgeError, BridgeRuntime
+from .schema import REQUIRED_PARAMS, validate_request
 
 Handler = Callable[[dict[str, Any]], dict[str, Any]]
 
 #: Method groups advertised in ``app.capabilities``.
 METHOD_GROUPS: dict[str, tuple[str, ...]] = {
-    "app": ("app.handshake", "app.capabilities", "prefs.get", "prefs.set"),
+    "app": (
+        "app.handshake",
+        "app.capabilities",
+        "schemas.get",
+        "prefs.get",
+        "prefs.set",
+    ),
     "project": (
         "project.new",
         "project.open",
         "project.save",
         "project.save_as",
+        "project.recover_backup",
         "snapshot.full",
         "snapshot.delta",
     ),
@@ -86,6 +94,7 @@ METHOD_GROUPS: dict[str, tuple[str, ...]] = {
         "export.sheet",
         "export.script",
         "export.bundle",
+        "export.origin",
         "template.save",
         "template.apply",
         "journal.apply",
@@ -103,6 +112,9 @@ METHOD_GROUPS: dict[str, tuple[str, ...]] = {
         "editor.redo",
         "session.set_active_sheet",
         "session.set_active_graph",
+        "task.status",
+        "task.cancel",
+        "task.list",
     ),
 }
 
@@ -123,24 +135,19 @@ class HandlerRegistry:
         params = params or {}
         if not isinstance(params, dict):
             raise BridgeError("params must be a JSON object", code=-32602)
-        required = {
-            "project.open": ("path",),
-            "worksheet.set_cells": ("values",),
-            "export.graph": ("path",),
-            "export.sheet": ("path",),
-            "export.script": ("path",),
-            "export.bundle": ("path",),
-            "import.preview": ("path",),
-            "import.run": ("path",),
-            "template.apply": ("path",),
-            "console.run_script": ("path",),
-        }.get(method, ())
-        for key in required:
-            if key not in params:
-                raise BridgeError(f"{method} requires parameter {key!r}", code=-32602)
         handler = self._handlers.get(method)
         if handler is None:
             raise BridgeError(f"method not found: {method}", code=-32601)
+        try:
+            validate_request(method, params, strict_methods=False)
+        except ValueError as exc:
+            message = str(exc)
+            if message.startswith("method not found"):
+                raise BridgeError(message, code=-32601) from exc
+            raise BridgeError(message, code=-32602) from exc
+        for key in REQUIRED_PARAMS.get(method, ()):
+            if key not in params:
+                raise BridgeError(f"{method} requires parameter {key!r}", code=-32602)
         return handler(params)
 
 

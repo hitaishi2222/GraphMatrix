@@ -48,7 +48,7 @@ exporter.
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `-g`, `--graphs` | all | Selection like `1,3-5` or `(1,3)` (1-based) |
-| `--format` | `pdf` | `pdf`, `svg`, `eps`, `png`, `tif`, `tiff`, `jpg`, `jpeg` |
+| `--format` | `pdf` | `pdf`, `svg`, `eps`, `png`, `tif`, `tiff`, `jpg`, `jpeg`, `opj`, `opju` (whole project archive) |
 | `--out` | `<project>_export` | Output directory |
 | `--dpi` | `300` | Raster resolution |
 | `--width` | `100.0` | Figure width in millimetres |

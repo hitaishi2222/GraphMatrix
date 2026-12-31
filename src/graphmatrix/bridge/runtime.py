@@ -7,6 +7,7 @@ namespace, preferences and the demo snapshot served to the Rust GPUI shell.
 from __future__ import annotations
 
 import contextlib
+import copy
 import csv
 import ctypes
 import hashlib
@@ -18,6 +19,7 @@ import sys
 import threading
 import time
 import zipfile
+from collections import OrderedDict
 from pathlib import Path
 from typing import Any, ClassVar
 
@@ -60,6 +62,7 @@ from graphmatrix.core.scripting.api import GraphMatrixAPI, make_namespace
 
 from .demo import build_demo_snapshot
 from .dto import PROTOCOL_VERSION, column_letter, parse_a1
+from .schema import ASYNC_METHODS, ERROR_CODES, is_mutation
 
 SERIES_COLORS = [
     "0C8C93",
@@ -287,6 +290,9 @@ class BridgeRuntime:
             "export_dir": "",
             "plot_theme": "Precision Instrument",
             "ui_refresh_rate_hz": 0,
+            "high_contrast": False,
+            "reduced_motion": False,
+            "color_vision_safe": False,
         }
         self.last_analysis: dict[str, Any] | None = None
         self.analysis_history: list[dict[str, Any]] = []
@@ -314,6 +320,11 @@ class BridgeRuntime:
         self._console_running = False
         self._console_worker_id: int | None = None
         self._console_exec_lock = threading.Lock()
+        self.scheduler: Any = None
+        self._task_local = threading.local()
+        self._analysis_cancel = threading.Event()
+        self._snapshot_history: OrderedDict[int, dict[str, Any]] = OrderedDict()
+        self._snapshot_history_limit = 8
         self.versions: list[dict[str, Any]] = list(self.demo["timeline"]["versions"])
         self.live_state: dict[str, Any] = {
             "running": False,
@@ -869,6 +880,84 @@ class BridgeRuntime:
         self._autosave_if_enabled()
         return self.revision
 
+    # -- scheduled request context ------------------------------------------
+    @contextlib.contextmanager
+    def task_context(self, cancel_event: threading.Event, progress_cb: Any):
+        """Bind a worker task's cancellation/progress hooks to this thread."""
+        previous_cancel = getattr(self._task_local, "cancel_event", None)
+        previous_progress = getattr(self._task_local, "progress_cb", None)
+        self._task_local.cancel_event = cancel_event
+        self._task_local.progress_cb = progress_cb
+        try:
+            yield
+        finally:
+            if previous_cancel is None:
+                with contextlib.suppress(AttributeError):
+                    del self._task_local.cancel_event
+            else:
+                self._task_local.cancel_event = previous_cancel
+            if previous_progress is None:
+                with contextlib.suppress(AttributeError):
+                    del self._task_local.progress_cb
+            else:
+                self._task_local.progress_cb = previous_progress
+
+    def task_progress(self, stage: str, fraction: float, message: str = "") -> None:
+        callback = getattr(self._task_local, "progress_cb", None)
+        if callable(callback):
+            with contextlib.suppress(Exception):
+                callback(stage, float(fraction), str(message))
+
+    def task_check_cancelled(self) -> None:
+        event = getattr(self._task_local, "cancel_event", None)
+        if event is not None and event.is_set():
+            raise BridgeError("request cancelled", code=ERROR_CODES["cancelled"])
+
+    def _analysis_check_cancelled(self) -> None:
+        self.task_check_cancelled()
+        if self._analysis_cancel.is_set():
+            raise BridgeError("analysis cancelled", code=ERROR_CODES["cancelled"])
+
+    # -- snapshot history / deltas ------------------------------------------
+    def _remember_snapshot(self, snapshot: dict[str, Any]) -> None:
+        revision = snapshot.get("revision")
+        if not isinstance(revision, int):
+            return
+        with contextlib.suppress(Exception):
+            self._snapshot_history[revision] = copy.deepcopy(snapshot)
+            self._snapshot_history.move_to_end(revision)
+            while len(self._snapshot_history) > self._snapshot_history_limit:
+                self._snapshot_history.popitem(last=False)
+
+    def snapshot_delta(self, params: dict[str, Any]) -> dict[str, Any]:
+        """Return the sections changed since ``base_revision``.
+
+        When the base snapshot is unavailable (older than the bounded history,
+        or never delivered as a full snapshot) the response falls back to a
+        full snapshot with ``full: true`` so a client can always recover.
+        """
+        from .services import snapshots
+
+        raw = params.get(
+            "base_revision", params.get("since_revision", params.get("since"))
+        )
+        current = self.snapshot_full()
+        revision = int(current.get("revision", self.revision))
+        if raw is None:
+            return snapshots.full_delta(current, None)
+        try:
+            base = int(raw)
+        except (TypeError, ValueError) as exc:
+            raise BridgeError(
+                f"invalid base_revision: {raw!r}", code=ERROR_CODES["invalid_params"]
+            ) from exc
+        if base == revision:
+            return snapshots.unchanged_delta(revision, base)
+        previous = self._snapshot_history.get(base)
+        if previous is None or base > revision:
+            return snapshots.full_delta(current, base)
+        return snapshots.diff_delta(previous, current, base)
+
     # -- autosave / recovery -------------------------------------------------
     @staticmethod
     def _state_dir() -> Path:
@@ -922,37 +1011,48 @@ class BridgeRuntime:
             meta.unlink(missing_ok=True)
 
     def project_recovery_info(self, params: dict[str, Any]) -> dict[str, Any]:
+        from graphmatrix.core.model import Project
+
         path = params.get("path") or self.state.project_path or ""
         if not path:
-            return {"available": False}
+            return {"available": False, "backup_available": False}
+        backup = Project.backup_path(path)
         recovery, meta_path = self._recovery_paths(str(path))
-        if not recovery.is_file() or not meta_path.is_file():
-            return {"available": False}
-        try:
-            meta = json.loads(meta_path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return {"available": False}
+        meta: dict[str, Any] = {}
+        meta_ok = False
+        if meta_path.is_file():
+            try:
+                loaded = json.loads(meta_path.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    meta = loaded
+                    meta_ok = True
+            except (OSError, ValueError):
+                meta = {}
+        available = recovery.is_file()
+        if not available:
+            return {
+                "available": False,
+                "backup_available": backup.is_file(),
+                "backup": str(backup),
+            }
+        saved_at = meta.get("saved_at", 0) if meta_ok else 0
+        revision = meta.get("revision", 0) if meta_ok else 0
+        if not saved_at:
+            with contextlib.suppress(OSError):
+                saved_at = recovery.stat().st_mtime
         return {
             "available": True,
             "path": meta.get("path", str(path)),
-            "recovery_revision": meta.get("revision", 0),
-            "saved_at": meta.get("saved_at", 0),
+            "recovery_revision": revision,
+            "saved_at": saved_at,
             "recovery": str(recovery),
+            "meta_ok": meta_ok,
+            "backup_available": backup.is_file(),
+            "backup": str(backup),
         }
 
-    def project_recover_autosave(self, params: dict[str, Any]) -> dict[str, Any]:
-        from graphmatrix.gpui.document import EditorState
-
-        path = params.get("path") or self.state.project_path or ""
-        recovery, meta_path = self._recovery_paths(str(path))
-        if not recovery.is_file() or not meta_path.is_file():
-            raise BridgeError("no autosave recovery is available for this project")
-        try:
-            meta = json.loads(meta_path.read_text(encoding="utf-8"))
-            state = EditorState.open(recovery)
-        except Exception as exc:
-            raise BridgeError(f"cannot recover autosave: {exc}") from exc
-        state.project_path = str(meta.get("path") or path)
+    def _adopt_recovered_state(self, state: Any, path: str) -> None:
+        state.project_path = str(path)
         state.dirty = True
         self.state = state
         self.demo_mode = False
@@ -965,10 +1065,53 @@ class BridgeRuntime:
         self.ws_ui = self._default_ws_ui()
         self._install_command_recorder()
         self._bump()
+
+    def project_recover_autosave(self, params: dict[str, Any]) -> dict[str, Any]:
+        from graphmatrix.gpui.document import EditorState
+
+        path = params.get("path") or self.state.project_path or ""
+        recovery, meta_path = self._recovery_paths(str(path))
+        if not recovery.is_file():
+            raise BridgeError("no autosave recovery is available for this project")
+        meta: dict[str, Any] = {}
+        if meta_path.is_file():
+            with contextlib.suppress(OSError, ValueError):
+                loaded = json.loads(meta_path.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    meta = loaded
+        try:
+            state = EditorState.open(recovery)
+        except Exception as exc:
+            raise BridgeError(f"cannot recover autosave: {exc}") from exc
+        self._adopt_recovered_state(state, str(meta.get("path") or path))
         return {
             "revision": self.revision,
             "path": self.state.project_path,
             "recovered": True,
+            "meta_ok": bool(meta),
+            "snapshot": self.snapshot_full(),
+        }
+
+    def project_recover_backup(self, params: dict[str, Any]) -> dict[str, Any]:
+        from graphmatrix.core.model import Project
+        from graphmatrix.gpui.document import EditorState
+
+        path = params.get("path") or self.state.project_path or ""
+        if not path:
+            raise BridgeError("project.recover_backup requires a project path")
+        backup = Project.backup_path(path)
+        if not backup.is_file():
+            raise BridgeError(f"no backup found for {path}")
+        try:
+            state = EditorState.open(backup)
+        except Exception as exc:
+            raise BridgeError(f"cannot recover backup: {exc}") from exc
+        self._adopt_recovered_state(state, str(path))
+        return {
+            "revision": self.revision,
+            "path": self.state.project_path,
+            "recovered": True,
+            "source": "backup",
             "snapshot": self.snapshot_full(),
         }
 
@@ -1039,8 +1182,11 @@ class BridgeRuntime:
         if self.demo_mode:
             snap = self.demo
             snap["revision"] = self.revision
+            self._remember_snapshot(snap)
             return snap
-        return self._snapshot_from_state()
+        snap = self._snapshot_from_state()
+        self._remember_snapshot(snap)
+        return snap
 
     def _snapshot_from_state(self) -> dict[str, Any]:
         import copy
@@ -1292,169 +1438,9 @@ class BridgeRuntime:
         return list(range(lo, hi + 1))
 
     def _timeline_from_state(self, base: dict[str, Any]) -> dict[str, Any]:
-        timeline = dict(base)
-        stack = self.state.commands
-        nodes = stack.timeline
-        current = stack.current
-        active_path = stack.active_path()
-        active_ids = {node.id for node in active_path}
-        members = {node.id: node for node in nodes}
+        from .services.timeline import build_timeline
 
-        def _collect_descendants(node: Any) -> list[Any]:
-            out: list[Any] = []
-            for child in node.children:
-                if child.id in members:
-                    out.append(child)
-                    out.extend(_collect_descendants(child))
-            return out
-
-        future_nodes = _collect_descendants(current)
-        future_ids = {node.id for node in future_nodes}
-        # Main branch: root -> current (active path), followed by any future
-        # descendants of the current node (the redo/future tail).
-        main_nodes = [node for node in active_path if not node.is_root] + future_nodes
-        if not main_nodes:
-            main_nodes = [current]
-        steps: list[dict[str, Any]] = []
-        for node in main_nodes:
-            label = "Start" if node.is_root else node.label
-            desc = ""
-            if node.command is not None:
-                with contextlib.suppress(Exception):
-                    desc = node.command.describe() or ""
-            if node is current:
-                state = "current"
-                tag = "CURRENT" if not node.is_root else ""
-            elif node.id in active_ids:
-                state = "past"
-                tag = ""
-            else:
-                state = "future"
-                tag = (
-                    "REDO" if current is not None and current.last_child is node else ""
-                )
-            steps.append(
-                {
-                    "number": str(node.id),
-                    "title": label,
-                    "subtitle": desc,
-                    "time": time.strftime("%H:%M", time.localtime(node.created_at)),
-                    "icon": self._timeline_icon(label),
-                    "state": state,
-                    "tag": tag,
-                }
-            )
-        side_nodes = [
-            node
-            for node in nodes
-            if node.id not in active_ids
-            and node.id not in future_ids
-            and not node.is_root
-        ]
-        side_nodes.sort(key=lambda node: node.id)
-        side_steps: list[dict[str, Any]] = []
-        for node in side_nodes:
-            desc = ""
-            if node.command is not None and callable(
-                getattr(node.command, "describe", None)
-            ):
-                with contextlib.suppress(Exception):
-                    desc = node.command.describe() or ""
-            side_steps.append(
-                {
-                    "number": str(node.id),
-                    "title": node.label,
-                    "subtitle": desc,
-                    "time": time.strftime("%H:%M", time.localtime(node.created_at)),
-                    "icon": self._timeline_icon(node.label),
-                    "state": "side",
-                    "tag": "SIDE BRANCH",
-                }
-            )
-        branch_count = max(1, len([node for node in nodes if not node.children]))
-        timeline["steps"] = steps
-        timeline["steps_badge"] = (
-            f"{len(steps)} step"
-            + ("" if len(steps) == 1 else "s")
-            + " · "
-            + f"{branch_count} branch"
-            + ("" if branch_count == 1 else "es")
-        )
-        timeline["side_label"] = "SIDE BRANCH"
-        timeline["side_detail"] = (
-            f"{len(side_steps)} step" + ("" if len(side_steps) == 1 else "s")
-            if side_steps
-            else ""
-        )
-        timeline["side_steps"] = side_steps
-        timeline["branch"] = "main"
-        versions = self._version_dtos()
-        timeline["versions"] = versions
-        timeline["versions_badge"] = f"{len(versions)} named versions"
-        current_number = current.id if current is not None else 0
-        command = current.command if current is not None else None
-        command_name = type(command).__name__ if command is not None else "Start"
-        description = ""
-        if command is not None:
-            with contextlib.suppress(Exception):
-                description = command.describe() or ""
-        if not description:
-            description = (
-                "Initial project state"
-                if current_number == 0
-                else str(getattr(current, "label", "Step"))
-            )
-        selected_rows = [
-            {"label": "Step", "value": str(current_number), "mono": True},
-            {"label": "Command", "value": command_name, "mono": True},
-            {"label": "Target", "value": description, "mono": False},
-            {
-                "label": "Branch",
-                "value": "main",
-                "mono": False,
-            },
-            {
-                "label": "Time",
-                "value": time.strftime(
-                    "%H:%M:%S",
-                    time.localtime(current.created_at)
-                    if current is not None
-                    else time.time(),
-                ),
-                "mono": True,
-            },
-        ]
-        selected_affects = [
-            {
-                "title": self.snapshot_current_title(current),
-                "subtitle": description,
-                "icon": self._timeline_icon(self.snapshot_current_title(current)),
-                "tone": "accent",
-            }
-        ]
-        timeline["selected"] = {
-            "number": int(current_number),
-            "title": self.snapshot_current_title(current),
-            "time": time.strftime("%H:%M", time.localtime(current.created_at))
-            if current is not None and hasattr(current, "created_at")
-            else "",
-            "icon": self._timeline_icon(self.snapshot_current_title(current)),
-            "badges": (
-                [current.label] if current is not None and not current.is_root else []
-            ),
-            "rows": selected_rows,
-            "affects": selected_affects,
-            "note": "Use Restore to jump to this step."
-            if current is not None and not current.is_root
-            else "Run a command to start the history timeline.",
-            "undo_snippet": f"# undo step {current_number}\napi.undo_to({current_number})\n"
-            if current is not None and not current.is_root
-            else "",
-        }
-        timeline["footer"] = (
-            "Click any step to jump — future steps stay on their branch."
-        )
-        return timeline
+        return build_timeline(self, base)
 
     @staticmethod
     def snapshot_current_title(node: Any) -> str:
@@ -2850,15 +2836,32 @@ class BridgeRuntime:
                 "analysis": True,
                 "export": True,
                 "live": True,
+                "async_requests": True,
+                "delta_snapshots": True,
+                "cancellation": True,
+                "typed_schemas": True,
             },
         }
 
     def app_capabilities(self, _params: dict[str, Any]) -> dict[str, Any]:
+        methods = sorted(self._method_table().keys())
         return {
             "protocol_version": PROTOCOL_VERSION,
-            "methods": sorted(self._method_table().keys()),
+            "methods": methods,
             "arrow_ipc": False,
+            "async_requests": True,
+            "async_methods": sorted(m for m in ASYNC_METHODS if m in methods),
+            "mutation_methods": sorted(m for m in methods if is_mutation(m)),
+            "delta_snapshots": True,
+            "cancellation": True,
+            "error_codes": dict(ERROR_CODES),
+            "schema_version": 1,
         }
+
+    def schemas_get(self, _params: dict[str, Any]) -> dict[str, Any]:
+        from graphmatrix.core.schemas import core_schemas
+
+        return {"schemas": core_schemas(), "revision": self.revision}
 
     def prefs_get(self, _params: dict[str, Any]) -> dict[str, Any]:
         return dict(self.prefs)
@@ -2940,11 +2943,19 @@ class BridgeRuntime:
         path = params.get("path")
         if not path:
             raise BridgeError("project.open requires 'path'")
+        self.task_progress("opening", 0.1, "Reading project archive")
+        self.task_check_cancelled()
         try:
             new_state = EditorState.open(str(Path(path).expanduser()))
             new_ws_ui = self._default_ws_ui()
         except Exception as exc:
-            raise BridgeError(f"cannot open project: {exc}") from exc
+            from graphmatrix.core.model import Project
+
+            hint = ""
+            backup = Project.backup_path(str(Path(path).expanduser()))
+            if backup.is_file():
+                hint = f"; a backup is available at {backup}"
+            raise BridgeError(f"cannot open project: {exc}{hint}") from exc
         old_state = self.state
         old_demo_mode = self.demo_mode
         old_ws_ui = self.ws_ui
@@ -2971,6 +2982,8 @@ class BridgeRuntime:
         self._install_command_recorder()
         try:
             self._bump()
+            self.task_progress("opening", 0.8, "Building project snapshot")
+            self.task_check_cancelled()
             snapshot = self.snapshot_full()
         except Exception as exc:
             # Roll back completely so a bad/malformed project cannot leave the
@@ -3004,6 +3017,8 @@ class BridgeRuntime:
         path = params.get("path") or self.state.project_path
         if not path:
             raise BridgeError("project.save requires 'path' for an unsaved project")
+        self.task_progress("saving", 0.2, "Writing project archive")
+        self.task_check_cancelled()
         try:
             saved = self.state.save(str(Path(path).expanduser()))
         except Exception as exc:
@@ -5296,161 +5311,9 @@ class BridgeRuntime:
 
     # -- analysis ------------------------------------------------------------
     def _tool_schemas(self) -> list[dict[str, Any]]:
-        groups = self.demo["analysis"]["groups"]
-        out: list[dict[str, Any]] = []
-        default_sheet = self._default_sheet_label()
-        x_default, y_default = "X", "Y"
-        if not self.demo_mode:
-            with contextlib.suppress(Exception):
-                sheet = self._sheet()
-                if sheet.columns:
-                    x_col = next(
-                        (c for c in sheet.columns if c.col_type.value == "X"),
-                        sheet.columns[0],
-                    )
-                    y_col = next(
-                        (
-                            c
-                            for c in sheet.columns
-                            if c is not x_col and c.col_type.value == "Y"
-                        ),
-                        sheet.columns[1] if len(sheet.columns) > 1 else x_col,
-                    )
-                    x_default, y_default = x_col.name, y_col.name
-        for group in groups:
-            for tool in group["tools"]:
-                inputs = [
-                    {
-                        "id": "sheet",
-                        "label": "Sheet",
-                        "type": "sheet",
-                        "default": default_sheet,
-                    },
-                    {
-                        "id": "x",
-                        "label": "X column",
-                        "type": "column",
-                        "default": x_default,
-                    },
-                    {
-                        "id": "y",
-                        "label": "Y column",
-                        "type": "column",
-                        "default": y_default,
-                    },
-                ]
-                choices: list[str] = []
-                help_text = tool["name"]
-                if tool["id"] == "peaks":
-                    inputs += [
-                        {
-                            "id": "prominence",
-                            "label": "Prominence",
-                            "type": "number",
-                            "default": 0.08,
-                            "unit": "a.u.",
-                        },
-                        {
-                            "id": "distance",
-                            "label": "Min distance",
-                            "type": "integer",
-                            "default": 6,
-                            "unit": "pts",
-                        },
-                        {
-                            "id": "width",
-                            "label": "Min width",
-                            "type": "number",
-                            "default": 0.1,
-                            "unit": "s",
-                        },
-                    ]
-                    choices = [
-                        "Prominence & width",
-                        "Gaussian",
-                        "Lorentzian",
-                        "pseudo-Voigt",
-                    ]
-                    help_text = (
-                        "Detect peaks, refine centres and report height, FWHM and area."
-                    )
-                elif tool["id"] in ("smooth", "signals"):
-                    from graphmatrix.core.analysis.signal import operations
+        from .services.analysis import analysis_tool_schemas
 
-                    choices = operations()
-                    inputs += [
-                        {
-                            "id": "method",
-                            "label": "Method",
-                            "type": "select",
-                            "default": "Smooth (Savitzky-Golay)",
-                            "choices": choices,
-                        }
-                    ]
-                elif tool["id"] == "deconv":
-                    choices = ["Gaussian", "Lorentzian"]
-                    inputs += [
-                        {
-                            "id": "detect",
-                            "label": "Detect",
-                            "type": "select",
-                            "default": "Gaussian",
-                            "choices": ["Gaussian", "Lorentzian"],
-                        },
-                        {
-                            "id": "max_peaks",
-                            "label": "Max peaks",
-                            "type": "integer",
-                            "default": 4,
-                        },
-                    ]
-                elif tool["id"] == "nls":
-                    from graphmatrix.core.analysis.fitting import available_models
-
-                    choices = available_models()
-                    inputs += [
-                        {
-                            "id": "model",
-                            "label": "Model",
-                            "type": "select",
-                            "default": "Pseudo-Voigt",
-                            "choices": choices,
-                        },
-                        {
-                            "id": "loss",
-                            "label": "Loss",
-                            "type": "select",
-                            "default": "linear",
-                            "choices": [
-                                "linear",
-                                "soft_l1",
-                                "huber",
-                                "cauchy",
-                                "arctan",
-                            ],
-                        },
-                    ]
-                elif tool["id"] == "histogram":
-                    choices = [
-                        "Sturges",
-                        "Scott",
-                        "Freedman–Diaconis",
-                        "Manual / bin count",
-                    ]
-                elif tool["id"] == "batch":
-                    choices = ["All sheets", "Active sheet", "Current workbook"]
-                out.append(
-                    {
-                        "id": tool["id"],
-                        "title": tool["name"],
-                        "group": group["label"],
-                        "icon": tool["icon"],
-                        "inputs": inputs,
-                        "choices": choices,
-                        "help": help_text,
-                    }
-                )
-        return out
+        return analysis_tool_schemas(self)
 
     def analysis_tools(self, _params: dict[str, Any]) -> dict[str, Any]:
         return {"tools": self._tool_schemas()}
@@ -5518,11 +5381,16 @@ class BridgeRuntime:
         from graphmatrix.core.analysis import statistics as stats_module
 
         tool = str(params.get("tool") or params.get("id") or "peaks").strip().lower()
+        self.task_progress("loading", 0.05, f"Loading data for {tool}")
+        self._analysis_cancel.clear()
+        self._analysis_check_cancelled()
         x, y = self._analysis_points(params)
         if not x:
             raise BridgeError("analysis.run: no numeric data in the selected columns")
         x_arr = np.asarray(x, dtype=float)
         y_arr = np.asarray(y, dtype=float)
+        self.task_progress("computing", 0.25, f"Running {tool}")
+        self._analysis_check_cancelled()
 
         def _opt_float(*names: str) -> float | None:
             for name in names:
@@ -5950,6 +5818,8 @@ class BridgeRuntime:
                 if tool
                 else stats_module.correlation(x, y)
             )
+        self.task_progress("formatting", 0.85, "Building result tables")
+        self._analysis_check_cancelled()
         if not result.tables:
             if result.parameters:
                 table = [["Parameter", "Value", "Std Error"]]
@@ -6023,7 +5893,42 @@ class BridgeRuntime:
         return payload
 
     def analysis_cancel(self, _params: dict[str, Any]) -> dict[str, Any]:
-        return {"cancelled": True}
+        self._analysis_cancel.set()
+        cancelled: list[int] = []
+        scheduler = self.scheduler
+        if scheduler is not None:
+            with contextlib.suppress(Exception):
+                result = scheduler.cancel_methods({"analysis.run"})
+                cancelled = list(result.get("task_ids", []))
+                return {
+                    "cancelled": bool(result.get("cancelled")),
+                    "task_ids": cancelled,
+                    "running": bool(result.get("cancelled")),
+                    "revision": self.revision,
+                }
+        return {
+            "cancelled": False,
+            "task_ids": [],
+            "running": False,
+            "revision": self.revision,
+        }
+
+    def task_status(self, params: dict[str, Any]) -> dict[str, Any]:
+        if self.scheduler is None:
+            raise BridgeError("request scheduler is unavailable")
+        return dict(self.scheduler.status(int(params.get("task_id", 0))))
+
+    def task_cancel(self, params: dict[str, Any]) -> dict[str, Any]:
+        if self.scheduler is None:
+            raise BridgeError("request scheduler is unavailable")
+        raw = params.get("task_id")
+        task_id = None if raw is None else int(raw)
+        return dict(self.scheduler.cancel(task_id))
+
+    def task_list(self, _params: dict[str, Any]) -> dict[str, Any]:
+        if self.scheduler is None:
+            return {"tasks": [], "pending": 0, "revision": self.revision}
+        return dict(self.scheduler.list_tasks())
 
     def analysis_results(self, _params: dict[str, Any]) -> dict[str, Any]:
         if self.last_analysis is not None:
@@ -6777,6 +6682,8 @@ class BridgeRuntime:
         from graphmatrix.core.model import ColumnType
 
         path = Path(str(params.get("path", ""))).expanduser()
+        self.task_progress("importing", 0.1, f"Importing {path.name}")
+        self.task_check_cancelled()
         if path.suffix.lower() in ORIGIN_EXTENSIONS:
             project = self.state.project
             if not project.graphs and len(project.workbooks) == 1:
@@ -6916,6 +6823,8 @@ class BridgeRuntime:
             kwargs["preset"] = str(params["preset"])
         if params.get("theme"):
             kwargs["theme"] = str(params["theme"])
+        self.task_progress("exporting", 0.3, f"Rendering {graph.name}")
+        self.task_check_cancelled()
         try:
             written = core_export_graph(graph, self.state.project, path, **kwargs)
         except Exception as exc:
@@ -6933,6 +6842,12 @@ class BridgeRuntime:
         directory = Path(str(params.get("directory", "export"))).expanduser()
         directory.mkdir(parents=True, exist_ok=True)
         fmt = str(params.get("format", "png")).lstrip(".")
+        if fmt in ("opj", "opju"):
+            target = (
+                directory / f"{self.state.project.name.replace(' ', '_').lower()}.{fmt}"
+            )
+            exported = self.export_origin({"path": str(target)})
+            return {"revision": self.revision, "paths": [exported["path"]], "count": 1}
         outputs = []
         for idx, graph in enumerate(self.state.project.graphs):
             target = (
@@ -6972,6 +6887,23 @@ class BridgeRuntime:
             "path": str(path),
             "rows": sheet.num_rows,
             "bytes": path.stat().st_size,
+        }
+
+    def export_origin(self, params: dict[str, Any]) -> dict[str, Any]:
+        from graphmatrix.core.io.origin_io import write_origin
+
+        path = Path(str(params.get("path", "project.opj"))).expanduser()
+        self.task_progress("exporting", 0.2, f"Writing Origin archive {path.name}")
+        self.task_check_cancelled()
+        try:
+            written = write_origin(self.state.project, path)
+        except Exception as exc:
+            raise BridgeError(f"Origin export failed: {exc}") from exc
+        self._record_provenance("export", f"Exported Origin project → {written.name}")
+        return {
+            "revision": self.revision,
+            "path": str(written),
+            "bytes": written.stat().st_size if written.exists() else 0,
         }
 
     def export_script(self, params: dict[str, Any]) -> dict[str, Any]:
@@ -7293,6 +7225,7 @@ class BridgeRuntime:
         return {
             "app.handshake": self.app_handshake,
             "app.capabilities": self.app_capabilities,
+            "schemas.get": self.schemas_get,
             "prefs.get": self.prefs_get,
             "prefs.set": self.prefs_set,
             "project.new": self.project_new,
@@ -7301,11 +7234,9 @@ class BridgeRuntime:
             "project.save_as": self.project_save_as,
             "project.recovery_info": self.project_recovery_info,
             "project.recover_autosave": self.project_recover_autosave,
+            "project.recover_backup": self.project_recover_backup,
             "snapshot.full": lambda p: self.snapshot_full(),
-            "snapshot.delta": lambda p: {
-                "revision": self.revision,
-                "changed": ["full"],
-            },
+            "snapshot.delta": self.snapshot_delta,
             "editor.undo": self.editor_undo,
             "editor.redo": self.editor_redo,
             "session.set_active_sheet": self.session_set_active_sheet,
@@ -7381,6 +7312,7 @@ class BridgeRuntime:
             "export.sheet": self.export_sheet,
             "export.script": self.export_script,
             "export.bundle": self.export_bundle,
+            "export.origin": self.export_origin,
             "template.save": self.template_save,
             "template.apply": self.template_apply,
             "journal.apply": self.journal_apply,
@@ -7392,6 +7324,9 @@ class BridgeRuntime:
             "digitize.run": self.digitize_run,
             "history.log": self.history_log,
             "provenance.state": self.provenance_state,
+            "task.status": self.task_status,
+            "task.cancel": self.task_cancel,
+            "task.list": self.task_list,
         }
 
     def dispatch(

@@ -11,6 +11,7 @@ exodus-opj specification).
 
 from __future__ import annotations
 
+import os
 import struct
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -1617,3 +1618,332 @@ __all__ = [
     "read_origin",
     "read_workbook",
 ]
+
+
+# ---------------------------------------------------------------------------
+# OPJ / OPJU writers
+
+
+class OriginWriteError(ValueError):
+    """The project could not be represented in an Origin archive."""
+
+
+_ORIGIN_STYLE_CODES: dict[PlotStyle, int] = {}
+for _code, _style in _PLOT_STYLES.items():
+    _ORIGIN_STYLE_CODES.setdefault(_style, _code)
+
+
+_OPJ_EMPTY = struct.pack("<I", 0) + b"\n"
+
+
+def _opj_record(payload: bytes) -> bytes:
+    if not payload:
+        return _OPJ_EMPTY
+    return struct.pack("<I", len(payload)) + b"\n" + payload + b"\n"
+
+
+def _fixed_name(text: str, width: int, *, utf8: bool = False) -> bytes:
+    raw = text.encode("utf-8" if utf8 else "cp1252", errors="replace")
+    return raw[:width].ljust(width, b"\0")
+
+
+def _ensure_text_width(text: str) -> int:
+    raw = text.encode("cp1252", errors="replace")
+    return max(16, min(255, len(raw) + 1))
+
+
+def _origin_dataset_header(
+    name: str, rows: int, *, values: np.ndarray
+) -> tuple[bytes, bytes]:
+    is_text = values.dtype.kind in "OUS"
+    header = bytearray(0x80)
+    header[_DTYPE_OFF : _DTYPE_OFF + 2] = struct.pack(
+        "<H", 0x020 if is_text else 0x6001
+    )
+    header[_ROWS_OFF : _ROWS_OFF + 4] = struct.pack("<I", max(0, rows))
+    if is_text:
+        values_list = [str(v) if v is not None else "" for v in values.tolist()]
+        width = max([_ensure_text_width(v) for v in values_list] or [16])
+        header[_VALUE_SIZE_OFF] = width
+        blob = b"".join(
+            v.encode("cp1252", errors="replace")[: width - 1].ljust(width, b"\0")
+            for v in values_list
+        )
+    else:
+        header[_VALUE_SIZE_OFF] = 8
+        arr = np.asarray(values, dtype="<f8")
+        header[_ROWS_OFF : _ROWS_OFF + 4] = struct.pack("<I", arr.size)
+        arr = np.where(np.isfinite(arr), arr, _MISSING)
+        blob = arr.astype("<f8", copy=False).tobytes()
+    header[_NAME_OFF : _NAME_OFF + 25] = _fixed_name(name, 25)
+    return bytes(header), blob
+
+
+def _origin_curve_data(column: Any) -> bytes:
+    lines = [
+        str(getattr(column, "name", "") or ""),
+        str(getattr(column, "units", "") or ""),
+        str(getattr(column, "comment", "") or ""),
+    ]
+    return "\n".join(lines).encode("cp1252", errors="replace")
+
+
+def _designation_of(col_type: ColumnType) -> int:
+    return {
+        ColumnType.Y: 0,
+        ColumnType.DISREGARD: 1,
+        ColumnType.YERR: 2,
+        ColumnType.X: 3,
+        ColumnType.LABEL: 4,
+        ColumnType.Z: 5,
+        ColumnType.XERR: 6,
+        ColumnType.TEXT: 0,
+        ColumnType.DATE: 0,
+        ColumnType.GROUP: 0,
+    }.get(col_type, 0)
+
+
+def _book_sheet_columns(project: Any) -> list[tuple[Any, Any, Any]]:
+    out: list[tuple[Any, Any, Any]] = []
+    for book in getattr(project, "workbooks", []):
+        for sheet in getattr(book, "sheets", []):
+            for column in getattr(sheet, "columns", []):
+                out.append((book, sheet, column))
+    return out
+
+
+def _opj_bytes(project: Any) -> bytes:
+    """Serialize a project as a classic Origin ``.opj`` archive."""
+    workbooks = list(getattr(project, "workbooks", []) or [])
+    graphs = list(getattr(project, "graphs", []) or [])
+    parts: list[bytes] = []
+    parts.append(b"CPYA1.0\n")
+    # Global header record followed by list-end marker.
+    parts.append(_opj_record(b"GraphMatrix Origin export"))
+    parts.append(_OPJ_EMPTY)
+
+    # Dataset table. Each column becomes one dataset plus mask record.
+    dataset_ids: dict[int, int] = {}
+    for dataset_index, (book, _sheet, column) in enumerate(
+        _book_sheet_columns(project)
+    ):
+        data = np.asarray(column.data)
+        if data.dtype.kind in "OUS":
+            values = data.astype(object)
+        else:
+            values = data.astype(float, copy=False)
+        name = f"{book.name}_{column.name}"
+        header, blob = _origin_dataset_header(name, len(values), values=values)
+        parts.append(_opj_record(header))
+        parts.append(_opj_record(blob))
+        parts.append(_OPJ_EMPTY)  # mask
+        dataset_ids[id(column)] = dataset_index
+    parts.append(_OPJ_EMPTY)  # end datasets
+
+    # Workbook windows (one window per workbook, one layer per sheet).
+    for book in workbooks:
+        if not getattr(book, "sheets", []):
+            continue
+        window_header = bytearray(0x140)
+        window_header[2:27] = _fixed_name(book.name, 25)
+        parts.append(_opj_record(bytes(window_header)))
+        for sheet_index, sheet in enumerate(book.sheets):
+            layer_header = bytearray(0x140)
+            layer_header[0xD2:0xF2] = _fixed_name(sheet.name, 32)
+            if len(layer_header) > 0x12D:
+                layer_header[0x12D] = sheet_index % 256
+            parts.append(_opj_record(bytes(layer_header)))
+            parts.append(_OPJ_EMPTY)  # end annotations
+            for column in sheet.columns:
+                curve_header = bytearray(0x40)
+                ds = dataset_ids.get(id(column), 0)
+                curve_header[4:6] = struct.pack("<H", ds + 1)
+                curve_header[0x11] = _designation_of(column.col_type) & 0xFF
+                name = str(column.name or f"C{sheet.columns.index(column) + 1}")
+                if len(name) >= 11:
+                    curve_header[0x12:0x1E] = _fixed_name(name[:11], 12)
+                else:
+                    curve_header[0x12:0x1E] = _fixed_name(name, 12)
+                parts.append(_opj_record(bytes(curve_header)))
+                parts.append(_opj_record(_origin_curve_data(column)))
+            parts.append(_OPJ_EMPTY)  # end curves
+            for _ in range(4):
+                parts.append(_OPJ_EMPTY)
+        parts.append(_OPJ_EMPTY)  # end layers
+    # Graph windows follow workbook windows in the same window list.
+    sources: dict[tuple[str, str, str], int] = {}
+    for book, sheet, column in _book_sheet_columns(project):
+        sources[(book.name, sheet.name, str(column.name))] = dataset_ids[id(column)]
+    for graph in graphs:
+        if graph.name and any(
+            book.name.lower() == graph.name.lower() for book in workbooks
+        ):
+            # Workbook window names must not collide with graph windows.
+            graph_name = _unique_name(graph.name, {b.name for b in workbooks})
+        else:
+            graph_name = graph.name or "Graph1"
+        window_header = bytearray(0x140)
+        window_header[2:27] = _fixed_name(graph_name, 25)
+        label = str(getattr(graph, "title", "") or graph.name or "Graph")
+        encoded_label = label.encode("cp1252", errors="replace")
+        window_header[
+            0xC3 : 0xC3 + min(len(encoded_label), len(window_header) - 0xC3)
+        ] = encoded_label[: len(window_header) - 0xC3]
+        parts.append(_opj_record(bytes(window_header)))
+        layers = list(getattr(graph, "layers", []) or [])
+        if not layers:
+            layers = []
+        for layer in layers:
+            layer_header = bytearray(0x140)
+            parts.append(_opj_record(bytes(layer_header)))
+            parts.append(_OPJ_EMPTY)  # annotations
+            for plot in getattr(layer, "plots", []):
+                source = str(getattr(plot, "source", ""))
+                if "/" not in source:
+                    continue
+                book_name, sheet_name = source.split("/", 1)
+                y_ds = sources.get((book_name, sheet_name, str(plot.y)))
+                x_ds = sources.get((book_name, sheet_name, str(plot.x)))
+                if y_ds is None or x_ds is None:
+                    continue
+                style = getattr(plot, "style", PlotStyle.LINE)
+                if isinstance(style, str):
+                    try:
+                        style = PlotStyle(style)
+                    except ValueError:
+                        style = PlotStyle.LINE
+                code = _ORIGIN_STYLE_CODES.get(style, 200)
+                curve_header = bytearray(0x50)
+                curve_header[4:6] = struct.pack("<H", y_ds + 1)
+                curve_header[0x15:0x17] = struct.pack(
+                    "<H",
+                    max(
+                        0,
+                        min(
+                            65535,
+                            round(float(getattr(plot, "line_width", 2.0) or 2.0) * 500),
+                        ),
+                    ),
+                )
+                curve_header[0x23:0x25] = struct.pack("<H", x_ds + 1)
+                curve_header[0x26] = 0x40
+                curve_header[0x4C] = code & 0xFF
+                parts.append(_opj_record(bytes(curve_header)))
+                parts.append(_opj_record(b""))
+            parts.append(_OPJ_EMPTY)  # end curves
+            for _ in range(4):
+                parts.append(_OPJ_EMPTY)
+        parts.append(_OPJ_EMPTY)  # end layers
+    parts.append(_OPJ_EMPTY)  # end windows
+    return b"".join(parts)
+
+
+def _opju_varint(value: int) -> bytes:
+    out = bytearray()
+    n = int(value)
+    while True:
+        byte = n & 0x7F
+        n >>= 7
+        if n:
+            out.append(byte | 0x80)
+        else:
+            out.append(byte)
+            break
+    return bytes(out)
+
+
+def _opju_tokens(payload: bytes) -> bytes:
+    """Encode bytes as literal token runs (valid, uncompressed)."""
+    out = bytearray()
+    pos = 0
+    while pos < len(payload):
+        chunk = payload[pos : pos + 0x7F]
+        out.append(len(chunk))
+        out += chunk
+        pos += len(chunk)
+    return bytes(out)
+
+
+def _opju_head(payload: bytes) -> bytes:
+    encoded = _opju_tokens(payload)
+    return b"\x80" + _opju_varint(len(encoded)) + encoded
+
+
+def _opju_raw(payload: bytes) -> bytes:
+    return _opju_varint(len(payload)) + payload + (b"\n" if payload else b"")
+
+
+def _opju_string(text: str) -> bytes:
+    raw = text.encode("utf-8", errors="replace")
+    return _opju_varint(len(raw)) + raw + b"\n"
+
+
+def _opju_empty() -> bytes:
+    # ``walker.list_end`` consumes the 6-byte sentinel; raw empty record is a
+    # single zero byte (walker.raw_or_classic(varint=0) -> frame "empty").
+    return b"\x00"
+
+
+_OPJU_LIST_END = b"\x00\x00\x00\x00\x00\n"
+
+
+def _opju_items_blob(values: list[Any]) -> bytes:
+    """OPJU value blob for an item/text column (codec 0x05)."""
+    out = bytearray([0x05])
+    out += _opju_varint(len(values))
+    for value in values:
+        if isinstance(value, str):
+            raw = value.encode("utf-8")
+            out += b"\x01\x00" + _opju_varint(len(raw)) + raw
+        else:
+            out += b"\x00\x00\x50" + struct.pack("<d", float(value))
+    out += b"\xce\xfa"
+    return bytes(out)
+
+
+def _opju_numbers_blob(values: np.ndarray) -> bytes:
+    out = bytearray([0x05])
+    arr = np.asarray(values, dtype=float).ravel()
+    out += _opju_varint(arr.size)
+    for value in arr:
+        f = float(value)
+        if not np.isfinite(f):
+            out += b"\x02\x65"
+        else:
+            out += b"\x02\x50" + struct.pack("<d", f)
+    return bytes(out)
+
+
+def write_origin(project: Any, path: str | Path) -> Path:
+    """Write a project as a classic Origin ``.opj`` archive.
+
+    The writer covers workbooks, sheets, columns (values, designation,
+    long name, units, comments) and graph windows (layers, plots, styles and
+    source references) that the pure-Python importer can read back. Origin
+    features outside GraphMatrix's model are not written.
+
+    ``.opju`` is written with the classic OPJ framing and a Unicode header
+    marker, which the importer accepts; full Origin token/LZ4 compression is
+    intentionally not emitted.
+    """
+    path = Path(path)
+    suffix = path.suffix.lower()
+    if suffix not in (".opj", ".opju"):
+        raise OriginWriteError(f"unsupported Origin export extension: {suffix!r}")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = _opj_bytes(project)
+    if suffix == ".opju":
+        newline = payload.find(b"\n")
+        header = b"CPYUA1.0#\n"
+        payload = header + payload[newline + 1 :]
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    try:
+        tmp.write_bytes(payload)
+        os.replace(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+    return path
+
+
+__all__ += ["OriginWriteError", "write_origin"]

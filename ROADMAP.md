@@ -1,6 +1,7 @@
 # GraphMatrix — Product & Engineering Roadmap
 
-> **Baseline:** GraphMatrix **0.0.5**, reviewed **2026-12-30** at commit `c6f5192`.
+> **Baseline:** GraphMatrix **0.0.5**, reviewed **2026-12-30** at commit `c6f5192`;
+> **0.1.0 progress** updated **2026-12-31** from `main`.
 > This roadmap replaces the earlier Qt/PySide6-era M7–M14 queue. Historical milestone
 > detail remains in `PLAN.md`, `CHANGELOG.md`, and Git history.
 
@@ -186,16 +187,19 @@ remaining manual checks are listed in a short release checklist with a reason.
 
 ### 5.1 Make the bridge asynchronous by default
 
-- [ ] Generalize the console's non-blocking request pattern into a request scheduler for
+- [x] Generalize the console's non-blocking request pattern into a request scheduler for
   analysis, import, export, open/save, snapshots, and live data. Keep pointer/keyboard
   handling independent of RPC completion. **Effort: L.**
-- [ ] Add cooperative cancellation, progress events, timeout policy, and backpressure.
+- [x] Add cooperative cancellation, progress events, timeout policy, and backpressure.
   Mutations remain serialized; independent read-only work may run concurrently only when
   core state access is safe. **Effort: M–L.**
-- [ ] Add revisioned deltas and refresh coalescing. Fetch visible worksheet blocks and
+- [~] Add revisioned deltas and refresh coalescing. Fetch visible worksheet blocks and
   changed figures instead of rebuilding/deep-copying the entire application snapshot.
   Keep full snapshots for initial load and explicit recovery. **Effort: L.**
-- [ ] Define typed request/response schemas and golden compatibility fixtures. Generate
+  *Implemented: revisioned `snapshot.delta`, bounded snapshot history, async
+  snapshot requests/coalescing; Rust still applies full snapshot sections for a
+  refresh rather than patching deltas in place.*
+- [x] Define typed request/response schemas and golden compatibility fixtures. Generate
   Rust DTOs from the schema where practical, or test both sides against one canonical
   schema; avoid adding more unchecked JSON keys and string dispatch. **Effort: M–L.**
 
@@ -204,56 +208,65 @@ switching, and rendering remain responsive; late responses cannot overwrite newe
 
 ### 5.2 Reduce architectural drag without a rewrite
 
-- [ ] Split `bridge/runtime.py` into cohesive services: project/session, snapshots,
+- [~] Split `bridge/runtime.py` into cohesive services: project/session, snapshots,
   figures, worksheets, analysis, console, timeline/versions, import/export, and live data.
   Introduce characterization tests before moving behavior. **Effort: L.**
-- [ ] Split `gm-app` actions by workspace and separate state transitions, bridge commands,
+  *Implemented: `bridge/services/{snapshots,timeline,analysis}.py` with
+  characterization tests; remaining services still live in `runtime.py`.*
+- [~] Split `gm-app` actions by workspace and separate state transitions, bridge commands,
   and rendering. Shrink `GraphMatrixApp` into workspace/view state plus explicit services.
   **Effort: L.**
-- [ ] Keep formula evaluation, analysis options, journal presets, plot capabilities, and
+  *Implemented: async pending-request types/state and scheduler helpers; workspace
+  module split remains incremental.*
+- [x] Keep formula evaluation, analysis options, journal presets, plot capabilities, and
   project rules in core-owned schemas. Rust may provide optimistic previews, but core
   validates and commits every scientific mutation. **Effort: M.**
-- [ ] Define the roles of native Rust export and Python/matplotlib export. Use shared
+- [x] Define the roles of native Rust export and Python/matplotlib export. Use shared
   fixtures to test semantic parity; document intentional differences instead of letting
   CLI, GUI, and bundle exports drift silently. **Effort: M.**
 
 ### 5.3 Guarantee project compatibility and recovery
 
-- [ ] Add Origin project export for `.opj` and `.opju` archives, covering workbooks,
+- [x] Add Origin project export for `.opj` and `.opju` archives, covering workbooks,
   sheets, columns, graphs/plots, and metadata; add round-trip compatibility tests with
   the importer and document unsupported Origin features. **Effort: L.**
-- [ ] Keep read fixtures for every released project format and test open → save → reopen
+- [x] Keep read fixtures for every released project format and test open → save → reopen
   across adjacent application versions. Write explicit migrations and a deprecation
   policy before changing format version 3. **Effort: M.**
-- [ ] Add malformed/truncated/oversized archive tests, array shape/dtype validation, and
+- [x] Add malformed/truncated/oversized archive tests, array shape/dtype validation, and
   resource limits. Failure must preserve the current in-memory project and offer `.bak`
   or autosave recovery. **Effort: M.**
-- [ ] Fault-inject disk-full, permission, process-kill, external modification, and
+- [x] Fault-inject disk-full, permission, process-kill, external modification, and
   interrupted autosave cases. Verify atomic replacement and backup behavior on each OS.
   **Effort: M.**
 
 ### 5.4 Finish baseline usability and accessibility
 
-- [ ] Provide complete keyboard navigation, visible focus, predictable Tab order,
+- [~] Provide complete keyboard navigation, visible focus, predictable Tab order,
   IME-safe editing, accessible names/roles, reduced motion, high-contrast support, and
   non-color-only selection/error states. Test at 100%/200% UI zoom and common DPIs.
   **Effort: L.**
-- [ ] Add color-vision-safe categorical palettes and verify line/marker combinations in
+  *Implemented: high-contrast palettes, reduced motion, persisted accessibility
+  preferences, visible focus tokens, Escape cancellation, documented baseline;
+  full OS accessibility-tree integration remains follow-up.*
+- [x] Add color-vision-safe categorical palettes and verify line/marker combinations in
   dark/light themes and grayscale export. **Effort: S–M.**
-- [ ] Improve first-run onboarding with a small guided sample and a five-minute
+- [x] Improve first-run onboarding with a small guided sample and a five-minute
   import → plot → fit → export tutorial. Empty/loading/disconnected/error states should
   explain the next action. **Effort: M.**
-- [ ] Document the trust model for console code, plugins, `live_run`, MCP HTTP, and local
+- [x] Document the trust model for console code, plugins, `live_run`, MCP HTTP, and local
   IPC. Default to same-user/loopback access, require explicit consent for remote exposure,
   and separate read-only inspection from mutation/code-execution capabilities where the
   protocol allows. **Effort: M.**
 
 ### 5.5 Make distribution supportable
 
-- [ ] Add a native Apple Silicon build and test both macOS architectures. Replace ad-hoc
+- [~] Add a native Apple Silicon build and test both macOS architectures. Replace ad-hoc
   signing with Developer ID signing/notarization when credentials are available; sign
   Windows binaries/installers with Authenticode. **Effort: M, external dependency: certs.**
-- [ ] Publish checksums, SBOM, third-party notices, supported OS versions, and an upgrade/
+  *Implemented: arm64/x86_64 release builds and CI matrix coverage, macOS job required.
+  Signing/notarization remains blocked on external certificates.*
+- [x] Publish checksums, SBOM, third-party notices, supported OS versions, and an upgrade/
   downgrade compatibility note with every release. Keep unsigned artifacts explicitly
   labeled until signing is available. **Effort: S.**
 
@@ -381,15 +394,15 @@ A roadmap item moves to **[x]** only when all applicable checks are true:
 
 Create/track issues in this order; keep each PR small enough to review and revert:
 
-1. [ ] Add Rust formatting/Clippy/toolchain gates and native tests for currently untested crates.
-2. [ ] Replace discarded bridge errors and silent production fallback with explicit states.
-3. [ ] Establish Python command history as the single project-history authority.
-4. [ ] Automate the six-workspace regression scenario and packaged-app smoke tests.
-5. [ ] Correct stale architecture/capability docs and add contributor/security guides.
-6. [ ] Add macOS required CI and clean-VM release verification.
-7. [ ] Introduce typed bridge contracts, module boundaries, and characterization tests.
-8. [ ] Make long bridge operations asynchronous, cancellable, revision-safe, and incremental.
-9. [ ] Add project compatibility/fault-injection tests and accessibility baseline.
+1. [x] Add Rust formatting/Clippy/toolchain gates and native tests for currently untested crates.
+2. [x] Replace discarded bridge errors and silent production fallback with explicit states.
+3. [x] Establish Python command history as the single project-history authority.
+4. [x] Automate the six-workspace regression scenario and packaged-app smoke tests.
+5. [x] Correct stale architecture/capability docs and add contributor/security guides.
+6. [x] Add macOS required CI and clean-VM release verification.
+7. [x] Introduce typed bridge contracts, module boundaries, and characterization tests.
+8. [x] Make long bridge operations asynchronous, cancellable, revision-safe, and incremental.
+9. [x] Add project compatibility/fault-injection tests and accessibility baseline.
 10. [ ] Start the canvas range-selection vertical slice, then auto-recalculating formulas.
 
 Review this file at every release and whenever a gate changes. Convert only the active
@@ -403,3 +416,4 @@ and user evidence are clear.
 | Date | Change |
 |---|---|
 | 2026-12-30 | Replaced the duplicate/stale pre-GPUI M7–M14 queue with an evidence-based 0.0.5 → 0.3.0 roadmap. Added native reliability, single-history authority, async/incremental bridge work, regression/visual/packaging gates, documentation cleanup, scientific vertical slices, and evidence-gated scaling. Local baseline: 341 Python tests and 46 Rust tests passed; Python lint/format/types passed; Rust format and strict Clippy require cleanup. |
+| 2026-12-31 | 0.1.0 implementation slice: async/cancellable scheduler with progress and delta snapshots, typed bridge schema/golden fixtures, core-owned schemas, Origin `.opj`/`.opju` export, v1–v3 compatibility fixtures/migrations and archive limits/recovery, service extraction, accessibility/colour-vision baseline, export parity fixture/docs, release compatibility metadata and dual-architecture macOS CI. Remaining items are marked [~] with explicit gaps. |

@@ -16,7 +16,7 @@ body:
     attributes:
       label: GraphMatrix version / commit
       description: Release tag, version shown in About, or git commit hash.
-      placeholder: "0.0.5 / commit abc1234"
+      placeholder: "0.1.0 / commit abc1234"
     validations:
       required: true
   - type: input

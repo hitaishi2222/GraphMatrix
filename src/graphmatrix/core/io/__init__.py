@@ -19,6 +19,7 @@ from .origin_io import (
     import_origin_into,
     origin_import_commands,
     read_origin,
+    write_origin,
 )
 
 __all__ = [
@@ -34,4 +35,5 @@ __all__ = [
     "read_origin",
     "register_importer",
     "supported_extensions",
+    "write_origin",
 ]

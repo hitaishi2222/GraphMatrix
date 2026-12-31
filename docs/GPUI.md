@@ -206,17 +206,19 @@ runtime UI.
 
 ## Current limitations
 
-- **Synchronous sidecar RPCs:** most requests block the UI thread until the
-  sidecar responds (15 s timeout). Long imports/analyses/export can freeze
-  interaction; the console path is async and interruptible. Release 0.1.0
-  plans a general async scheduler, cancellation, progress, and deltas.
-- **Full JSON snapshots:** snapshots deep-copy DTOs and materialize worksheet
-  rows/figures as JSON, limited to a 64 MiB frame. Large projects hit CPU,
-  memory, and latency limits; worksheet block RPCs and incremental deltas are
-  planned work.
-- **Export parity:** native Rust export and Python matplotlib export differ in
-  typography/features; shared semantic/visual fixtures are future work.
-  PDF/EPS from the native UI require `rsvg-convert`.
+- **Async bridge and snapshots:** 0.1.0 adds a cancellable sidecar scheduler
+  (`analysis.run`, import/export, open/save, snapshots), progress events,
+  timeouts/backpressure, and `snapshot.delta`. The Rust UI runs analysis,
+  import, project open/save, and snapshot refresh asynchronously; quick edits
+  still use revision-checked synchronous requests. Delta patching in Rust and
+  more aggressive refresh coalescing remain incremental work.
+- **Full JSON snapshots:** full snapshots still materialize worksheet rows and
+  figures as JSON (64 MiB frame limit); `worksheet.rows` is the visible-block
+  path and revisioned deltas exist for clients that opt in.
+- **Export parity:** native Rust export and Python matplotlib export share the
+  semantic fixture `contracts/export_parity.json` and documented roles in
+  [EXPORT](EXPORT.md); typography/3D specifics differ intentionally. PDF/EPS
+  from the native UI require `rsvg-convert`.
 - **3D projection:** native 3D is an orthographic Scene2D projection, not a
   full GPU 3D camera; 3D surface fits and full camera parity remain roadmap
   items.

@@ -1,6 +1,6 @@
 ; Inno Setup installer for GraphMatrix (Windows x64).
 #ifndef MyAppVersion
-  #define MyAppVersion "0.0.5"
+  #define MyAppVersion "0.1.0"
 #endif
 #define MyAppName "GraphMatrix"
 #define MyAppPublisher "GraphMatrix"

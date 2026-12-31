@@ -57,9 +57,31 @@ DEFAULT_PALETTE: tuple[str, ...] = (
 )
 
 
-def series_color(index: int) -> str:
+#: Okabe-Ito colour-vision-safe categorical palette.
+COLORBLIND_PALETTE: tuple[str, ...] = (
+    "#0072B2",
+    "#D55E00",
+    "#009E73",
+    "#CC79A7",
+    "#E69F00",
+    "#56B4E9",
+    "#000000",
+    "#F0E442",
+)
+
+
+def palette_for_theme(theme_id: str = "") -> tuple[str, ...]:
+    """Categorical colour sequence for a plot theme (or the default)."""
+    theme = get(theme_id)
+    if theme is not None:
+        return theme.palette
+    return DEFAULT_PALETTE
+
+
+def series_color(index: int, palette: tuple[str, ...] | None = None) -> str:
     """Colour of the ``index``-th series of a panel."""
-    return DEFAULT_PALETTE[int(index) % len(DEFAULT_PALETTE)]
+    colors = palette or DEFAULT_PALETTE
+    return colors[int(index) % len(colors)]
 
 
 _CLASSIC = (
@@ -158,6 +180,15 @@ PLOT_THEMES: dict[str, PlotTheme] = {
         0.15,
         _CLASSIC,
     ),
+    "plot-colorblind": PlotTheme(
+        "plot-colorblind",
+        "Colour-vision safe",
+        "Okabe-Ito accessible palette on a white canvas.",
+        "#ffffff",
+        "#000000",
+        0.20,
+        COLORBLIND_PALETTE,
+    ),
 }
 
 DEFAULT_PLOT_THEME = ""  # empty = follow the application UI theme
@@ -197,6 +228,7 @@ def resolve_theme(plot_theme: str = "", app_theme: str = "") -> tuple[str, str, 
 
 __all__ = [
     "APP_CANVAS_THEMES",
+    "COLORBLIND_PALETTE",
     "DEFAULT_APP_THEME",
     "DEFAULT_PALETTE",
     "DEFAULT_PLOT_THEME",
@@ -204,6 +236,7 @@ __all__ = [
     "PlotTheme",
     "canvas_colors",
     "get",
+    "palette_for_theme",
     "resolve_theme",
     "series_color",
 ]

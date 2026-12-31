@@ -1,0 +1,783 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://graphmatrix.local/schemas/bridge-1.json",
+  "title": "GraphMatrix Bridge Protocol",
+  "protocol_version": 1,
+  "error_codes": {
+    "protocol_mismatch": -32001,
+    "stale_revision": -32002,
+    "cancelled": -32003,
+    "timeout": -32004,
+    "busy": -32005,
+    "server_error": -32000,
+    "method_not_found": -32601,
+    "invalid_params": -32602,
+    "invalid_request": -32600,
+    "parse_error": -32700
+  },
+  "snapshot": {
+    "keys": [
+      "revision",
+      "project",
+      "figure",
+      "worksheet",
+      "explorer",
+      "analysis",
+      "console",
+      "timeline",
+      "export"
+    ],
+    "sections": {
+      "revision": {
+        "type": "integer"
+      },
+      "project": {
+        "type": "object"
+      },
+      "figure": {
+        "type": "object"
+      },
+      "worksheet": {
+        "type": "object"
+      },
+      "explorer": {
+        "type": "object"
+      },
+      "analysis": {
+        "type": "object"
+      },
+      "console": {
+        "type": "object"
+      },
+      "timeline": {
+        "type": "object"
+      },
+      "export": {
+        "type": "object"
+      }
+    }
+  },
+  "envelope": {
+    "request": {
+      "type": "object",
+      "required": [
+        "id",
+        "method",
+        "params"
+      ],
+      "properties": {
+        "id": {
+          "type": [
+            "integer",
+            "string"
+          ]
+        },
+        "method": {
+          "type": "string",
+          "minLength": 1
+        },
+        "params": {
+          "type": "object"
+        }
+      },
+      "additionalProperties": true
+    },
+    "response": {
+      "type": "object",
+      "required": [
+        "id",
+        "ok"
+      ],
+      "properties": {
+        "id": {
+          "type": [
+            "integer",
+            "string",
+            "null"
+          ]
+        },
+        "ok": {
+          "type": "boolean"
+        },
+        "result": {},
+        "error": {
+          "type": "string"
+        },
+        "code": {
+          "type": "integer"
+        }
+      },
+      "additionalProperties": true
+    },
+    "event": {
+      "type": "object",
+      "required": [
+        "event"
+      ],
+      "properties": {
+        "event": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": true
+    }
+  },
+  "methods": {
+    "analysis.add_columns": {
+      "group": "analysis",
+      "mutation": true,
+      "async": false,
+      "required": [
+        "columns"
+      ]
+    },
+    "analysis.annotate": {
+      "group": "analysis",
+      "mutation": true,
+      "async": false,
+      "required": []
+    },
+    "analysis.cancel": {
+      "group": "analysis",
+      "mutation": false,
+      "async": false,
+      "required": []
+    },
+    "analysis.plot_curve": {
+      "group": "analysis",
+      "mutation": true,
+      "async": false,
+      "required": []
+    },
+    "analysis.results": {
+      "group": "analysis",
+      "mutation": false,
+      "async": false,
+      "required": []
+    },
+    "analysis.run": {
+      "group": "analysis",
+      "mutation": false,
+      "async": true,
+      "required": []
+    },
+    "analysis.select_tool": {
+      "group": "analysis",
+      "mutation": false,
+      "async": false,
+      "required": []
+    },
+    "analysis.tools": {
+      "group": "analysis",
+      "mutation": false,
+      "async": false,
+      "required": []
+    },
+    "app.capabilities": {
+      "group": "app",
+      "mutation": false,
+      "async": false,
+      "required": []
+    },
+    "app.handshake": {
+      "group": "app",
+      "mutation": false,
+      "async": false,
+      "required": []
+    },
+    "batch.analysis": {
+      "group": "batch",
+      "mutation": true,
+      "async": true,
+      "required": []
+    },
+    "batch.import": {
+      "group": "batch",
+      "mutation": true,
+      "async": true,
+      "required": []
+    },
+    "console.clear": {
+      "group": "console",
+      "mutation": true,
+      "async": false,
+      "required": []
+    },
+    "console.interrupt": {
+      "group": "console",
+      "mutation": false,
+      "async": false,
+      "required": []
+    },
+    "console.run": {
+      "group": "console",
+      "mutation": true,
+      "async": true,
+      "required": []
+    },
+    "console.run_script": {
+      "group": "console",
+      "mutation": true,
+      "async": true,
+      "required": [
+        "path"
+      ]
+    },
+    "console.script.create": {
+      "group": "console",
+      "mutation": true,
+      "async": false,
+      "required": []
+    },
+    "console.script.delete": {
+      "group": "console",
+      "mutation": true,
+      "async": false,
+      "required": []
+    },
+    "console.script.save": {
+      "group": "console",
+      "mutation": true,
+      "async": false,
+      "required": []
+    },
+    "console.scripts": {
+      "group": "console",
+      "mutation": false,
+      "async": false,
+      "required": []
+    },
+    "console.suggest": {
+      "group": "console",
+      "mutation": false,
+      "async": false,
+      "required": []
+    },
+    "console.variables": {
+      "group": "console",
+      "mutation": false,
+      "async": false,
+      "required": []
+    },
+    "digitize.run": {
+      "group": "digitize",
+      "mutation": false,
+      "async": true,
+      "required": []
+    },
+    "drawing.add": {
+      "group": "drawing",
+      "mutation": true,
+      "async": false,
+      "required": []
+    },
+    "drawing.remove": {
+      "group": "drawing",
+      "mutation": true,
+      "async": false,
+      "required": []
+    },
+    "drawing.update": {
+      "group": "drawing",
+      "mutation": true,
+      "async": false,
+      "required": []
+    },
+    "editor.redo": {
+      "group": "editor",
+      "mutation": true,
+      "async": false,
+      "required": []
+    },
+    "editor.undo": {
+      "group": "editor",
+      "mutation": true,
+      "async": false,
+      "required": []
+    },
+    "export.all": {
+      "group": "export",
+      "mutation": false,
+      "async": true,
+      "required": []
+    },
+    "export.bundle": {
+      "group": "export",
+      "mutation": false,
+      "async": true,
+      "required": [
+        "path"
+      ]
+    },
+    "export.graph": {
+      "group": "export",
+      "mutation": false,
+      "async": true,
+      "required": [
+        "path"
+      ]
+    },
+    "export.origin": {
+      "group": "export",
+      "mutation": false,
+      "async": true,
+      "required": [
+        "path"
+      ]
+    },
+    "export.script": {
+      "group": "export",
+      "mutation": false,
+      "async": true,
+      "required": [
+        "path"
+      ]
+    },
+    "export.sheet": {
+      "group": "export",
+      "mutation": false,
+      "async": true,
+      "required": [
+        "path"
+      ]
+    },
+    "graph.add_annotation": {
+      "group": "graph",
+      "mutation": true,
+      "async": false,
+      "required": []
+    },
+    "graph.add_layer": {
+      "group": "graph",
+      "mutation": true,
+      "async": false,
+      "required": []
+    },
+    "graph.add_plot": {
+      "group": "graph",
+      "mutation": true,
+      "async": false,
+      "required": []
+    },
+    "graph.add_refline": {
+      "group": "graph",
+      "mutation": true,
+      "async": false,
+      "required": []
+    },
+    "graph.apply": {
+      "group": "graph",
+      "mutation": true,
+      "async": false,
+      "required": []
+    },
+    "graph.create": {
+      "group": "graph",
+      "mutation": true,
+      "async": false,
+      "required": []
+    },
+    "graph.duplicate": {
+      "group": "graph",
+      "mutation": true,
+      "async": false,
+      "required": []
+    },
+    "graph.move_layer": {
+      "group": "graph",
+      "mutation": true,
+      "async": false,
+      "required": []
+    },
+    "graph.remove": {
+      "group": "graph",
+      "mutation": true,
+      "async": false,
+      "required": []
+    },
+    "graph.remove_annotation": {
+      "group": "graph",
+      "mutation": true,
+      "async": false,
+      "required": []
+    },
+    "graph.remove_layer": {
+      "group": "graph",
+      "mutation": true,
+      "async": false,
+      "required": []
+    },
+    "graph.remove_plot": {
+      "group": "graph",
+      "mutation": true,
+      "async": false,
+      "required": []
+    },
+    "graph.remove_refline": {
+      "group": "graph",
+      "mutation": true,
+      "async": false,
+      "required": []
+    },
+    "graph.rename": {
+      "group": "graph",
+      "mutation": true,
+      "async": false,
+      "required": []
+    },
+    "graph.reset_layout": {
+      "group": "graph",
+      "mutation": true,
+      "async": false,
+      "required": []
+    },
+    "graph.update_plot": {
+      "group": "graph",
+      "mutation": true,
+      "async": false,
+      "required": []
+    },
+    "graph.update_refline": {
+      "group": "graph",
+      "mutation": true,
+      "async": false,
+      "required": []
+    },
+    "history.log": {
+      "group": "history",
+      "mutation": false,
+      "async": false,
+      "required": []
+    },
+    "import.preview": {
+      "group": "import",
+      "mutation": false,
+      "async": true,
+      "required": [
+        "path"
+      ]
+    },
+    "import.run": {
+      "group": "import",
+      "mutation": true,
+      "async": true,
+      "required": [
+        "path"
+      ]
+    },
+    "journal.apply": {
+      "group": "journal",
+      "mutation": true,
+      "async": false,
+      "required": []
+    },
+    "live.start": {
+      "group": "live",
+      "mutation": true,
+      "async": true,
+      "required": [
+        "source"
+      ]
+    },
+    "live.state": {
+      "group": "live",
+      "mutation": false,
+      "async": false,
+      "required": []
+    },
+    "live.stop": {
+      "group": "live",
+      "mutation": true,
+      "async": false,
+      "required": []
+    },
+    "macro.record": {
+      "group": "macro",
+      "mutation": true,
+      "async": false,
+      "required": []
+    },
+    "macro.run": {
+      "group": "macro",
+      "mutation": true,
+      "async": true,
+      "required": []
+    },
+    "macro.save": {
+      "group": "macro",
+      "mutation": true,
+      "async": false,
+      "required": []
+    },
+    "macro.stop": {
+      "group": "macro",
+      "mutation": true,
+      "async": false,
+      "required": []
+    },
+    "prefs.get": {
+      "group": "prefs",
+      "mutation": false,
+      "async": false,
+      "required": []
+    },
+    "prefs.set": {
+      "group": "prefs",
+      "mutation": true,
+      "async": false,
+      "required": []
+    },
+    "project.new": {
+      "group": "project",
+      "mutation": true,
+      "async": false,
+      "required": []
+    },
+    "project.open": {
+      "group": "project",
+      "mutation": true,
+      "async": true,
+      "required": [
+        "path"
+      ]
+    },
+    "project.recover_autosave": {
+      "group": "project",
+      "mutation": true,
+      "async": false,
+      "required": []
+    },
+    "project.recover_backup": {
+      "group": "project",
+      "mutation": true,
+      "async": false,
+      "required": [
+        "path"
+      ]
+    },
+    "project.recovery_info": {
+      "group": "project",
+      "mutation": false,
+      "async": false,
+      "required": []
+    },
+    "project.save": {
+      "group": "project",
+      "mutation": true,
+      "async": true,
+      "required": []
+    },
+    "project.save_as": {
+      "group": "project",
+      "mutation": true,
+      "async": true,
+      "required": []
+    },
+    "provenance.state": {
+      "group": "provenance",
+      "mutation": false,
+      "async": false,
+      "required": []
+    },
+    "schemas.get": {
+      "group": "schemas",
+      "mutation": false,
+      "async": false,
+      "required": []
+    },
+    "session.set_active_graph": {
+      "group": "session",
+      "mutation": true,
+      "async": false,
+      "required": []
+    },
+    "session.set_active_sheet": {
+      "group": "session",
+      "mutation": true,
+      "async": false,
+      "required": []
+    },
+    "snapshot.delta": {
+      "group": "snapshot",
+      "mutation": false,
+      "async": true,
+      "required": []
+    },
+    "snapshot.full": {
+      "group": "snapshot",
+      "mutation": false,
+      "async": true,
+      "required": []
+    },
+    "task.cancel": {
+      "group": "task",
+      "mutation": false,
+      "async": false,
+      "required": [
+        "task_id"
+      ]
+    },
+    "task.list": {
+      "group": "task",
+      "mutation": false,
+      "async": false,
+      "required": []
+    },
+    "task.status": {
+      "group": "task",
+      "mutation": false,
+      "async": false,
+      "required": [
+        "task_id"
+      ]
+    },
+    "template.apply": {
+      "group": "template",
+      "mutation": true,
+      "async": true,
+      "required": [
+        "path"
+      ]
+    },
+    "template.save": {
+      "group": "template",
+      "mutation": true,
+      "async": false,
+      "required": []
+    },
+    "timeline.goto": {
+      "group": "timeline",
+      "mutation": true,
+      "async": false,
+      "required": []
+    },
+    "timeline.state": {
+      "group": "timeline",
+      "mutation": false,
+      "async": false,
+      "required": []
+    },
+    "versions.create": {
+      "group": "versions",
+      "mutation": true,
+      "async": false,
+      "required": []
+    },
+    "versions.delete": {
+      "group": "versions",
+      "mutation": true,
+      "async": false,
+      "required": []
+    },
+    "versions.restore": {
+      "group": "versions",
+      "mutation": true,
+      "async": false,
+      "required": []
+    },
+    "workbook.add": {
+      "group": "workbook",
+      "mutation": true,
+      "async": false,
+      "required": []
+    },
+    "workbook.remove": {
+      "group": "workbook",
+      "mutation": true,
+      "async": false,
+      "required": []
+    },
+    "workbook.rename": {
+      "group": "workbook",
+      "mutation": true,
+      "async": false,
+      "required": []
+    },
+    "worksheet.add": {
+      "group": "worksheet",
+      "mutation": true,
+      "async": false,
+      "required": []
+    },
+    "worksheet.column_field": {
+      "group": "worksheet",
+      "mutation": true,
+      "async": false,
+      "required": []
+    },
+    "worksheet.duplicate": {
+      "group": "worksheet",
+      "mutation": true,
+      "async": false,
+      "required": []
+    },
+    "worksheet.fill": {
+      "group": "worksheet",
+      "mutation": true,
+      "async": false,
+      "required": []
+    },
+    "worksheet.formula": {
+      "group": "worksheet",
+      "mutation": true,
+      "async": false,
+      "required": []
+    },
+    "worksheet.move_column": {
+      "group": "worksheet",
+      "mutation": true,
+      "async": false,
+      "required": []
+    },
+    "worksheet.plot_columns": {
+      "group": "worksheet",
+      "mutation": true,
+      "async": false,
+      "required": []
+    },
+    "worksheet.remove": {
+      "group": "worksheet",
+      "mutation": true,
+      "async": false,
+      "required": []
+    },
+    "worksheet.rename": {
+      "group": "worksheet",
+      "mutation": true,
+      "async": false,
+      "required": []
+    },
+    "worksheet.row_col_op": {
+      "group": "worksheet",
+      "mutation": true,
+      "async": false,
+      "required": []
+    },
+    "worksheet.rows": {
+      "group": "worksheet",
+      "mutation": false,
+      "async": false,
+      "required": []
+    },
+    "worksheet.select": {
+      "group": "worksheet",
+      "mutation": true,
+      "async": false,
+      "required": []
+    },
+    "worksheet.set_cells": {
+      "group": "worksheet",
+      "mutation": true,
+      "async": false,
+      "required": [
+        "values"
+      ]
+    },
+    "worksheet.set_linked": {
+      "group": "worksheet",
+      "mutation": true,
+      "async": false,
+      "required": []
+    }
+  }
+}

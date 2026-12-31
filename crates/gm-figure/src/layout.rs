@@ -114,6 +114,7 @@ pub fn resolve_plot_theme(theme_id: &str) -> (u32, u32, f32) {
         "plot-earth" => (0xF6F1E7, 0x3B2F2F, 0.25),
         "plot-monochrome" => (0xFFFFFF, 0x000000, 0.20),
         "plot-publication" => (0xFFFFFF, 0x000000, 0.15),
+        "plot-colorblind" => (0xFFFFFF, 0x000000, 0.20),
         "classic-light" | "light" => (0xFFFFFF, 0x202124, 0.25),
         "modern-dark" => (0x0E1015, 0xDDE1EA, 0.14),
         "modern-light" => (0xFFFFFF, 0x1B1E2B, 0.20),

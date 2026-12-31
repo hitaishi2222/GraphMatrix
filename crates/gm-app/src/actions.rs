@@ -924,6 +924,337 @@ impl GraphMatrixApp {
         }
     }
 
+    /// Submit a long-running request through the sidecar's cancellable
+    /// scheduler. Progress/completion arrive as sidecar events; the UI keeps
+    /// rendering and accepts keyboard input while the request runs.
+    pub(crate) fn start_async_request(
+        &mut self,
+        method: &str,
+        mut params: Value,
+        kind: crate::PendingKind,
+        context: &str,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.bridge.is_none() {
+            self.notify_error(
+                format!("{context} requires the Python sidecar. Reconnect first."),
+                cx,
+            );
+            return false;
+        }
+        let mut request_id = 0u64;
+        if rpc_method_is_project_mutation(method) {
+            self.bridge_request_seq += 1;
+            request_id = self.bridge_request_seq;
+            if let Some(obj) = params.as_object_mut() {
+                obj.insert("request_id".into(), json!(request_id));
+                obj.insert("base_revision".into(), json!(self.snapshot.revision));
+            }
+        }
+        if let Some(obj) = params.as_object_mut() {
+            obj.insert("async".into(), json!(true));
+            obj.insert("timeout".into(), json!(120.0));
+        }
+        let base_revision = self.snapshot.revision;
+        let frame_id = match self.bridge.as_mut() {
+            Some(bridge) => match bridge.send_request(method, params) {
+                Ok(id) => id,
+                Err(err) => {
+                    if let Some(reason) = self.bridge_disconnect_reason(&err) {
+                        self.mark_disconnected(reason);
+                    }
+                    self.notify_error(format!("{context} failed to start: {err}"), cx);
+                    return false;
+                }
+            },
+            None => return false,
+        };
+        self.pending_requests.push(crate::PendingRequest {
+            id: frame_id,
+            method: method.to_string(),
+            kind,
+            context: context.to_string(),
+            request_id,
+            base_revision,
+            task_id: None,
+            started: std::time::Instant::now(),
+        });
+        self.status_message = Some(format!("{context}…"));
+        cx.notify();
+        true
+    }
+
+    pub(crate) fn cancel_pending_analysis(&mut self, cx: &mut Context<Self>) {
+        let has_analysis = self
+            .pending_requests
+            .iter()
+            .any(|p| matches!(p.kind, crate::PendingKind::Analysis));
+        if !has_analysis {
+            return;
+        }
+        if let Some(bridge) = self.bridge.as_mut() {
+            let mut params = json!({});
+            if let Some(task_id) = self
+                .pending_requests
+                .iter()
+                .find(|p| matches!(p.kind, crate::PendingKind::Analysis))
+                .and_then(|request| request.task_id)
+            {
+                params = json!({"task_id": task_id});
+            }
+            let _ = bridge.send_request("analysis.cancel", params);
+        }
+        self.status_message = Some("Cancelling analysis…".into());
+        cx.notify();
+    }
+
+    pub(crate) fn poll_pending_requests(&mut self, cx: &mut Context<Self>) {
+        if self.bridge.is_none() {
+            return;
+        }
+        let mut responses: Vec<(usize, Result<Value, String>)> = Vec::new();
+        for (idx, pending) in self.pending_requests.iter().enumerate() {
+            let Some(bridge) = self.bridge.as_mut() else {
+                break;
+            };
+            if let Some(result) = bridge.poll_response(pending.id) {
+                responses.push((idx, result));
+            }
+        }
+        for (idx, result) in responses.into_iter().rev() {
+            if idx >= self.pending_requests.len() {
+                continue;
+            }
+            match result {
+                Ok(value) => {
+                    if let Some(task_id) = value.get("task_id").and_then(Value::as_u64) {
+                        self.pending_requests[idx].task_id = Some(task_id);
+                        if let Some(event) = self.buffered_task_events.remove(&task_id) {
+                            self.handle_task_completed_event(event, cx);
+                        }
+                    } else {
+                        self.complete_pending_request(idx, Ok(value), cx);
+                    }
+                }
+                Err(err) => {
+                    if let Some(reason) = self.bridge_disconnect_reason(&err) {
+                        self.mark_disconnected(reason);
+                    } else {
+                        self.resync_pending = true;
+                    }
+                    self.complete_pending_request(idx, Err(err), cx);
+                }
+            }
+        }
+        // Client-side timeout/cancel safety net for tasks that stop responding.
+        let stale: Vec<(usize, Option<u64>)> = self
+            .pending_requests
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.started.elapsed().as_secs_f64() > 90.0)
+            .map(|(idx, p)| (idx, p.task_id))
+            .collect();
+        for (idx, task_id) in stale.into_iter().rev() {
+            if let Some(bridge) = self.bridge.as_mut() {
+                let _ = bridge.send_request("task.cancel", json!({"task_id": task_id}));
+            }
+            if idx < self.pending_requests.len() {
+                self.complete_pending_request(
+                    idx,
+                    Err("request timed out in the UI after 90s".into()),
+                    cx,
+                );
+            }
+        }
+    }
+
+    pub(crate) fn handle_task_completed_event(&mut self, event: Value, cx: &mut Context<Self>) {
+        let Some(task_id) = event.get("task_id").and_then(Value::as_u64) else {
+            return;
+        };
+        let Some(idx) = self
+            .pending_requests
+            .iter()
+            .position(|p| p.task_id == Some(task_id))
+        else {
+            // Completion can race ahead of the accepted response; keep the
+            // event until the response reveals the task id.
+            self.buffered_task_events.insert(task_id, event);
+            return;
+        };
+        let ok = event.get("ok").and_then(Value::as_bool).unwrap_or(false);
+        if ok {
+            let result = event.get("result").cloned().unwrap_or(Value::Null);
+            self.complete_pending_request(idx, Ok(result), cx);
+        } else {
+            let err = event
+                .get("error")
+                .and_then(Value::as_str)
+                .unwrap_or("request failed")
+                .to_string();
+            self.complete_pending_request(idx, Err(err), cx);
+        }
+    }
+
+    pub(crate) fn complete_pending_request(
+        &mut self,
+        idx: usize,
+        outcome: Result<Value, String>,
+        cx: &mut Context<Self>,
+    ) {
+        if idx >= self.pending_requests.len() {
+            return;
+        }
+        let pending = self.pending_requests.remove(idx);
+        let context = pending.context.clone();
+        let result = match outcome {
+            Ok(result) => result,
+            Err(err) => {
+                let already_disconnected = self.connection_error.is_some() && self.bridge.is_none();
+                if !already_disconnected {
+                    if let Some(reason) = self.bridge_disconnect_reason(&err) {
+                        self.mark_disconnected(reason);
+                    } else {
+                        self.resync_pending = true;
+                    }
+                }
+                self.notify_error(format!("{context} failed: {err}"), cx);
+                self.status_message = Some(format!("{context} failed"));
+                cx.notify();
+                return;
+            }
+        };
+        let incoming_revision = result
+            .get("revision")
+            .and_then(Value::as_u64)
+            .unwrap_or(pending.base_revision);
+        if incoming_revision < self.snapshot.revision {
+            self.resync_pending = true;
+            self.notify_error(
+                format!(
+                    "{context}: stale response revision {incoming_revision} is older than UI revision {}; response discarded",
+                    self.snapshot.revision
+                ),
+                cx,
+            );
+            cx.notify();
+            return;
+        }
+        self.note_revision(&result);
+        match pending.kind {
+            crate::PendingKind::Analysis => {
+                self.last_analysis = Some(result.clone());
+                self.analysis_history.push(result.clone());
+                self.apply_analysis_result(&result);
+                self.status_message = Some(format!(
+                    "{} complete · {} result rows",
+                    self.snapshot.analysis.results.title,
+                    self.snapshot.analysis.results.rows.len()
+                ));
+                cx.notify();
+            }
+            crate::PendingKind::Import {
+                path,
+                rows,
+                columns,
+            } => {
+                let success = format!("Imported {rows} rows × {columns} columns from {path}");
+                self.start_async_request(
+                    "snapshot.full",
+                    json!({}),
+                    crate::PendingKind::ApplySnapshot {
+                        success,
+                        workspace: Some(Workspace::Worksheet),
+                        mark_dirty: true,
+                        select_sheet: true,
+                    },
+                    "Refresh imported project",
+                    cx,
+                );
+            }
+            crate::PendingKind::Open { path } => {
+                if let Some(value) = result.get("snapshot").cloned() {
+                    match Self::snapshot_from_value(value) {
+                        Ok(snapshot) => {
+                            self.snapshot = snapshot;
+                            self.last_ack_revision = self.snapshot.revision;
+                            self.rebuild_figures_from_snapshot();
+                            self.active_tab = 0;
+                            self.show_welcome = false;
+                            self.workspace = if self.figures.is_empty() {
+                                Workspace::Worksheet
+                            } else {
+                                Workspace::Figure
+                            };
+                            self.analysis_tool = "peaks".into();
+                            self.last_analysis = None;
+                            self.analysis_history.clear();
+                            self.sheet_cache.clear();
+                            self.startup_path = Some(path.clone());
+                            self.remember_recent(&path);
+                            self.status_message = Some(format!("Opened {path}"));
+                            self.refresh_recovery_info();
+                            cx.notify();
+                        }
+                        Err(err) => self.notify_error(err, cx),
+                    }
+                } else {
+                    self.notify_error("Bridge returned no snapshot", cx);
+                }
+            }
+            crate::PendingKind::Save { target } => {
+                let saved = result
+                    .get("path")
+                    .and_then(Value::as_str)
+                    .unwrap_or(&target)
+                    .to_string();
+                self.snapshot.project.path = saved.clone();
+                self.snapshot.project.file_name =
+                    saved.rsplit('/').next().unwrap_or(&saved).to_string();
+                self.snapshot.project.dirty = false;
+                self.startup_path = Some(saved.clone());
+                self.recovery_info = None;
+                self.remember_recent(&saved);
+                self.toast = None;
+                self.status_message = Some(format!("Saved {saved}"));
+                cx.notify();
+            }
+            crate::PendingKind::ApplySnapshot {
+                success,
+                workspace,
+                mark_dirty,
+                select_sheet,
+            } => match Self::snapshot_from_value(result) {
+                Ok(snapshot) => {
+                    self.apply_live_snapshot(snapshot, Vec::new(), cx);
+                    if select_sheet {
+                        if let Some(idx) = self
+                            .snapshot
+                            .project
+                            .sheets
+                            .iter()
+                            .position(|s| s.name == self.snapshot.worksheet.sheet)
+                        {
+                            self.snapshot.project.active_sheet = idx;
+                        }
+                        self.explorer_selected_kind = "sheet".into();
+                        self.explorer_selected_name = self.snapshot.worksheet.sheet.clone();
+                    }
+                    if let Some(workspace) = workspace {
+                        self.workspace = workspace;
+                    }
+                    self.show_welcome = false;
+                    if mark_dirty {
+                        self.mark_dirty();
+                    }
+                    self.status_message = Some(success);
+                    cx.notify();
+                }
+                Err(err) => self.notify_error(err, cx),
+            },
+        }
+    }
+
     /// Non-project notifications (console interrupt/clear, IPC handshake ACKs)
     /// where discarding a failure cannot lose project data.
     pub(crate) fn bridge_notify(&mut self, method: &str, params: Value) {
@@ -960,6 +1291,8 @@ impl GraphMatrixApp {
         ));
         self.resync_pending = false;
         self.pending_console = None;
+        self.pending_requests.clear();
+        self.buffered_task_events.clear();
     }
 
     /// Send a project mutation with request id + base revision and reject
@@ -1516,40 +1849,15 @@ impl GraphMatrixApp {
             self.notify_error(msg, cx);
             return false;
         }
-        match self.bridge_mutate("project.open", json!({ "path": path })) {
-            Ok(result) => {
-                if let Some(value) = result.get("snapshot").cloned() {
-                    match Self::snapshot_from_value(value) {
-                        Ok(snapshot) => {
-                            self.snapshot = snapshot;
-                            self.last_ack_revision = self.snapshot.revision;
-                            self.rebuild_figures_from_snapshot();
-                            self.active_tab = 0;
-                            self.show_welcome = false;
-                            self.workspace = if self.figures.is_empty() {
-                                Workspace::Worksheet
-                            } else {
-                                Workspace::Figure
-                            };
-                            self.analysis_tool = "peaks".into();
-                            self.last_analysis = None;
-                            self.analysis_history.clear();
-                            self.sheet_cache.clear();
-                            self.startup_path = Some(path.to_string());
-                            self.remember_recent(path);
-                            self.status_message = Some(format!("Opened {}", path));
-                            cx.notify();
-                            return true;
-                        }
-                        Err(err) => self.notify_error(err, cx),
-                    }
-                } else {
-                    self.notify_error("Bridge returned no snapshot", cx);
-                }
-            }
-            Err(err) => self.notify_error(format!("Open failed: {err}"), cx),
-        }
-        false
+        self.start_async_request(
+            "project.open",
+            json!({ "path": path }),
+            crate::PendingKind::Open {
+                path: path.to_string(),
+            },
+            "Open project",
+            cx,
+        )
     }
 
     pub(crate) fn new_project(&mut self, cx: &mut Context<Self>) {
@@ -1645,26 +1953,15 @@ impl GraphMatrixApp {
             self.notify_error("Save requires the Python sidecar. Reconnect first.", cx);
             return;
         }
-        match self.bridge_mutate("project.save", json!({ "path": target })) {
-            Ok(result) => {
-                let saved = result
-                    .get("path")
-                    .and_then(Value::as_str)
-                    .unwrap_or(&target)
-                    .to_string();
-                self.snapshot.project.path = saved.clone();
-                self.snapshot.project.file_name =
-                    saved.rsplit('/').next().unwrap_or(&saved).to_string();
-                self.snapshot.project.dirty = false;
-                self.startup_path = Some(saved.clone());
-                self.recovery_info = None;
-                self.remember_recent(&saved);
-                self.toast = None;
-                self.status_message = Some(format!("Saved {saved}"));
-                cx.notify();
-            }
-            Err(err) => self.notify_error(format!("Save failed: {err}"), cx),
-        }
+        self.start_async_request(
+            "project.save",
+            json!({ "path": target }),
+            crate::PendingKind::Save {
+                target: target.clone(),
+            },
+            "Save project",
+            cx,
+        );
     }
 
     pub(crate) fn save_project_as(&mut self, cx: &mut Context<Self>) {
@@ -2015,44 +2312,19 @@ impl GraphMatrixApp {
                     .and_then(|s| s.to_str())
                     .unwrap_or("Imported")
                     .to_string();
-                let mut imported_via_bridge = false;
                 if self.bridge.is_some() {
-                    match self.rpc("import.run", json!({ "path": path })) {
-                        Ok(_) => {
-                            match self.rpc("snapshot.full", json!({})) {
-                                Ok(value) => match Self::snapshot_from_value(value) {
-                                    Ok(snapshot) => {
-                                        self.apply_live_snapshot(snapshot, Vec::new(), cx);
-                                        if let Some(idx) =
-                                            self.snapshot.project.sheets.iter().position(|s| {
-                                                s.name == self.snapshot.worksheet.sheet
-                                            })
-                                        {
-                                            self.snapshot.project.active_sheet = idx;
-                                        }
-                                        self.explorer_selected_kind = "sheet".into();
-                                        self.explorer_selected_name =
-                                            self.snapshot.worksheet.sheet.clone();
-                                        imported_via_bridge = true;
-                                    }
-                                    Err(err) => self.notify_error(err, cx),
-                                },
-                                Err(err) => self.notify_error(err, cx),
-                            }
-                        }
-                        Err(err) => self.notify_error(format!("Import failed: {err}"), cx),
-                    }
-                }
-                if imported_via_bridge {
-                    self.mark_dirty();
-                    self.show_welcome = false;
-                    self.workspace = Workspace::Worksheet;
-                    self.status_message = Some(format!(
-                        "Imported {} rows × {} columns from {path}",
-                        rows,
-                        columns.len()
-                    ));
-                } else if self.bridge.is_none() {
+                    self.start_async_request(
+                        "import.run",
+                        json!({ "path": path }),
+                        crate::PendingKind::Import {
+                            path: path.to_string(),
+                            rows,
+                            columns: columns.len(),
+                        },
+                        "Import data",
+                        cx,
+                    );
+                } else {
                     self.add_local_sheet(&sheet_name, &columns, &row_preview, rows as u32);
                     self.mark_dirty();
                     self.show_welcome = false;

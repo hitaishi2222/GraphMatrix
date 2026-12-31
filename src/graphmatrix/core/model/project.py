@@ -21,11 +21,19 @@ from typing import Any
 import numpy as np
 
 from .graph import Graph
+from .migrations import CURRENT_VERSION, migrate_payload
 from .workbook import Workbook
 
 FORMAT = "graphmatrix-project"
-FORMAT_VERSION = 3
+FORMAT_VERSION = CURRENT_VERSION
 _MANIFEST = "project.json"
+
+#: Hard resource limits for untrusted project archives.
+MAX_PROJECT_BYTES = 512 * 1024 * 1024
+MAX_MANIFEST_BYTES = 16 * 1024 * 1024
+MAX_ENTRIES = 4096
+MAX_ARRAY_BYTES = 256 * 1024 * 1024
+MAX_TOTAL_UNCOMPRESSED = 1024 * 1024 * 1024
 
 
 def _is_numeric_dtype(dtype: np.dtype) -> bool:
@@ -57,11 +65,34 @@ def _externalize(node: Any, arrays: dict[str, bytes]) -> Any:
 
 
 def _internalize(node: Any, zf: zipfile.ZipFile) -> Any:
-    """Load numeric column data back from .npy entries."""
+    """Load numeric column data back from .npy entries with bounds checks."""
     if isinstance(node, dict):
         if "array" in node:
             node = dict(node)
-            array = np.load(io.BytesIO(zf.read(node["array"])), allow_pickle=False)
+            entry = node["array"]
+            if not isinstance(entry, str) or not entry.startswith("arrays/"):
+                raise ValueError(f"invalid array entry reference: {entry!r}")
+            parts = Path(entry).parts
+            if ".." in parts or entry.startswith("/") or len(parts) != 2:
+                raise ValueError(f"invalid array entry path: {entry!r}")
+            try:
+                raw = zf.read(entry)
+            except KeyError as exc:
+                raise ValueError(f"missing array entry: {entry}") from exc
+            if len(raw) > MAX_ARRAY_BYTES:
+                raise ValueError(f"array entry too large: {entry}")
+            try:
+                array = np.load(io.BytesIO(raw), allow_pickle=False)
+            except (ValueError, OSError, EOFError) as exc:
+                raise ValueError(f"invalid array entry {entry}: {exc}") from exc
+            if not isinstance(array, np.ndarray):
+                raise ValueError(f"array entry {entry} is not an ndarray")
+            if array.ndim != 1:
+                raise ValueError(
+                    f"array entry {entry} must be 1-D, got shape {array.shape}"
+                )
+            if array.dtype.kind == "O":
+                raise ValueError(f"array entry {entry} uses unsupported object dtype")
             del node["array"]
             node["data"] = array
             return node
@@ -258,24 +289,13 @@ class Project:
         fmt = payload.get("format")
         if fmt not in (None, FORMAT):
             raise ValueError(f"not a GraphMatrix project (format={fmt!r})")
-        version = payload.get("version")
-        if version is not None:
-            try:
-                version_number = int(version)
-            except (TypeError, ValueError) as exc:
-                raise ValueError(f"invalid project version {version!r}") from exc
-            if version_number > FORMAT_VERSION:
-                raise ValueError(
-                    "this project was written by a newer GraphMatrix "
-                    f"(format version {version_number}, this build reads "
-                    f"{FORMAT_VERSION}); update GraphMatrix to open it"
-                )
-        project = cls(payload.get("name", "Untitled"))
+        migrated = migrate_payload(payload)
+        project = cls(migrated.get("name", "Untitled"))
         project.workbooks = [
-            Workbook.from_dict(b) for b in payload.get("workbooks", [])
+            Workbook.from_dict(b) for b in migrated.get("workbooks", [])
         ]
-        project.graphs = [Graph.from_dict(g) for g in payload.get("graphs", [])]
-        project.versions = payload.get("versions", []) or []
+        project.graphs = [Graph.from_dict(g) for g in migrated.get("graphs", [])]
+        project.versions = migrated.get("versions", []) or []
         return project
 
     @staticmethod
@@ -309,6 +329,14 @@ class Project:
                 with contextlib.suppress(OSError):
                     shutil.copy2(path, self.backup_path(path))
             os.replace(tmp, path)
+            # Fsync the directory so the rename itself survives a crash.
+            with contextlib.suppress(OSError, AttributeError):
+                flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
+                dir_fd = os.open(path.parent, flags)
+                try:
+                    os.fsync(dir_fd)
+                finally:
+                    os.close(dir_fd)
         except BaseException:
             tmp.unlink(missing_ok=True)
             raise
@@ -318,19 +346,63 @@ class Project:
     def open(cls, path: str | Path) -> Project:
         path = Path(path)
         try:
+            if path.stat().st_size > MAX_PROJECT_BYTES:
+                raise ValueError(f"project archive exceeds {MAX_PROJECT_BYTES} bytes")
             with zipfile.ZipFile(path, "r") as zf:
+                infos = zf.infolist()
+                if len(infos) > MAX_ENTRIES:
+                    raise ValueError(
+                        f"project archive has too many entries ({len(infos)})"
+                    )
+                total_uncompressed = 0
+                manifest_info = None
+                for info in infos:
+                    if (
+                        info.filename.startswith("/")
+                        or ".." in Path(info.filename).parts
+                    ):
+                        raise ValueError(f"unsafe entry path: {info.filename!r}")
+                    if info.file_size > MAX_ARRAY_BYTES:
+                        raise ValueError(f"entry too large: {info.filename!r}")
+                    total_uncompressed += int(info.file_size)
+                    if total_uncompressed > MAX_TOTAL_UNCOMPRESSED:
+                        raise ValueError(
+                            "project archive expands beyond the size limit"
+                        )
+                    if info.filename == _MANIFEST:
+                        manifest_info = info
+                if manifest_info is None:
+                    raise ValueError("missing project.json manifest")
+                if manifest_info.file_size > MAX_MANIFEST_BYTES:
+                    raise ValueError(
+                        f"project manifest exceeds {MAX_MANIFEST_BYTES} bytes"
+                    )
                 payload = json.loads(zf.read(_MANIFEST).decode("utf-8"))
+                if not isinstance(payload, dict):
+                    raise ValueError("project manifest must be a JSON object")
                 payload = _internalize(payload, zf)
         except (
             zipfile.BadZipFile,
             KeyError,
             UnicodeDecodeError,
             json.JSONDecodeError,
+            ValueError,
+            OSError,
         ) as exc:
             raise ValueError(
                 f"{path} is not a GraphMatrix project file ({exc})"
             ) from exc
         return cls.from_dict(payload)
+
+    @classmethod
+    def open_backup(cls, path: str | Path) -> Project:
+        """Open the ``.bak`` copy kept beside a project file."""
+        backup = cls.backup_path(path)
+        if not backup.is_file():
+            raise FileNotFoundError(f"no backup found for {path}")
+        project = cls.open(backup)
+        project.name = project.name
+        return project
 
     def __repr__(self) -> str:  # pragma: no cover - cosmetic
         return f"Project(name={self.name!r}, books={len(self.workbooks)}, graphs={len(self.graphs)})"

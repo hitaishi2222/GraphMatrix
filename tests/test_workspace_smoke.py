@@ -1,4 +1,4 @@
-"""Six-workspace end-to-end scenario (release 0.0.5 smoke gate).
+"""Six-workspace end-to-end scenario (release 0.0.5/0.1.0 baseline smoke gate).
 
 Runs through the Python sidecar contract used by the native GPUI window:
 new project → import → edit → plot → fit → add results → save → reopen → export.

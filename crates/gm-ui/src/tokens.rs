@@ -9,6 +9,26 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use gpui::{FontWeight, Rgba, rgb};
 
 static UI_ZOOM_PERCENT: AtomicU32 = AtomicU32::new(100);
+static HIGH_CONTRAST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static REDUCED_MOTION: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Toggle the high-contrast accessible palette.
+pub fn set_high_contrast(enabled: bool) {
+    HIGH_CONTRAST.store(enabled, Ordering::Relaxed);
+}
+
+pub fn high_contrast() -> bool {
+    HIGH_CONTRAST.load(Ordering::Relaxed)
+}
+
+/// Request reduced motion (disables blinking/animated caret and transitions).
+pub fn set_reduced_motion(enabled: bool) {
+    REDUCED_MOTION.store(enabled, Ordering::Relaxed);
+}
+
+pub fn reduced_motion() -> bool {
+    REDUCED_MOTION.load(Ordering::Relaxed)
+}
 
 pub const UI_ZOOM_MIN: u32 = 50;
 pub const UI_ZOOM_MAX: u32 = 200;
@@ -194,6 +214,102 @@ pub const LIGHT: Palette = Palette {
     paper_grid: 0xE3E9F0,
 };
 
+pub const HIGH_DARK: Palette = Palette {
+    bg_base: 0x000000,
+    bg_chrome: 0x05070A,
+    bg_panel: 0x0A0F16,
+    bg_input: 0x000000,
+    bg_elevated: 0x101923,
+    bg_popover: 0x0A0F16,
+    bg_card: 0x0C131C,
+    bg_workspace: 0x000000,
+    bg_cell: 0x000000,
+    bg_row_header: 0x05070A,
+    bg_column_header: 0x05070A,
+    bg_selection_row: 0x0A4A43,
+    bg_selection_tint: 0x0A3833,
+    bg_hover: 0x142838,
+    bg_selected_cell: 0x0D5A51,
+    border_subtle: 0x4C6480,
+    border_strong: 0x88A6C8,
+    text_primary: 0xFFFFFF,
+    text_secondary: 0xDCE8F5,
+    text_tertiary: 0xBDD0E4,
+    text_muted: 0x94AEC8,
+    accent: 0x7BFFE8,
+    accent_text: 0x9CFFF0,
+    accent_soft: 0x0E4E48,
+    accent_border: 0x4FD8C4,
+    on_accent: 0x001814,
+    amber: 0xFFD27A,
+    amber_soft: 0x4A3510,
+    danger: 0xFF9AA0,
+    danger_soft: 0x551A22,
+    violet: 0xCFC4FF,
+    violet_soft: 0x352B63,
+    success: 0x8BFFC4,
+    success_soft: 0x124B33,
+    canvas_bg: 0x000000,
+    grid_minor: 0x1E2B3C,
+    grid_major: 0x334A63,
+    scrollbar: 0x6A85A3,
+    code_bg: 0x000000,
+    toggle_off: 0x4C6480,
+    toggle_knob: 0xFFFFFF,
+    paper: 0xFFFFFF,
+    ink: 0x000000,
+    ink_secondary: 0x1E2A3A,
+    paper_grid: 0xAAB8C8,
+};
+
+pub const HIGH_LIGHT: Palette = Palette {
+    bg_base: 0xFFFFFF,
+    bg_chrome: 0xFFFFFF,
+    bg_panel: 0xFFFFFF,
+    bg_input: 0xFFFFFF,
+    bg_elevated: 0xFFFFFF,
+    bg_popover: 0xFFFFFF,
+    bg_card: 0xF5F5F5,
+    bg_workspace: 0xFFFFFF,
+    bg_cell: 0xFFFFFF,
+    bg_row_header: 0xF0F0F0,
+    bg_column_header: 0xF0F0F0,
+    bg_selection_row: 0xB8E8E0,
+    bg_selection_tint: 0xD6F4EF,
+    bg_hover: 0xE8EEF5,
+    bg_selected_cell: 0xA8E0D8,
+    border_subtle: 0x5C6B7C,
+    border_strong: 0x111111,
+    text_primary: 0x000000,
+    text_secondary: 0x1E2834,
+    text_tertiary: 0x303C4C,
+    text_muted: 0x445264,
+    accent: 0x005F58,
+    accent_text: 0x004D48,
+    accent_soft: 0xC9F2EB,
+    accent_border: 0x005F58,
+    on_accent: 0xFFFFFF,
+    amber: 0x6E3F00,
+    amber_soft: 0xFFE9C2,
+    danger: 0x9B0010,
+    danger_soft: 0xFFD6DA,
+    violet: 0x3A2AA8,
+    violet_soft: 0xE4DFFF,
+    success: 0x005C33,
+    success_soft: 0xC8F3DD,
+    canvas_bg: 0xFFFFFF,
+    grid_minor: 0xB8C2CC,
+    grid_major: 0x7A8898,
+    scrollbar: 0x4C5A6A,
+    code_bg: 0xF5F5F5,
+    toggle_off: 0x5C6B7C,
+    toggle_knob: 0xFFFFFF,
+    paper: 0xFFFFFF,
+    ink: 0x000000,
+    ink_secondary: 0x1E2834,
+    paper_grid: 0x8A97A6,
+};
+
 /// Publication paper + data roles are identical in dark and light chrome.
 pub mod paper {
     pub const PAPER: u32 = 0xFCFCF8;
@@ -227,8 +343,13 @@ impl Theme {
         Self { light }
     }
 
-    pub const fn p(&self) -> &'static Palette {
-        if self.light { &LIGHT } else { &DARK }
+    pub fn p(&self) -> &'static Palette {
+        match (self.light, high_contrast()) {
+            (false, true) => &HIGH_DARK,
+            (true, true) => &HIGH_LIGHT,
+            (false, false) => &DARK,
+            (true, false) => &LIGHT,
+        }
     }
 
     pub fn bg_base(&self) -> Rgba {
@@ -399,6 +520,24 @@ mod tests {
         fn drop(&mut self) {
             UI_ZOOM_PERCENT.store(100, Ordering::Relaxed);
         }
+    }
+
+    #[test]
+    fn high_contrast_palette_and_reduced_motion_toggle() {
+        let _guard = ZOOM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        set_high_contrast(false);
+        set_reduced_motion(false);
+        assert_eq!(Theme::dark().p().bg_base, DARK.bg_base);
+        set_high_contrast(true);
+        assert!(high_contrast());
+        assert_eq!(Theme::dark().p().bg_base, HIGH_DARK.bg_base);
+        assert_eq!(Theme::light().p().bg_base, HIGH_LIGHT.bg_base);
+        assert_ne!(Theme::dark().p().border_subtle, DARK.border_subtle);
+        set_reduced_motion(true);
+        assert!(reduced_motion());
+        set_high_contrast(false);
+        set_reduced_motion(false);
+        assert!(!high_contrast() && !reduced_motion());
     }
 
     #[test]

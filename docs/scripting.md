@@ -122,7 +122,8 @@ orthographic projections without PyVista.
 `AnalysisResult` carries `tables`, `parameters`, `summary`, `curves`, `notes`,
 and text output. The native UI can add curves back as columns or plot them on
 the active graph, annotate the graph, or export result tables. The core
-`export_graph` path uses matplotlib; native UI export uses the Rust figure
+`export_origin(path)` writes `.opj`/`.opju` (workbooks, sheets, columns,
+graphs). `export_graph` uses matplotlib; native UI export uses the Rust figure
 exporter.
 
 ## Recipes

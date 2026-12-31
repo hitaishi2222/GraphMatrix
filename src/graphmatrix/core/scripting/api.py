@@ -642,6 +642,12 @@ class GraphMatrixAPI:
         return target
 
     # -- data ----------------------------------------------------------------
+    def export_origin(self, path: str, *, graph: str | None = None) -> Path:
+        """Write the project as an Origin ``.opj``/``.opju`` archive."""
+        from ..io.origin_io import write_origin
+
+        return write_origin(self.project, path)
+
     def import_data(self, path: str, *, book_name: str | None = None) -> Workbook:
         from ..io.origin_io import ORIGIN_EXTENSIONS, import_origin_into
 

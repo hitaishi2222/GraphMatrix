@@ -304,12 +304,18 @@ pub fn button(
 
 /// Blinking insertion caret for custom text inputs.
 pub fn caret(id: &'static str, height: f32, th: Theme) -> impl IntoElement {
-    div()
-        .w(px(1.5))
-        .h(px(height))
-        .flex_none()
-        .rounded(px(0.75))
-        .bg(th.text_primary())
+    let base = || {
+        div()
+            .w(px(1.5))
+            .h(px(height))
+            .flex_none()
+            .rounded(px(0.75))
+            .bg(th.text_primary())
+    };
+    if crate::reduced_motion() {
+        return base().into_any_element();
+    }
+    base()
         .with_animation(
             SharedString::from(format!("caret-{id}")),
             Animation::new(Duration::from_secs(1))
@@ -317,6 +323,7 @@ pub fn caret(id: &'static str, height: f32, th: Theme) -> impl IntoElement {
                 .with_easing(|delta| if delta < 0.5 { 1.0 } else { 0.0 }),
             |el, delta| el.opacity(delta),
         )
+        .into_any_element()
 }
 
 /// Filled input box containing text; appends a blinking caret when focused.
