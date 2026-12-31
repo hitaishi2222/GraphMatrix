@@ -1,7 +1,7 @@
 # Trust model and capability boundaries
 
 GraphMatrix is a local, same-user desktop application. This page summarizes the
-security boundaries documented in [SECURITY.md](../SECURITY.md) and the
+security boundaries documented in [SECURITY.md](https://github.com/hitaishi2222/GraphMatrix/blob/main/SECURITY.md) and the
 capabilities exposed by the sidecar protocol.
 
 ## Processes and data
