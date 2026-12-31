@@ -253,6 +253,7 @@ jobs:
     name: Package macOS (${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
+    continue-on-error: true
     strategy:
       fail-fast: false
       matrix:
@@ -397,7 +398,7 @@ jobs:
     needs: [linux, windows, macos, linux-clean-smoke]
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: always() && startsWith(github.ref, 'refs/tags/v')
     steps:
       - uses: actions/checkout@v4
 

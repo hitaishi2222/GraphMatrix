@@ -237,7 +237,7 @@ def _build_command(args: argparse.Namespace) -> tuple[list[str], dict[str, str],
 
     if not args.bridge:
         raise SmokeFailure("a path to graphmatrix-bridge is required")
-    executable = Path(args.bridge).expanduser()
+    executable = Path(args.bridge).expanduser().resolve()
     if not executable.is_file():
         raise SmokeFailure(f"bridge executable not found: {executable}")
     env = dict(os.environ)
