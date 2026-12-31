@@ -284,7 +284,20 @@ def test_async_stdio_requests_complete_with_progress_and_task_status():
                     completed = frame
                     break
         assert completed is not None, events
-        assert completed["ok"] is True, completed
+        summary = [
+            (
+                e.get("event"),
+                e.get("stage"),
+                e.get("progress"),
+                e.get("status"),
+                e.get("error"),
+            )
+            for e in events
+        ]
+        assert completed["ok"] is True, (
+            f"status={completed.get('status')} error={completed.get('error')} "
+            f"events={summary}"
+        )
         assert any(e.get("event") == "task.progress" for e in events)
         proc.stdin.write(
             _frame({"id": 4, "method": "task.status", "params": {"task_id": task_id}})
