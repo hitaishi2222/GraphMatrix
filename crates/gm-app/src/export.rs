@@ -18,12 +18,76 @@ const BUNDLED_FONTS: &[&[u8]] = &[
     include_bytes!("../../../assets/fonts/JetBrainsMono-Bold.ttf"),
 ];
 
-pub(crate) struct FigureExportOptions {
+pub struct FigureExportOptions {
     pub width_mm: f64,
     pub height_mm: f64,
     pub dpi: f64,
     pub transparent: bool,
     pub format: String,
+}
+
+#[derive(serde::Deserialize)]
+struct HeadlessExportRequest {
+    figure: Figure,
+    path: String,
+    #[serde(default)]
+    format: Option<String>,
+    #[serde(default)]
+    width_mm: Option<f64>,
+    #[serde(default)]
+    height_mm: Option<f64>,
+    #[serde(default)]
+    dpi: Option<f64>,
+    #[serde(default)]
+    transparent: bool,
+}
+
+/// Render one figure from a JSON request using the native GPUI/figure SVG
+/// renderer. Returns the written path. Used by the headless `--headless-export`
+/// mode so MCP/CLI exports match the desktop design.
+pub fn export_figure_headless_json(request: &str) -> Result<String, String> {
+    let req: HeadlessExportRequest =
+        serde_json::from_str(request).map_err(|err| format!("invalid export request: {err}"))?;
+    let mut path = PathBuf::from(req.path);
+    let format = req
+        .format
+        .unwrap_or_else(|| {
+            path.extension()
+                .and_then(|ext| ext.to_str())
+                .unwrap_or("png")
+                .to_string()
+        })
+        .to_ascii_lowercase();
+    if path.extension().is_none() {
+        path.set_extension(&format);
+    }
+    let width_mm = req
+        .width_mm
+        .or_else(|| {
+            (req.figure.width_mm > 0.0 && req.figure.width_mm.is_finite())
+                .then_some(req.figure.width_mm)
+        })
+        .unwrap_or(100.0);
+    let height_mm = req
+        .height_mm
+        .or_else(|| {
+            (req.figure.height_mm > 0.0 && req.figure.height_mm.is_finite())
+                .then_some(req.figure.height_mm)
+        })
+        .unwrap_or(75.0);
+    let dpi = req
+        .dpi
+        .or_else(|| (req.figure.dpi > 0).then_some(req.figure.dpi as f64))
+        .unwrap_or(300.0);
+    let options = FigureExportOptions {
+        width_mm,
+        height_mm,
+        dpi,
+        transparent: req.transparent,
+        format,
+    };
+    export_figure_file(&req.figure, &path, &options)?;
+    Ok(path.to_string_lossy().into_owned())
 }
 
 fn svg_options() -> resvg::usvg::Options<'static> {

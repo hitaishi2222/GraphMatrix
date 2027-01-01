@@ -1180,6 +1180,7 @@ impl GraphMatrixApp {
             Act::TimelineCompare => self.show_timeline_compare(),
             Act::ExportScript => self.export_script(cx),
             Act::ExportBundle => self.export_bundle(cx),
+            Act::ExportOrigin => self.open_export_origin_modal(),
             Act::ReconnectBridge => self.reconnect_bridge(cx),
             Act::RecoverAutosave => self.recover_autosave(cx),
             Act::ShowWelcome => {
@@ -5433,6 +5434,7 @@ pub(crate) fn parse_act_name(name: &str, params: &Value) -> Option<Act> {
         "timeline_compare" => Some(Act::TimelineCompare),
         "export_script" => Some(Act::ExportScript),
         "export_bundle" => Some(Act::ExportBundle),
+        "export_origin" => Some(Act::ExportOrigin),
         "show_welcome" => Some(Act::ShowWelcome),
         _ => None,
     }
@@ -5493,6 +5495,7 @@ pub(crate) fn act_requires_sidecar(act: &Act) -> bool {
             | Act::TimelineCreateVersion
             | Act::ExportScript
             | Act::ExportBundle
+            | Act::ExportOrigin
             | Act::ToggleLiveFeed
     )
 }

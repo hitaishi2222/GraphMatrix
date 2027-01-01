@@ -5,7 +5,8 @@ GraphMatrix intentionally has two renderers because they serve different jobs:
 | Path | Renderer | Formats | Use case |
 | --- | --- | --- | --- |
 | Native UI **Export figure** / **Export all** | Rust Scene2D + SVG (`gm-figure`), resvg rasterizer, optional `rsvg-convert` for PDF/EPS | SVG, PNG, JPEG, TIFF directly; PDF/EPS/PS with `rsvg-convert` | Interactive WYSIWYG preview fidelity, offline desktop export, 3D canvas view |
-| Python core exporter (`export_graph`) | matplotlib Agg/vector backends | PDF, SVG, EPS, PNG, TIFF, JPEG | CLI, MCP sessions/live export, pipelines, analysis bundles, reproducible publication output |
+| Headless MCP / CLI / `export_graphs` | Tries native `graphmatrix-gpui --headless-export` (same `gm-figure` renderer) first, then falls back to matplotlib | Same as the native renderer; matplotlib fallback covers all formats when the binary is unavailable | GPUI-style headless plots for agents and batch jobs |
+| Python core exporter (`export_graph`) | matplotlib Agg/vector backends | PDF, SVG, EPS, PNG, TIFF, JPEG | Direct library calls, pipelines, analysis bundles, reproducible publication output |
 
 ## Shared contract
 
@@ -21,8 +22,11 @@ Layout overrides (`graph.layout["wysiwyg"]`), stacked/panel layouts, log axes,
 journal presets, plot themes (including `plot-colorblind`), 3D camera state, and
 reference lines are honored by the Python exporter and native figure layout.
 Native rendering draws directly from the Rust `Figure` DTO (including 3D
-projection); the matplotlib exporter resolves the project model to series arrays
-and is the authoritative path for CLI/MCP/pipeline publication files.
+projection); the matplotlib exporter resolves the project model to series arrays.
+Headless MCP, CLI, and scripting exports use the native GPUI renderer when the
+`graphmatrix-gpui` binary is available (launching it in `--headless-export`
+mode), so agents get the same design as the app; if the binary or
+`rsvg-convert` is missing, they fall back to the matplotlib exporter.
 
 ## Intentional differences
 

@@ -167,7 +167,33 @@ fn run_smoke_test(project_path: Option<&str>) -> i32 {
     }
 }
 
+fn run_headless_export() -> i32 {
+    use std::io::Read;
+
+    let mut request = String::new();
+    if let Err(err) = std::io::stdin().read_to_string(&mut request) {
+        eprintln!("graphmatrix-gpui headless export: cannot read request: {err}");
+        return 1;
+    }
+    match gm_app::export_figure_headless_json(&request) {
+        Ok(path) => {
+            println!("{path}");
+            0
+        }
+        Err(err) => {
+            eprintln!("graphmatrix-gpui headless export failed: {err}");
+            2
+        }
+    }
+}
+
 fn main() {
+    if std::env::args()
+        .skip(1)
+        .any(|arg| arg == "--headless-export")
+    {
+        std::process::exit(run_headless_export());
+    }
     let (mut options, project_path, smoke_test) = parse_args();
     if smoke_test {
         std::process::exit(run_smoke_test(project_path.as_deref()));

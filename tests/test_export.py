@@ -432,3 +432,40 @@ def test_digitize_invalid_panel_fails_before_creating_columns():
             panel=0,
         )
     assert [b.name for b in api.project.workbooks] == before
+
+
+def test_headless_export_prefers_gpui_renderer_when_binary_available(tmp_path):
+    from pathlib import Path
+
+    from PIL import Image
+
+    from graphmatrix.core.io.gpui_headless import try_export_graph_native
+    from graphmatrix.core.scripting.graphs import export_graphs
+    from graphmatrix.launcher import find_gpui_binary
+
+    if find_gpui_binary() is None:
+        pytest.skip("graphmatrix-gpui binary is not available")
+    project, graph = _project_with_graph()
+    graph.layout = {"paper_label": "Dark · 100 × 75 mm"}
+    out = tmp_path / "headless"
+    result = export_graphs(
+        project,
+        None,
+        graphs=[graph.name],
+        out_dir=str(out),
+        format="png",
+        dpi=60,
+        width_mm=100,
+        height_mm=75,
+    )
+    target = Path(result["files"][0])
+    assert target.is_file()
+    # GPUI's dark paper (#1B232E) is only applied by the native renderer;
+    # matplotlib fallback would use its light publication canvas.
+    with Image.open(target) as image:
+        assert image.convert("RGB").getpixel((1, 1)) == (27, 35, 46)
+    svg = tmp_path / "native.svg"
+    assert try_export_graph_native(
+        graph, project, svg, width_mm=100, height_mm=75, dpi=60
+    )
+    assert svg.is_file() and "<svg" in svg.read_text(encoding="utf-8")

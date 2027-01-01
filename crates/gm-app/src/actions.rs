@@ -2250,6 +2250,51 @@ impl GraphMatrixApp {
         self.snapshot.export.height_mm = text;
     }
 
+    pub(crate) fn open_export_origin_modal(&mut self) {
+        let dir = self.default_export_dir();
+        let name = self.snapshot.project.name.trim().replace(' ', "_");
+        let name = if name.is_empty() {
+            "project".into()
+        } else {
+            name
+        };
+        let default_path = format!("{}/{name}.opj", dir.trim_end_matches('/'));
+        self.modal = Some(Modal::Form(ModalForm {
+            title: "Export Origin project".into(),
+            intro: "Write the project as an Origin archive. Use a .opj or .opju extension.".into(),
+            fields: vec![FormField {
+                label: "Origin project path (.opj / .opju)".into(),
+                value: default_path,
+                mono: true,
+                options: Vec::new(),
+            }],
+            active: 0,
+            action: FormAction::ExportOrigin,
+            result: None,
+        }));
+    }
+
+    pub(crate) fn write_origin_project(&mut self, path: &str, cx: &mut Context<Self>) {
+        let path = expand_home(path.trim());
+        if path.is_empty() {
+            self.notify_error("Origin project path cannot be empty", cx);
+            return;
+        }
+        let lower = path.to_lowercase();
+        if !(lower.ends_with(".opj") || lower.ends_with(".opju")) {
+            self.notify_error("Origin project path must end with .opj or .opju", cx);
+            return;
+        }
+        match self.rpc("export.origin", json!({ "path": path })) {
+            Ok(result) => {
+                let written = result.get("path").and_then(Value::as_str).unwrap_or(&path);
+                self.status_message = Some(format!("Exported Origin project → {written}"));
+            }
+            Err(err) => self.notify_error(format!("Export Origin project failed: {err}"), cx),
+        }
+        cx.notify();
+    }
+
     pub(crate) fn export_script(&mut self, cx: &mut Context<Self>) {
         let dir = self.default_export_dir();
         let default_path = format!(

@@ -23,6 +23,8 @@ use gm_bridge::{AppSnapshot, BridgeClient, Figure, Worksheet, demo_snapshot};
 use gm_ui::{FONT_SANS, Theme, tokens::NAV};
 use serde::{Deserialize, Serialize};
 
+pub use export::export_figure_headless_json;
+
 const ZEN_PAD_TOP: f32 = 40.0;
 const ZEN_PAD_SIDE: f32 = 12.0;
 const ZEN_PAD_BOTTOM: f32 = 12.0;
@@ -319,6 +321,7 @@ pub enum Act {
     // Exports
     ExportScript,
     ExportBundle,
+    ExportOrigin,
     ShowWelcome,
     // Sidecar connection / recovery
     ReconnectBridge,
@@ -669,6 +672,7 @@ pub enum FormAction {
     AddPlot,
     ExportDestination,
     ExportWorksheetCsv,
+    ExportOrigin,
     SaveMacro,
     ExportAll,
     NewProjectName,

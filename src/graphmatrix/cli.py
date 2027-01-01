@@ -199,11 +199,13 @@ def export_cmd(
     out_path = Path(out_dir)
     out_path.mkdir(parents=True, exist_ok=True)
 
+    from graphmatrix.core.io.gpui_headless import try_export_graph_native
+
     files: list[str] = []
     for idx in indices:
         graph = proj.graphs[idx]
         target = out_path / f"{_sanitize(graph.name)}.{fmt.lower()}"
-        export_graph(
+        if not try_export_graph_native(
             graph,
             proj,
             target,
@@ -212,7 +214,17 @@ def export_cmd(
             dpi=dpi,
             transparent=transparent,
             white_background=white_background,
-        )
+        ):
+            export_graph(
+                graph,
+                proj,
+                target,
+                width_mm=width,
+                height_mm=height,
+                dpi=dpi,
+                transparent=transparent,
+                white_background=white_background,
+            )
         if json_output:
             files.append(str(target))
         else:

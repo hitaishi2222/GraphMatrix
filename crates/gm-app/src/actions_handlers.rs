@@ -896,6 +896,11 @@ impl GraphMatrixApp {
                         self.modal = None;
                         self.write_worksheet_csv(&path, cx);
                     }
+                    FormAction::ExportOrigin => {
+                        let path = values.first().cloned().unwrap_or_default();
+                        self.modal = None;
+                        self.write_origin_project(&path, cx);
+                    }
                     FormAction::ExportDestination => {
                         let path = values
                             .first()

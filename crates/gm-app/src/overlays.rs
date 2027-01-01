@@ -682,6 +682,7 @@ impl GraphMatrixApp {
                     Some("⌘E"),
                     Act::OpenExport,
                 ),
+                ("Origin export…", Some("file-down"), None, Act::ExportOrigin),
                 (
                     "Preferences…",
                     Some("sliders-horizontal"),
@@ -804,6 +805,7 @@ impl GraphMatrixApp {
                     None,
                     Act::ExportBundle,
                 ),
+                ("Origin export…", Some("file-down"), None, Act::ExportOrigin),
             ],
             MenuId::View => vec![
                 (
@@ -889,6 +891,7 @@ impl GraphMatrixApp {
                     None,
                     Act::ShowBatchAnalysis,
                 ),
+                ("Origin export…", Some("file-down"), None, Act::ExportOrigin),
                 ("Record macro", Some("circle-dot"), None, Act::RecordMacro),
                 (
                     "Command palette…",
@@ -911,7 +914,7 @@ impl GraphMatrixApp {
         };
         for (i, (label, icon_name, shortcut, act)) in entries.into_iter().enumerate() {
             // Insert a separator between logical groups.
-            if i > 0 && matches!(menu, MenuId::File) && i == 5 {
+            if i > 0 && matches!(menu, MenuId::File) && i == 6 {
                 panel = panel.child(menu_separator(th));
             }
             if i > 0 && matches!(menu, MenuId::Edit) && (i == 2 || i == 5 || i == 7) {
@@ -2102,6 +2105,7 @@ impl GraphMatrixApp {
                     FormAction::SaveAs => "Save project",
                     FormAction::ImportData => "Import",
                     FormAction::ExportTable | FormAction::ExportWorksheetCsv => "Export CSV",
+                    FormAction::ExportOrigin => "Export Origin project",
                     FormAction::TemplateSave => "Save template",
                     FormAction::TemplateApply => "Apply template",
                     FormAction::Digitize => "Digitize",

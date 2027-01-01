@@ -1110,9 +1110,11 @@ def export_graphs(
         used_stems.add(stem.lower())
         jobs.append((graph, out_path / f"{stem}.{format.lower()}"))
     out_path.mkdir(parents=True, exist_ok=True)
+    from ..io.gpui_headless import try_export_graph_native
+
     written: list[str] = []
     for graph, target in jobs:
-        export_graph(
+        if not try_export_graph_native(
             graph,
             project,
             target,
@@ -1120,11 +1122,24 @@ def export_graphs(
             height_mm=height_mm,
             dpi=dpi,
             transparent=transparent,
+            white_background=white_background,
             theme=theme,
             aspect=aspect,
             scale=scale,
-            white_background=white_background,
-        )
+        ):
+            export_graph(
+                graph,
+                project,
+                target,
+                width_mm=width_mm,
+                height_mm=height_mm,
+                dpi=dpi,
+                transparent=transparent,
+                theme=theme,
+                aspect=aspect,
+                scale=scale,
+                white_background=white_background,
+            )
         written.append(str(target))
     return {"files": written}
 
