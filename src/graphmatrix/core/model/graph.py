@@ -179,6 +179,12 @@ class PlotSpec:
     fill: bool = False  # paint an area wash under the line
     fill_opacity: float = 0.15  # area wash opacity (0..1)
     hidden: bool = False  # hide series without deleting its data
+    #: Bar geometry/export styling (data units; ``None`` = automatic).
+    bar_width: float | None = None
+    bar_offset: float = 0.0
+    edge_color: str = ""
+    edge_width: float = 0.0
+    hatch: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -200,6 +206,11 @@ class PlotSpec:
             "fill": bool(self.fill),
             "fill_opacity": float(self.fill_opacity),
             "hidden": bool(self.hidden),
+            "bar_width": self.bar_width,
+            "bar_offset": float(self.bar_offset),
+            "edge_color": self.edge_color,
+            "edge_width": float(self.edge_width),
+            "hatch": self.hatch,
         }
 
     @classmethod
@@ -223,6 +234,15 @@ class PlotSpec:
             fill=bool(payload.get("fill", False)),
             fill_opacity=float(payload.get("fill_opacity", 0.15)),
             hidden=bool(payload.get("hidden", False)),
+            bar_width=(
+                None
+                if payload.get("bar_width") is None
+                else float(payload["bar_width"])
+            ),
+            bar_offset=float(payload.get("bar_offset", 0.0) or 0.0),
+            edge_color=str(payload.get("edge_color", "") or ""),
+            edge_width=float(payload.get("edge_width", 0.0) or 0.0),
+            hatch=str(payload.get("hatch", "") or ""),
         )
 
 
@@ -239,6 +259,13 @@ class Annotation:
     leader: bool = False
     leader_x: float | None = None
     leader_y: float | None = None
+    #: Panel/layer index this annotation belongs to (0-based).
+    panel: int = 0
+    #: Optional background box colour (e.g. "#FFFFFF"); empty = no box.
+    background: str = ""
+    #: Wrap long text to the panel width; newlines are always preserved.
+    wrap: bool = True
+    align: str = "left"
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -251,6 +278,10 @@ class Annotation:
             "leader": bool(self.leader),
             "leader_x": self.leader_x,
             "leader_y": self.leader_y,
+            "panel": int(self.panel),
+            "background": str(self.background or ""),
+            "wrap": bool(self.wrap),
+            "align": str(self.align or "left"),
         }
 
     @classmethod
@@ -265,6 +296,10 @@ class Annotation:
             leader=bool(payload.get("leader", False)),
             leader_x=payload.get("leader_x"),
             leader_y=payload.get("leader_y"),
+            panel=int(payload.get("panel", 0) or 0),
+            background=str(payload.get("background", "") or ""),
+            wrap=bool(payload.get("wrap", True)),
+            align=str(payload.get("align", "left") or "left"),
         )
 
 
@@ -337,6 +372,27 @@ class Layer:
     #: How the layer's Y values are drawn: "absolute" or "normalized" (0..1).
     y_mode: str = "absolute"
     z_label: str = "Value"  # colourbar / 3D z-axis label
+    #: Per-panel title/subtitle (rendered above the panel plot).
+    title: str = ""
+    subtitle: str = ""
+    #: Grid placement (zero-based); None row/col = auto-place row-major.
+    grid_row: int | None = None
+    grid_col: int | None = None
+    grid_row_span: int = 1
+    grid_col_span: int = 1
+    #: Show X axis on this panel (stack auto-hides all but the bottom panel).
+    show_x_axis: bool = True
+    #: Custom categorical/tick labels.  Empty positions use 1..N.
+    x_tick_labels: list[str] = field(default_factory=list)
+    y_tick_labels: list[str] = field(default_factory=list)
+    x_tick_positions: list[float] = field(default_factory=list)
+    y_tick_positions: list[float] = field(default_factory=list)
+    #: Legend: columns, anchor (auto/tl/tr/bl/br/tc/bc/outside) and paper-space
+    #: x/y for explicit dragging (base 660x440 paper coordinates).
+    legend_cols: int = 1
+    legend_anchor: str = "auto"
+    legend_x: float | None = None
+    legend_y: float | None = None
 
     def __setattr__(self, name: str, value: Any) -> None:
         """Keep axis scales as :class:`AxisScale` even when set from UI strings.
@@ -453,6 +509,21 @@ class Layer:
             "label_font_family": self.label_font_family,
             "label_font_size": self.label_font_size,
             "label_color": self.label_color,
+            "title": self.title,
+            "subtitle": self.subtitle,
+            "grid_row": self.grid_row,
+            "grid_col": self.grid_col,
+            "grid_row_span": int(self.grid_row_span or 1),
+            "grid_col_span": int(self.grid_col_span or 1),
+            "show_x_axis": bool(self.show_x_axis),
+            "x_tick_labels": [str(v) for v in self.x_tick_labels],
+            "y_tick_labels": [str(v) for v in self.y_tick_labels],
+            "x_tick_positions": [float(v) for v in self.x_tick_positions],
+            "y_tick_positions": [float(v) for v in self.y_tick_positions],
+            "legend_cols": int(self.legend_cols or 1),
+            "legend_anchor": str(self.legend_anchor or "auto"),
+            "legend_x": self.legend_x,
+            "legend_y": self.legend_y,
         }
 
     @classmethod
@@ -486,6 +557,29 @@ class Layer:
         layer.label_font_family = payload.get("label_font_family", "")
         layer.label_font_size = payload.get("label_font_size", 12.0)
         layer.label_color = payload.get("label_color", "")
+        layer.title = str(payload.get("title", "") or "")
+        layer.subtitle = str(payload.get("subtitle", "") or "")
+        raw_row = payload.get("grid_row")
+        raw_col = payload.get("grid_col")
+        layer.grid_row = None if raw_row is None else int(raw_row)
+        layer.grid_col = None if raw_col is None else int(raw_col)
+        layer.grid_row_span = max(1, int(payload.get("grid_row_span", 1) or 1))
+        layer.grid_col_span = max(1, int(payload.get("grid_col_span", 1) or 1))
+        layer.show_x_axis = bool(payload.get("show_x_axis", True))
+        layer.x_tick_labels = [str(v) for v in (payload.get("x_tick_labels") or [])]
+        layer.y_tick_labels = [str(v) for v in (payload.get("y_tick_labels") or [])]
+        layer.x_tick_positions = [
+            float(v) for v in (payload.get("x_tick_positions") or [])
+        ]
+        layer.y_tick_positions = [
+            float(v) for v in (payload.get("y_tick_positions") or [])
+        ]
+        layer.legend_cols = max(1, int(payload.get("legend_cols", 1) or 1))
+        layer.legend_anchor = str(payload.get("legend_anchor", "auto") or "auto")
+        lx = payload.get("legend_x")
+        ly = payload.get("legend_y")
+        layer.legend_x = None if lx is None else float(lx)
+        layer.legend_y = None if ly is None else float(ly)
         return layer
 
     def __repr__(self) -> str:  # pragma: no cover - cosmetic
@@ -498,6 +592,7 @@ class Graph:
     def __init__(self, name: str = "Graph1", title: str = "") -> None:
         self.name = name
         self.title = title
+        self.subtitle: str = ""
         self.title_font_family: str = ""
         self.title_font_size: float = 14.0
         self.title_color: str = ""
@@ -576,6 +671,7 @@ class Graph:
         return {
             "name": self.name,
             "title": self.title,
+            "subtitle": self.subtitle,
             "title_font_family": self.title_font_family,
             "title_font_size": self.title_font_size,
             "title_color": self.title_color,
@@ -597,6 +693,7 @@ class Graph:
     @classmethod
     def from_dict(cls, payload: dict[str, Any]) -> Graph:
         graph = cls(payload.get("name", "Graph1"), payload.get("title", ""))
+        graph.subtitle = str(payload.get("subtitle", "") or "")
         graph.title_font_family = payload.get("title_font_family", "")
         graph.title_font_size = payload.get("title_font_size", 14.0)
         graph.title_color = payload.get("title_color", "")

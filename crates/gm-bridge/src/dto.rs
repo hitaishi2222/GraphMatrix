@@ -325,6 +325,10 @@ pub struct Figure {
     #[serde(default)]
     pub annotation: Annotation,
     #[serde(default)]
+    pub annotations: Vec<Annotation>,
+    #[serde(default)]
+    pub drawings: Vec<Drawing>,
+    #[serde(default)]
     pub layer_name: String,
     #[serde(default = "default_layer_count")]
     pub layer_count: u32,
@@ -382,6 +386,46 @@ pub struct FigurePanel {
     pub reflines: Vec<RefLine>,
     #[serde(default = "default_y_mode")]
     pub y_mode: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub subtitle: String,
+    #[serde(default)]
+    pub grid_row: u32,
+    #[serde(default)]
+    pub grid_col: u32,
+    #[serde(default = "default_span")]
+    pub row_span: u32,
+    #[serde(default = "default_span")]
+    pub col_span: u32,
+    #[serde(default)]
+    pub x_tick_labels: Vec<String>,
+    #[serde(default)]
+    pub y_tick_labels: Vec<String>,
+    #[serde(default)]
+    pub x_tick_positions: Vec<f64>,
+    #[serde(default)]
+    pub y_tick_positions: Vec<f64>,
+    #[serde(default = "default_legend_cols")]
+    pub legend_cols: u32,
+    #[serde(default = "default_legend_anchor")]
+    pub legend_anchor: String,
+    #[serde(default)]
+    pub legend_x: Option<f64>,
+    #[serde(default)]
+    pub legend_y: Option<f64>,
+}
+
+fn default_span() -> u32 {
+    1
+}
+
+fn default_legend_cols() -> u32 {
+    1
+}
+
+fn default_legend_anchor() -> String {
+    "auto".into()
 }
 
 impl Default for FigurePanel {
@@ -408,6 +452,20 @@ impl Default for FigurePanel {
             show_minor_ticks: true,
             reflines: Vec::new(),
             y_mode: default_y_mode(),
+            title: String::new(),
+            subtitle: String::new(),
+            grid_row: 0,
+            grid_col: 0,
+            row_span: 1,
+            col_span: 1,
+            x_tick_labels: Vec::new(),
+            y_tick_labels: Vec::new(),
+            x_tick_positions: Vec::new(),
+            y_tick_positions: Vec::new(),
+            legend_cols: 1,
+            legend_anchor: "auto".into(),
+            legend_x: None,
+            legend_y: None,
         }
     }
 }
@@ -432,6 +490,54 @@ pub struct Annotation {
     pub leader_x: f64,
     #[serde(default)]
     pub leader_y: f64,
+    #[serde(default)]
+    pub panel: u32,
+    #[serde(default)]
+    pub background: String,
+    #[serde(default = "default_true")]
+    pub wrap: bool,
+    #[serde(default = "default_align")]
+    pub align: String,
+}
+
+fn default_align() -> String {
+    "left".into()
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Drawing {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub x1: f64,
+    #[serde(default)]
+    pub y1: f64,
+    #[serde(default)]
+    pub x2: f64,
+    #[serde(default)]
+    pub y2: f64,
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub font_size: f64,
+    #[serde(default)]
+    pub color: String,
+    #[serde(default)]
+    pub fill: Option<String>,
+    #[serde(default)]
+    pub fill_opacity: f64,
+    #[serde(default)]
+    pub line_width: f64,
+    #[serde(default = "default_true")]
+    pub visible: bool,
+    #[serde(default)]
+    pub locked: bool,
+    #[serde(default)]
+    pub panel: u32,
+    #[serde(default)]
+    pub hatch: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -491,6 +597,16 @@ pub struct Plot {
     pub symbol_size: f64,
     #[serde(default = "default_plot_line_style")]
     pub line_style: String,
+    #[serde(default)]
+    pub bar_width: Option<f64>,
+    #[serde(default)]
+    pub bar_offset: f64,
+    #[serde(default)]
+    pub edge_color: String,
+    #[serde(default)]
+    pub edge_width: f64,
+    #[serde(default)]
+    pub hatch: String,
 }
 
 impl Default for Plot {
@@ -518,6 +634,11 @@ impl Default for Plot {
             line_width: default_plot_line_width(),
             symbol_size: default_plot_symbol_size(),
             line_style: default_plot_line_style(),
+            bar_width: None,
+            bar_offset: 0.0,
+            edge_color: String::new(),
+            edge_width: 0.0,
+            hatch: String::new(),
         }
     }
 }
@@ -530,6 +651,20 @@ pub struct RefLine {
     pub value: f64,
     #[serde(default)]
     pub label: String,
+    #[serde(default)]
+    pub color: String,
+    #[serde(default = "default_ref_width")]
+    pub width: f64,
+    #[serde(default = "default_ref_style")]
+    pub line_style: String,
+}
+
+fn default_ref_width() -> f64 {
+    1.5
+}
+
+fn default_ref_style() -> String {
+    "dash".into()
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]

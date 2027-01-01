@@ -369,6 +369,36 @@ def _live_call(
     return json.loads(line)
 
 
+def _live_api(method: str, **kwargs: Any) -> Any:
+    """Call a GraphMatrixAPI method in the live GUI and return its JSON result."""
+    from graphmatrix.core.ipc import request
+
+    payload = json.dumps(kwargs)
+    code = (
+        "import json\n"
+        "def _conv(o):\n"
+        "    if hasattr(o, 'to_dict'):\n"
+        "        return o.to_dict()\n"
+        "    if isinstance(o, (list, tuple)):\n"
+        "        return [_conv(v) for v in o]\n"
+        "    if isinstance(o, dict):\n"
+        "        return {str(k): _conv(v) for k, v in o.items()}\n"
+        "    return o\n"
+        f"_res = api.{method}(**json.loads({payload!r}))\n"
+        f"print({_JSON_MARKER!r} + json.dumps(_conv(_res), default=str))\n"
+    )
+    res = request("run", code=code)
+    if not res.get("ok"):
+        raise RuntimeError(str(res.get("error", "live call failed")))
+    stdout = res.get("stdout", "")
+    if _JSON_MARKER not in stdout:
+        raise RuntimeError(
+            f"live call {method!r} returned no result: {stdout[-500:]!r}"
+        )
+    line = stdout.split(_JSON_MARKER, 1)[1].strip().splitlines()[0]
+    return json.loads(line)
+
+
 def live_summary() -> dict[str, Any]:
     """Summary of the project open in the running GraphMatrix window."""
     from graphmatrix.core.ipc import request
@@ -408,6 +438,15 @@ def live_create_graph(
     cmap: str = "viridis",
     replicate: bool = True,
     open: bool = True,
+    symbol_size: float = 7.0,
+    fill: bool = False,
+    fill_opacity: float = 0.15,
+    hidden: bool = False,
+    bar_width: float | None = None,
+    bar_offset: float = 0.0,
+    edge_color: str = "",
+    edge_width: float = 0.0,
+    hatch: str = "",
 ) -> dict[str, Any]:
     """Create a graph in the running GUI and show it as a tab.
 
@@ -438,6 +477,15 @@ def live_create_graph(
         z=z,
         cmap=cmap,
         replicate=replicate,
+        symbol_size=symbol_size,
+        fill=fill,
+        fill_opacity=fill_opacity,
+        hidden=hidden,
+        bar_width=bar_width,
+        bar_offset=bar_offset,
+        edge_color=edge_color,
+        edge_width=edge_width,
+        hatch=hatch,
     )
 
 
@@ -459,6 +507,15 @@ def live_add_plot(
     line_style: str = "solid",
     line_width: float = 2.0,
     replace: bool = False,
+    symbol_size: float = 7.0,
+    fill: bool = False,
+    fill_opacity: float = 0.15,
+    hidden: bool = False,
+    bar_width: float | None = None,
+    bar_offset: float = 0.0,
+    edge_color: str = "",
+    edge_width: float = 0.0,
+    hatch: str = "",
 ) -> dict[str, Any]:
     """Add one series to a panel of an existing graph in the running GUI.
 
@@ -486,6 +543,15 @@ def live_add_plot(
         line_style=line_style,
         line_width=line_width,
         replace=replace,
+        symbol_size=symbol_size,
+        fill=fill,
+        fill_opacity=fill_opacity,
+        hidden=hidden,
+        bar_width=bar_width,
+        bar_offset=bar_offset,
+        edge_color=edge_color,
+        edge_width=edge_width,
+        hatch=hatch,
     )
 
 
@@ -528,7 +594,7 @@ def live_add_data(
 def live_set_property(
     graph: str,
     key: str,
-    value: str,
+    value: Any,
     panel: int = 1,
 ) -> dict[str, Any]:
     """Set a graph or panel property in the running GUI.
@@ -542,6 +608,22 @@ def live_set_property(
     ``normalized``), ``minor_ticks``, ``tick_direction``,
     ``label_font_size``, ``label_font_family``, ``label_color``.
     """
+    if isinstance(value, str) and key in (
+        "x_tick_labels",
+        "y_tick_labels",
+        "x_tick_positions",
+        "y_tick_positions",
+        "legend_order",
+    ):
+        stripped = value.strip()
+        if stripped.startswith("["):
+            with contextlib.suppress(ValueError):
+                value = json.loads(stripped)
+        elif key in ("x_tick_labels", "y_tick_labels", "legend_order"):
+            value = [part.strip() for part in stripped.split(",") if part.strip()]
+        else:
+            with contextlib.suppress(ValueError):
+                value = [float(part) for part in stripped.split(",") if part]
     return _live_call(
         "set_property", graph_name=graph, key=key, value=value, panel=panel
     )
@@ -801,6 +883,383 @@ def live_reset_shortcut(action_id: str = "") -> dict[str, Any]:
     return _gui("reset_shortcut", action_id=action_id)
 
 
+def live_set_panel_grid(
+    graph: str,
+    panel: int = 1,
+    row: int | None = None,
+    col: int | None = None,
+    row_span: int = 1,
+    col_span: int = 1,
+    spots: list[int] | None = None,
+    convert: bool = False,
+) -> dict[str, Any]:
+    """Place a panel using 1-based row/col/span or row-major spot numbers.
+
+    Examples on a 3x3 grid: ``spots=[1,2,4,5]`` -> 2x2 at row 1 col 1;
+    ``spots=[3,6]`` -> 2x1 at row 1 col 3.  Non-rectangular spot sets error.
+    """
+    return _live_call(
+        "set_panel_grid",
+        graph_name=graph,
+        panel=panel,
+        row=row,
+        col=col,
+        row_span=row_span,
+        col_span=col_span,
+        spots=spots,
+        convert=convert,
+    )
+
+
+def live_convert_to_grid(graph: str) -> dict[str, Any]:
+    """Convert stack/x-twin panels to pinned positions on a grid."""
+    return _live_call("convert_to_grid", graph_name=graph)
+
+
+def live_trim_grid(graph: str) -> dict[str, Any]:
+    """Trim empty outer rows/columns from a grid graph."""
+    return _live_call("trim_empty_grid", graph_name=graph)
+
+
+def live_set_axis_ticks(
+    graph: str,
+    axis: str = "x",
+    positions: list[float] | None = None,
+    labels: list[str] | None = None,
+    panel: int = 1,
+) -> dict[str, Any]:
+    """Set custom categorical tick positions/labels on a panel axis."""
+    return _live_call(
+        "set_axis_ticks",
+        graph_name=graph,
+        axis=axis,
+        positions=positions,
+        labels=labels,
+        panel=panel,
+    )
+
+
+def live_add_annotation(
+    graph: str,
+    text: str,
+    panel: int = 0,
+    x: float = 0.05,
+    y: float = 0.95,
+    color: str = "#000000",
+    size: float = 11.0,
+    bold: bool = False,
+    leader: bool = False,
+    leader_x: float | None = None,
+    leader_y: float | None = None,
+    background: str = "",
+    wrap: bool = True,
+    align: str = "left",
+    replace: bool = False,
+    index: int | None = None,
+) -> dict[str, Any]:
+    """Add a (multi-line, optionally boxed) annotation on a panel."""
+    kwargs: dict[str, Any] = {
+        "graph_name": graph,
+        "text": text,
+        "panel": panel,
+        "x": x,
+        "y": y,
+        "color": color,
+        "size": size,
+        "bold": bold,
+        "leader": leader,
+        "leader_x": leader_x,
+        "leader_y": leader_y,
+        "background": background,
+        "wrap": wrap,
+        "align": align,
+    }
+    if index is not None:
+        kwargs["index"] = index
+    if replace:
+        kwargs["replace"] = True
+    res = _live_api("add_annotation", **kwargs)
+    # The API returns an Annotation object converted by _live_api; also report
+    # the stored index so callers can update/remove it later in one step.
+    try:
+        notes = _live_api("list_annotations", graph_name=graph)
+        if isinstance(notes, list):
+            res = dict(res) if isinstance(res, dict) else {"annotation": res}
+            res["index"] = max(0, len(notes) - 1)
+            res["count"] = len(notes)
+    except Exception:  # noqa: BLE001, S110 - optional metadata only
+        pass
+    return res
+
+
+def live_list_annotations(graph: str) -> dict[str, Any]:
+    """List all annotations on a graph in draw order."""
+    return {"annotations": _live_api("list_annotations", graph_name=graph)}
+
+
+def live_update_annotation(
+    graph: str,
+    index: int,
+    text: str | None = None,
+    panel: int | None = None,
+    x: float | None = None,
+    y: float | None = None,
+    color: str | None = None,
+    size: float | None = None,
+    bold: bool | None = None,
+    leader: bool | None = None,
+    leader_x: float | None = None,
+    leader_y: float | None = None,
+    background: str | None = None,
+    wrap: bool | None = None,
+    align: str | None = None,
+) -> dict[str, Any]:
+    """Update fields of annotation ``index`` (text/panel/x/y/color/...)."""
+    fields: dict[str, Any] = {}
+    for key, value in (
+        ("text", text),
+        ("panel", panel),
+        ("x", x),
+        ("y", y),
+        ("color", color),
+        ("size", size),
+        ("bold", bold),
+        ("leader", leader),
+        ("leader_x", leader_x),
+        ("leader_y", leader_y),
+        ("background", background),
+        ("wrap", wrap),
+        ("align", align),
+    ):
+        if value is not None:
+            fields[key] = value
+    res = _live_api("update_annotation", graph_name=graph, index=index, **fields)
+    return res if isinstance(res, dict) else {"annotation": res}
+
+
+def live_remove_annotation(graph: str, index: int) -> dict[str, Any]:
+    """Remove annotation ``index`` from a graph."""
+    return _live_api("remove_annotation", graph_name=graph, index=index)
+
+
+def live_add_reference_line(
+    graph: str,
+    orientation: str = "h",
+    position: float = 0.0,
+    label: str = "",
+    color: str = "#888888",
+    width: float = 1.5,
+    line_style: str = "dash",
+    panel: int = 1,
+) -> dict[str, Any]:
+    """Add a styled horizontal (h) or vertical (v) reference line."""
+    return _live_api(
+        "add_reference_line",
+        graph_name=graph,
+        orientation=orientation,
+        position=position,
+        label=label,
+        color=color,
+        width=width,
+        line_style=line_style,
+        panel=panel,
+    )
+
+
+def live_update_reference_line(
+    graph: str,
+    index: int,
+    panel: int = 1,
+    position: float | None = None,
+    label: str | None = None,
+    orientation: str | None = None,
+    color: str | None = None,
+    width: float | None = None,
+    line_style: str | None = None,
+) -> dict[str, Any]:
+    """Update a reference line's position/label/orientation/style."""
+    fields: dict[str, Any] = {}
+    for key, value in (
+        ("position", position),
+        ("label", label),
+        ("orientation", orientation),
+        ("color", color),
+        ("width", width),
+        ("line_style", line_style),
+    ):
+        if value is not None:
+            fields[key] = value
+    res = _live_api(
+        "update_reference_line",
+        graph_name=graph,
+        index=index,
+        panel=panel,
+        **fields,
+    )
+    return res if isinstance(res, dict) else {"reference_line": res}
+
+
+def live_remove_reference_line(
+    graph: str, index: int, panel: int = 1
+) -> dict[str, Any]:
+    """Remove reference line ``index`` from a panel."""
+    return _live_api(
+        "remove_reference_line", graph_name=graph, index=index, panel=panel
+    )
+
+
+def live_add_drawing(
+    graph: str,
+    kind: str = "rectangle",
+    id: str | None = None,
+    x1: float = 0.0,
+    y1: float = 0.0,
+    x2: float | None = None,
+    y2: float | None = None,
+    text: str = "",
+    font_size: float = 12.0,
+    color: str = "#4c8dff",
+    fill: str | None = None,
+    fill_opacity: float = 0.25,
+    line_width: float = 1.5,
+    visible: bool = True,
+    locked: bool = False,
+    panel: int = 0,
+    hatch: str = "",
+) -> dict[str, Any]:
+    """Add a drawing shape (rectangle/ellipse/arrow/text/hline/vline/...)."""
+    fields: dict[str, Any] = {
+        "x1": x1,
+        "y1": y1,
+        "x2": x1 if x2 is None else x2,
+        "y2": y1 if y2 is None else y2,
+        "text": text,
+        "font_size": font_size,
+        "color": color,
+        "fill": fill,
+        "fill_opacity": fill_opacity,
+        "line_width": line_width,
+        "visible": visible,
+        "locked": locked,
+        "panel": panel,
+        "hatch": hatch,
+    }
+    if id:
+        fields["id"] = id
+    res = _live_api("add_drawing", graph_name=graph, kind=kind, **fields)
+    return res if isinstance(res, dict) else {"drawing": res}
+
+
+def live_update_drawing(
+    graph: str,
+    shape_id: str,
+    x1: float | None = None,
+    y1: float | None = None,
+    x2: float | None = None,
+    y2: float | None = None,
+    text: str | None = None,
+    font_size: float | None = None,
+    color: str | None = None,
+    fill: str | None = None,
+    fill_opacity: float | None = None,
+    line_width: float | None = None,
+    visible: bool | None = None,
+    locked: bool | None = None,
+    panel: int | None = None,
+    hatch: str | None = None,
+) -> dict[str, Any]:
+    """Update a drawing shape by id."""
+    fields: dict[str, Any] = {}
+    for key, value in (
+        ("x1", x1),
+        ("y1", y1),
+        ("x2", x2),
+        ("y2", y2),
+        ("text", text),
+        ("font_size", font_size),
+        ("color", color),
+        ("fill", fill),
+        ("fill_opacity", fill_opacity),
+        ("line_width", line_width),
+        ("visible", visible),
+        ("locked", locked),
+        ("panel", panel),
+        ("hatch", hatch),
+    ):
+        if value is not None:
+            fields[key] = value
+    res = _live_api("update_drawing", graph_name=graph, shape_id=shape_id, **fields)
+    return res if isinstance(res, dict) else {"drawing": res}
+
+
+def live_remove_drawing(graph: str, shape_id: str) -> dict[str, Any]:
+    """Remove a drawing shape by id."""
+    res = _live_api("remove_drawing", graph_name=graph, shape_id=shape_id)
+    return res if isinstance(res, dict) else {"removed": shape_id}
+
+
+def live_list_drawings(graph: str) -> dict[str, Any]:
+    """List drawing shapes on a graph."""
+    return {"drawings": _live_api("list_drawings", graph_name=graph)}
+
+
+def live_update_plot(
+    graph: str,
+    panel: int = 1,
+    index: int = 0,
+    legend: str | None = None,
+    color: str | None = None,
+    symbol: str | None = None,
+    style: str | None = None,
+    line_style: str | None = None,
+    line_width: float | None = None,
+    symbol_size: float | None = None,
+    fill: bool | None = None,
+    fill_opacity: float | None = None,
+    hidden: bool | None = None,
+    bar_width: float | None = None,
+    bar_offset: float | None = None,
+    edge_color: str | None = None,
+    edge_width: float | None = None,
+    hatch: str | None = None,
+) -> dict[str, Any]:
+    """Update plot fields (symbol_size/fill/bar_width/edge_color/hatch/...)."""
+    fields: dict[str, Any] = {}
+    for key, value in (
+        ("legend", legend),
+        ("color", color),
+        ("symbol", symbol),
+        ("style", style),
+        ("line_style", line_style),
+        ("line_width", line_width),
+        ("symbol_size", symbol_size),
+        ("fill", fill),
+        ("fill_opacity", fill_opacity),
+        ("hidden", hidden),
+        ("bar_width", bar_width),
+        ("bar_offset", bar_offset),
+        ("edge_color", edge_color),
+        ("edge_width", edge_width),
+        ("hatch", hatch),
+    ):
+        if value is not None:
+            fields[key] = value
+    res = _live_api(
+        "update_plot",
+        graph_name=graph,
+        panel=panel,
+        index=index,
+        **fields,
+    )
+    return res if isinstance(res, dict) else {"plot": res}
+
+
+def live_add_layer(graph: str, name: str | None = None) -> dict[str, Any]:
+    """Add a panel/layer (auto-placed in the first free grid cell)."""
+    res = _live_api("add_layer", graph_name=graph, name=name)
+    return res if isinstance(res, dict) else {"layer": res}
+
+
 mcp = _make_mcp() if FastMCP is not None else None
 
 if mcp is not None:
@@ -828,6 +1287,23 @@ if mcp is not None:
     mcp.tool(live_list_shortcuts)
     mcp.tool(live_set_shortcut)
     mcp.tool(live_reset_shortcut)
+    mcp.tool(live_set_panel_grid)
+    mcp.tool(live_convert_to_grid)
+    mcp.tool(live_trim_grid)
+    mcp.tool(live_set_axis_ticks)
+    mcp.tool(live_add_annotation)
+    mcp.tool(live_list_annotations)
+    mcp.tool(live_update_annotation)
+    mcp.tool(live_remove_annotation)
+    mcp.tool(live_add_reference_line)
+    mcp.tool(live_update_reference_line)
+    mcp.tool(live_remove_reference_line)
+    mcp.tool(live_add_drawing)
+    mcp.tool(live_update_drawing)
+    mcp.tool(live_remove_drawing)
+    mcp.tool(live_list_drawings)
+    mcp.tool(live_update_plot)
+    mcp.tool(live_add_layer)
 
 
 def build_parser() -> argparse.ArgumentParser:

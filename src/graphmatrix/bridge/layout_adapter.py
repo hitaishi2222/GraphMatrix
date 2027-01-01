@@ -92,12 +92,35 @@ def figure_layout_dto(
     )
     panels: list[dict[str, Any]] = []
     for panel in layout.panels:
+        layer = (
+            graph.layers[panel.layer_index]
+            if 0 <= int(panel.layer_index) < len(getattr(graph, "layers", []))
+            else None
+        )
         panels.append(
             {
                 "index": int(panel.index),
                 "layer_index": int(panel.layer_index),
                 "rect": rect_dict(panel.rect),
                 "plot_rect": rect_dict(panel.plot_rect),
+                "title": str(getattr(layer, "title", "") or ""),
+                "subtitle": str(getattr(layer, "subtitle", "") or ""),
+                "grid_row": getattr(layer, "grid_row", None),
+                "grid_col": getattr(layer, "grid_col", None),
+                "row_span": int(
+                    getattr(layer, "row_span", None)
+                    or getattr(layer, "grid_row_span", 1)
+                    or 1
+                ),
+                "col_span": int(
+                    getattr(layer, "col_span", None)
+                    or getattr(layer, "grid_col_span", 1)
+                    or 1
+                ),
+                "x_tick_labels": list(getattr(layer, "x_tick_labels", []) or []),
+                "y_tick_labels": list(getattr(layer, "y_tick_labels", []) or []),
+                "legend_cols": int(getattr(layer, "legend_cols", 1) or 1),
+                "legend_anchor": str(getattr(layer, "legend_anchor", "auto") or "auto"),
                 "x_axis": _axis_dto(panel.x_axis),
                 "y_axis": _axis_dto(panel.y_axis),
                 "y2_axis": _axis_dto(panel.y2_axis)

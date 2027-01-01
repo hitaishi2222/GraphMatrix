@@ -818,6 +818,14 @@ def compute_layout(
         gtype = GraphType(getattr(graph, "graph_type", GraphType.SIMPLE.value))
     except ValueError:
         gtype = GraphType.SIMPLE
+    grid_placements = None
+    if gtype == GraphType.GRID:
+        from graphmatrix.core.grid import resolve_grid
+
+        try:
+            rows, cols, grid_placements = resolve_grid(graph, strict=False)
+        except Exception:  # noqa: BLE001
+            grid_placements = None
 
     transforms, error_factors, band_bases, layer_data = _layer_transform_data(
         graph, project, stack_line=stack_line
@@ -863,25 +871,50 @@ def compute_layout(
     # First collect data per panel so we can compute shared domains.
     panel_specs: dict[int, list[tuple[int, Layer, PlotSpec, Any]]] = {}
     for layer_index, layer in enumerate(graph.layers):
-        slot = 0 if stack_line else layer_index % max(1, rows * cols)
+        if grid_placements is not None:
+            slot = layer_index
+        else:
+            slot = 0 if stack_line else layer_index % max(1, rows * cols)
         resolved = layer_data[layer_index].get(id(layer), [])
         for spec, data in resolved:
             panel_specs.setdefault(slot, []).append((layer_index, layer, spec, data))
 
     x_twin_shared: tuple[float, float] | None = None
+    panel_slots = (
+        list(range(len(graph.layers)))
+        if grid_placements is not None
+        else list(range(_panel_slot_count(graph, gtype, rows, cols, stack_line)))
+    )
 
-    for slot in range(_panel_slot_count(graph, gtype, rows, cols, stack_line)):
-        row, col = divmod(slot, cols)
-        cell = Rect(
-            grid_area.x + col * (cell_w + gap_x),
-            grid_area.y + row * (cell_h + gap_y),
-            cell_w,
-            cell_h,
+    for slot in panel_slots:
+        if grid_placements is not None and slot < len(grid_placements):
+            placement = grid_placements[slot]
+            row, col = placement.row, placement.col
+            rs, cs = placement.row_span, placement.col_span
+            x0 = grid_area.x + col * (cell_w + gap_x)
+            x1 = grid_area.x + (col + cs) * cell_w + (col + cs - 1) * gap_x
+            y0 = grid_area.y + row * (cell_h + gap_y)
+            y1 = grid_area.y + (row + rs) * cell_h + (row + rs - 1) * gap_y
+            cell = Rect(x0, y0, max(24.0, x1 - x0), max(24.0, y1 - y0))
+        else:
+            row, col = divmod(slot, cols)
+            cell = Rect(
+                grid_area.x + col * (cell_w + gap_x),
+                grid_area.y + row * (cell_h + gap_y),
+                cell_w,
+                cell_h,
+            )
+        layer_index = (
+            slot
+            if grid_placements is not None
+            else (0 if stack_line else min(slot, len(graph.layers) - 1))
         )
-        layer_index = 0 if stack_line else min(slot, len(graph.layers) - 1)
         layer = graph.layers[layer_index] if graph.layers else Layer()
         show_x_axis = not (gtype == GraphType.STACK and row != rows - 1)
         show_y_axis = not (gtype == GraphType.X_TWIN and col != 0)
+        if grid_placements is not None:
+            show_x_axis = bool(getattr(layer, "show_x_axis", True))
+            show_y_axis = bool(getattr(layer, "show_y_axis", True))
         if stack_line:
             show_x_axis = True
             show_y_axis = False
@@ -1334,7 +1367,16 @@ def compute_layout(
         elements["title"] = title_element
 
     for index, annotation in enumerate(graph.annotations):
-        panel = panels[0] if panels else None
+        ann_panel_index = int(getattr(annotation, "panel", 0) or 0)
+        ann_panel = next(
+            (
+                p
+                for p in panels
+                if int(getattr(p, "layer_index", 0) or 0) == ann_panel_index
+            ),
+            panels[0] if panels else None,
+        )
+        panel = ann_panel
         if panel is not None:
             rect = _annotation_rect(annotation, panel)
         else:

@@ -790,21 +790,30 @@ class SidecarIpc:
                     self.runtime.demo_mode = False
                     state = self.runtime.state
                     before = {id(g) for g in state.project.graphs}
+                    start_node_id = state.commands.current_id
                     api = GraphMatrixAPI(state.project, state.commands)
                     ns = make_namespace(api)
                     buf, err = io.StringIO(), io.StringIO()
-                    with (
-                        contextlib.redirect_stdout(buf),
-                        contextlib.redirect_stderr(err),
-                    ):
-                        exec(compile(code, "<ipc>", "exec"), ns)  # noqa: S102
+                    try:
+                        with (
+                            contextlib.redirect_stdout(buf),
+                            contextlib.redirect_stderr(err),
+                        ):
+                            exec(compile(code, "<ipc>", "exec"), ns)  # noqa: S102
+                    except Exception:
+                        # Roll back every command pushed by this script so a
+                        # failed live_run never leaves partial invisible edits.
+                        with contextlib.suppress(Exception):
+                            if state.commands.current_id != start_node_id:
+                                state.commands.goto(start_node_id)
+                                self.runtime.state.dirty = True
+                        raise
                     stdout_text = buf.getvalue()
                     stderr_text = err.getvalue()
                     new_graphs = [
                         g.name for g in state.project.graphs if id(g) not in before
                     ]
-                    if new_graphs:
-                        opened = list(new_graphs)
+                    opened = list(new_graphs)
                     # The intent helpers return the edited graph/sheet as JSON
                     # after a marker line; follow it so the window shows the edit.
                     marker = "<<<GRAPHMATRIX_JSON>>>"

@@ -2,7 +2,10 @@
 
 use gm_bridge::Figure;
 
-use crate::layout::{FigureLayout, PanelLayout, Rect, figure_style, legend_metrics, uses_panels};
+use crate::layout::{
+    FigureLayout, PanelLayout, Rect, figure_style, legend_metrics_cols, line_style_dashes,
+    uses_panels,
+};
 use crate::marker::{marker_is_solid, marker_polygon, marker_segments, marker_shape};
 use crate::marks::{Mark, build_panel_marks, panel_is_3d};
 use crate::math::render_math;
@@ -230,6 +233,12 @@ fn figure_for_panel(fig: &Figure, panel_index: usize, multi: bool) -> Figure {
             .filter(|p| p.panel as usize == panel_index)
             .cloned()
             .collect();
+        out.drawings = fig
+            .drawings
+            .iter()
+            .filter(|d| d.panel as usize == panel_index)
+            .cloned()
+            .collect();
         out.annotation.leader = out.annotation.leader && panel_index == 0;
     }
     if multi && fig.graph_type.eq_ignore_ascii_case("x-twin") && panel_index > 0 {
@@ -310,21 +319,47 @@ fn write_panel_svg(
     }
 
     for refline in &fig.reflines {
+        let ref_color = if refline.color.trim().is_empty() {
+            style.ink_secondary
+        } else {
+            u32::from_str_radix(refline.color.trim_start_matches('#'), 16)
+                .unwrap_or(style.ink_secondary)
+        };
+        let default_style = refline.color.trim().is_empty()
+            && (refline.width - 1.5).abs() < 1e-9
+            && refline.line_style.eq_ignore_ascii_case("dash");
+        let stroke_attrs = if default_style {
+            r##" stroke="#4C5B6D" stroke-width="1.1" stroke-dasharray="4 4""##.to_string()
+        } else {
+            let ref_width = refline.width.max(0.1) as f32;
+            let dash_attr = line_style_dashes(&refline.line_style)
+                .map(|pat| {
+                    let body = pat
+                        .iter()
+                        .map(|v| format!("{v:.2}"))
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    format!(r##" stroke-dasharray="{body}""##)
+                })
+                .unwrap_or_default();
+            format!(
+                r##" stroke="{}" stroke-width="{ref_width:.2}"{dash_attr}"##,
+                hex6(ref_color)
+            )
+        };
         if refline.axis == "h" {
             let y = layout.map(0.0, refline.value).1;
             out.push_str(&format!(
-                r##"<line x1="{:.2}" y1="{y:.2}" x2="{:.2}" y2="{y:.2}" stroke="{}" stroke-width="1.1" stroke-dasharray="4 4"/>"##,
+                r##"<line x1="{:.2}" y1="{y:.2}" x2="{:.2}" y2="{y:.2}"{stroke_attrs}/>"##,
                 plot.x,
-                plot.right(),
-                hex6(style.ink_secondary)
+                plot.right()
             ));
         } else {
             let x = layout.map(refline.value, 0.0).0;
             out.push_str(&format!(
-                r##"<line x1="{x:.2}" y1="{:.2}" x2="{x:.2}" y2="{:.2}" stroke="{}" stroke-width="1.1" stroke-dasharray="4 4"/>"##,
+                r##"<line x1="{x:.2}" y1="{:.2}" x2="{x:.2}" y2="{:.2}"{stroke_attrs}/>"##,
                 plot.y,
-                plot.bottom(),
-                hex6(style.ink_secondary)
+                plot.bottom()
             ));
         }
     }
@@ -692,6 +727,37 @@ pub fn figure_svg(fig: &Figure, options: &SvgOptions) -> String {
         );
     }
 
+    for panel in layout.panels.iter() {
+        if !panel.title.trim().is_empty() {
+            let tr = panel.title_rect;
+            let title = render_math(&panel.title);
+            out.push_str(&text_el(
+                tr.x,
+                tr.y + tr.h * 0.78,
+                &title,
+                (style.label_pt * 1.02).max(7.0),
+                600,
+                style.ink,
+                "Inter",
+                "start",
+            ));
+        }
+        if !panel.subtitle.trim().is_empty() {
+            let sr = panel.subtitle_rect;
+            let subtitle = render_math(&panel.subtitle);
+            out.push_str(&text_el(
+                sr.x,
+                sr.y + sr.h * 0.78,
+                &subtitle,
+                (style.label_pt * 0.82).max(6.0),
+                400,
+                style.ink_secondary,
+                "Inter",
+                "start",
+            ));
+        }
+    }
+
     if fig.show_title && !fig.title.trim().is_empty() {
         let title = render_math(&fig.title);
         out.push_str(&text_el(
@@ -755,7 +821,14 @@ pub fn figure_svg(fig: &Figure, options: &SvgOptions) -> String {
             .iter()
             .map(|e| render_math(&e.name).chars().count() as f32)
             .fold(0.0_f32, f32::max);
-        let (_, _, row_h) = legend_metrics(&style, entries.len(), max_chars, multi);
+        let cols = panel.legend_cols.max(1) as usize;
+        let (_, _, row_h) = legend_metrics_cols(
+            &style,
+            entries.len(),
+            max_chars,
+            multi,
+            panel.legend_cols.max(1),
+        );
         let legend = panel.legend;
         let legend_alpha = fig.legend_bg_opacity.clamp(0.0, 1.0) as f32;
         out.push_str(&format!(
@@ -773,7 +846,11 @@ pub fn figure_svg(fig: &Figure, options: &SvgOptions) -> String {
             ));
         }
         out.push_str("/>");
-        for (row_index, entry) in entries.iter().enumerate() {
+        let rows = entries.len().div_ceil(cols.max(1));
+        let col_w = legend.w / cols.max(1) as f32;
+        for (entry_index, entry) in entries.iter().enumerate() {
+            let col_index = entry_index / rows.max(1);
+            let row_index = entry_index % rows.max(1);
             let color =
                 u32::from_str_radix(entry.color.trim_start_matches('#'), 16).unwrap_or(0x0C8C93);
             let top_pad = if multi { 3.0 } else { 6.0 };
@@ -781,7 +858,7 @@ pub fn figure_svg(fig: &Figure, options: &SvgOptions) -> String {
             let glyph_w = if multi { 16.0 } else { 20.0 };
             let text_gap = if multi { 5.0 } else { 8.0 };
             let cy = legend.y + top_pad + row_index as f32 * row_h + row_h * 0.5;
-            let x0 = legend.x + side_pad;
+            let x0 = legend.x + col_index as f32 * col_w + side_pad;
             let kind = style_kind_for(entry).unwrap_or_default();
             let draw_line = !matches!(
                 kind.as_str(),
@@ -842,7 +919,7 @@ pub fn figure_svg(fig: &Figure, options: &SvgOptions) -> String {
         }
     }
 
-    if !fig.annotation.text.trim().is_empty() {
+    if fig.annotations.is_empty() && !fig.annotation.text.trim().is_empty() {
         let ann = layout.annotation;
         let color = u32::from_str_radix(fig.annotation.color.trim_start_matches('#'), 16)
             .unwrap_or(0x18222F);
@@ -867,6 +944,86 @@ pub fn figure_svg(fig: &Figure, options: &SvgOptions) -> String {
             ann.y + ann.h * 0.5,
             fig.annotation.size,
             esc(&text)
+        ));
+    } else {
+        for ann_layout in &layout.annotations {
+            let ann_data = if ann_layout.source_index == usize::MAX {
+                &fig.annotation
+            } else {
+                match fig.annotations.get(ann_layout.source_index) {
+                    Some(value) => value,
+                    None => continue,
+                }
+            };
+            if ann_data.text.trim().is_empty() {
+                continue;
+            }
+            let ann = ann_layout.rect;
+            let color =
+                u32::from_str_radix(ann_data.color.trim_start_matches('#'), 16).unwrap_or(0x18222F);
+            if let Some((px, py)) = ann_layout.leader_point {
+                out.push_str(&format!(
+                r##"<line x1="{:.2}" y1="{:.2}" x2="{px:.2}" y2="{py:.2}" stroke="{}" stroke-width="1.0"/>"##,
+                ann.x + ann.w * 0.5,
+                ann.y + ann.h * 0.5,
+                hex6(style.ink_secondary)
+            ));
+                out.push_str(&format!(
+                    r##"<circle cx="{px:.2}" cy="{py:.2}" r="3.0" fill="{}"/>"##,
+                    hex6(style.ink)
+                ));
+            }
+            if !ann_data.background.trim().is_empty() {
+                let bg = u32::from_str_radix(ann_data.background.trim_start_matches('#'), 16)
+                    .unwrap_or(0xFFFFFF);
+                out.push_str(&format!(
+                r##"<rect x="{:.2}" y="{:.2}" width="{:.2}" height="{:.2}" rx="2.0" fill="#{bg:06X}" fill-opacity="0.94" stroke="{}" stroke-opacity="0.35" stroke-width="0.8"/>"##,
+                ann.x,
+                ann.y,
+                ann.w,
+                ann.h,
+                hex6(style.grid_color)
+            ));
+            }
+            let weight = if ann_data.bold { 700 } else { 500 };
+            let font_size = ann_data.size.max(4.0) as f32;
+            let line_h = font_size * 1.28;
+            for (line_index, line) in ann_layout.lines.iter().enumerate() {
+                out.push_str(&format!(
+                r##"<text x="{:.2}" y="{:.2}" font-family="Inter" font-size="{font_size:.2}" font-weight="{weight}" fill="#{color:06X}" text-anchor="start">{}</text>"##,
+                ann.x + 4.0,
+                ann.y + 4.0 + line_h * (line_index as f32 + 0.8),
+                esc(line)
+            ));
+            }
+        }
+    }
+    for drawing in fig.drawings.iter().filter(|d| d.visible) {
+        let kind = drawing.kind.trim().to_ascii_lowercase();
+        if kind != "text" || drawing.text.trim().is_empty() {
+            continue;
+        }
+        let panel_index = if multi {
+            (drawing.panel as usize).min(layout.panels.len().saturating_sub(1))
+        } else {
+            0
+        };
+        let Some(panel) = layout.panels.get(panel_index) else {
+            continue;
+        };
+        let (dx, dy) = panel.map(drawing.x1, drawing.y1);
+        let color =
+            u32::from_str_radix(drawing.color.trim_start_matches('#'), 16).unwrap_or(0x4C8DFF);
+        let text = render_math(&drawing.text);
+        out.push_str(&text_el(
+            dx,
+            dy + drawing.font_size.max(4.0) as f32,
+            &text,
+            drawing.font_size.max(4.0) as f32,
+            400,
+            color,
+            "Inter",
+            "start",
         ));
     }
 

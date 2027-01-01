@@ -12,6 +12,8 @@ const SVG_LIGHT: &str = "445566";
 
 fn base_figure() -> Figure {
     let mut fig = demo_snapshot().figure;
+    fig.annotations.clear();
+    fig.drawings.clear();
     fig.graph_type = "simple".into();
     fig.layout_rows = 1;
     fig.layout_cols = 1;
@@ -59,6 +61,10 @@ fn base_figure() -> Figure {
         color: "18222F".into(),
         leader_x: 5.0,
         leader_y: 5.0,
+        panel: 0,
+        background: String::new(),
+        wrap: true,
+        align: "left".into(),
     };
     fig.view3d = View3D::default();
     fig.hover.active = false;
@@ -575,6 +581,9 @@ fn tight_multi_panel_labels_stay_inside_plot_and_clear_of_legends() {
                 axis: "h".into(),
                 value: 8.5,
                 label: format!("peak {}", index + 1),
+                color: String::new(),
+                width: 1.5,
+                line_style: "dash".into(),
             }];
             p
         })
@@ -583,6 +592,9 @@ fn tight_multi_panel_labels_stay_inside_plot_and_clear_of_legends() {
         axis: "h".into(),
         value: 5.5,
         label: "threshold".into(),
+        color: String::new(),
+        width: 1.5,
+        line_style: "dash".into(),
     }];
     fig.plots = (0..4)
         .map(|index| Plot {
@@ -606,6 +618,10 @@ fn tight_multi_panel_labels_stay_inside_plot_and_clear_of_legends() {
         color: "18222F".into(),
         leader_x: 8.0,
         leader_y: 8.5,
+        panel: 0,
+        background: String::new(),
+        wrap: true,
+        align: "left".into(),
     };
     let layout = FigureLayout::compute(&fig);
     assert_eq!(layout.panels.len(), 4);
@@ -759,6 +775,10 @@ fn annotation_renders_math_leader_and_style() {
         color: "D8524F".into(),
         leader_x: 1.0,
         leader_y: 9.0,
+        panel: 0,
+        background: String::new(),
+        wrap: true,
+        align: "left".into(),
     };
     let layout = FigureLayout::compute(&fig);
     let out = svg(&fig);
@@ -795,16 +815,25 @@ fn reference_lines_render_dashed_axes_and_in_range_labels() {
             axis: "h".into(),
             value: 5.5,
             label: "threshold 0.5".into(),
+            color: String::new(),
+            width: 1.5,
+            line_style: "dash".into(),
         },
         RefLine {
             axis: "v".into(),
             value: 3.0,
             label: "x cutoff".into(),
+            color: String::new(),
+            width: 1.5,
+            line_style: "dash".into(),
         },
         RefLine {
             axis: "h".into(),
             value: 50.0,
             label: "outside".into(),
+            color: String::new(),
+            width: 1.5,
+            line_style: "dash".into(),
         },
     ];
     let layout = FigureLayout::compute(&fig);
@@ -931,4 +960,240 @@ fn three_d_views_change_projection_while_keeping_scene_structure() {
         assert_eq!(other.matches("<polygon").count(), 4);
         assert_eq!(other.matches("stroke-opacity=\"0.502\"").count(), 12);
     }
+}
+
+#[test]
+fn span_grid_six_by_six_bento_fixture_lays_out_tiles() {
+    let mut fig = base_figure();
+    fig.graph_type = "grid".into();
+    fig.layout_rows = 6;
+    fig.layout_cols = 6;
+    fig.show_legend = false;
+    let placements = [
+        (0u32, 0u32, 2u32, 3u32),
+        (0, 3, 3, 3),
+        (2, 0, 3, 2),
+        (2, 2, 3, 1),
+        (3, 3, 2, 3),
+        (5, 0, 1, 3),
+        (5, 3, 1, 3),
+    ];
+    fig.panels = placements
+        .iter()
+        .enumerate()
+        .map(|(i, &(row, col, rs, cs))| FigurePanel {
+            name: format!("P{}", i + 1),
+            title: format!("Panel {}", i + 1),
+            subtitle: "tile".into(),
+            x_range: [0.0, 10.0],
+            y_range: [0.0, 10.0],
+            grid_row: row,
+            grid_col: col,
+            row_span: rs,
+            col_span: cs,
+            show_legend: false,
+            show_x_axis: false,
+            show_y_axis: false,
+            ..Default::default()
+        })
+        .collect();
+    fig.plots = (0..placements.len())
+        .map(|i| Plot {
+            panel: i as u32,
+            legend: String::new(),
+            points: vec![[0.0, 0.0], [10.0, 10.0]],
+            ..Plot::default()
+        })
+        .collect();
+    let layout = FigureLayout::compute(&fig);
+    assert_eq!(layout.panels.len(), 7);
+    // Non-overlapping panels.
+    for i in 0..layout.panels.len() {
+        for j in i + 1..layout.panels.len() {
+            let a = layout.panels[i].plot;
+            let b = layout.panels[j].plot;
+            let overlaps = a.x < b.right() - 0.5
+                && b.x < a.right() - 0.5
+                && a.y < b.bottom() - 0.5
+                && b.y < a.bottom() - 0.5;
+            assert!(!overlaps, "panels {i} and {j} overlap: {:?} vs {:?}", a, b);
+        }
+    }
+    // Red (3 cols) and yellow (3 cols) share width; teal (2 cols) narrower;
+    // blue (1 col) narrowest.
+    let red = layout.panels[0].plot;
+    let yellow = layout.panels[1].plot;
+    let teal = layout.panels[2].plot;
+    let blue = layout.panels[3].plot;
+    assert!((red.w - yellow.w).abs() < 1.0);
+    assert!(teal.w < red.w && blue.w < teal.w);
+    // Yellow spans 3 rows while red spans 2 rows.
+    assert!(yellow.h > red.h);
+    let base = gm_figure::layout::base_paper_size_for_test(&fig);
+    assert!(layout.paper.h > base.1 || layout.paper.w > base.0);
+    for panel in &layout.panels {
+        assert!(
+            panel.plot.w >= gm_figure::layout::MIN_PANEL_PLOT_W - 0.5,
+            "panel plot too narrow: {:?}",
+            panel.plot
+        );
+        assert!(
+            panel.plot.h >= gm_figure::layout::MIN_PANEL_PLOT_H - 0.5,
+            "panel plot too short: {:?}",
+            panel.plot
+        );
+    }
+    let out = svg(&fig);
+    for i in 1..=7 {
+        assert!(out.contains(&format!("Panel {i}")));
+    }
+}
+
+#[test]
+fn legend_stays_stable_when_helper_series_visibility_toggles() {
+    let mut fig = base_figure();
+    fig.graph_type = "grid".into();
+    fig.layout_rows = 1;
+    fig.layout_cols = 2;
+    fig.show_legend = true;
+    fig.panels = vec![
+        FigurePanel {
+            name: "P1".into(),
+            x_range: [0.0, 10.0],
+            y_range: [0.0, 10.0],
+            show_legend: true,
+            show_x_axis: true,
+            show_y_axis: true,
+            ..Default::default()
+        },
+        FigurePanel {
+            name: "P2".into(),
+            x_range: [0.0, 10.0],
+            y_range: [0.0, 10.0],
+            show_legend: true,
+            show_x_axis: true,
+            show_y_axis: true,
+            ..Default::default()
+        },
+    ];
+    let pts = vec![[0.0, 0.0], [5.0, 9.0], [10.0, 10.0]];
+    fig.plots = vec![
+        Plot {
+            panel: 0,
+            legend: "Named".into(),
+            points: pts.clone(),
+            ..Plot::default()
+        },
+        Plot {
+            panel: 0,
+            legend: " ".into(),
+            points: pts.clone(),
+            ..Plot::default()
+        },
+        Plot {
+            panel: 1,
+            legend: "Other".into(),
+            points: pts,
+            ..Plot::default()
+        },
+    ];
+    let before = FigureLayout::compute(&fig);
+    let rect_before = before.panels[0].legend;
+    fig.plots[1].hidden = true;
+    let after = FigureLayout::compute(&fig);
+    let rect_after = after.panels[0].legend;
+    assert_eq!(
+        rect_before, rect_after,
+        "hiding a helper series moved the legend"
+    );
+    fig.plots[0].hidden = true;
+    let after_named = FigureLayout::compute(&fig);
+    let rn = after_named.panels[0].legend;
+    // The top-right anchor keeps the right edge and top edge fixed.
+    assert!((rrect_right(rect_before) - rrect_right(rn)).abs() < 0.5);
+    assert!((rect_before.y - rn.y).abs() < 0.5);
+}
+fn rrect_right(r: gm_figure::layout::Rect) -> f32 {
+    r.right()
+}
+
+#[test]
+fn multi_annotation_drawings_titles_ticks_and_hatched_bars_render() {
+    let mut fig = base_figure();
+    fig.graph_type = "simple".into();
+    fig.panels = vec![FigurePanel {
+        name: "P1".into(),
+        title: "Zoom panel".into(),
+        subtitle: "detail".into(),
+        x_range: [0.0, 10.0],
+        y_range: [0.0, 10.0],
+        x_tick_labels: vec!["A".into(), "B".into(), "C".into()],
+        x_tick_positions: vec![1.0, 2.0, 3.0],
+        show_legend: false,
+        ..Default::default()
+    }];
+    fig.annotations = vec![
+        Annotation {
+            text: "Box line 1\nline 2".into(),
+            x: 2.0,
+            y: 8.0,
+            size: 12.0,
+            color: "112233".into(),
+            background: "#FFFFFF".into(),
+            wrap: true,
+            ..Default::default()
+        },
+        Annotation {
+            text: "Second callout".into(),
+            x: 7.0,
+            y: 3.0,
+            size: 11.0,
+            color: "AA3300".into(),
+            wrap: true,
+            ..Default::default()
+        },
+    ];
+    fig.drawings = vec![gm_bridge::Drawing {
+        id: "d1".into(),
+        kind: "rectangle".into(),
+        x1: 4.0,
+        y1: 2.0,
+        x2: 8.0,
+        y2: 6.0,
+        color: "445566".into(),
+        fill: Some("#DDDDDD".into()),
+        fill_opacity: 0.4,
+        line_width: 1.5,
+        visible: true,
+        panel: 0,
+        hatch: "///".into(),
+        ..Default::default()
+    }];
+    fig.plots = vec![Plot {
+        style_kind: "bar".into(),
+        bar_width: Some(0.6),
+        edge_color: "112233".into(),
+        edge_width: 1.0,
+        hatch: "//".into(),
+        points: vec![[1.0, 4.0], [2.0, 6.0], [3.0, 3.0]],
+        ..Plot::default()
+    }];
+    let layout = FigureLayout::compute(&fig);
+    assert_eq!(layout.annotations.len(), 2);
+    let out = svg(&fig);
+    for token in [
+        "Zoom panel",
+        "detail",
+        "Box line 1",
+        "line 2",
+        "Second callout",
+        ">A<",
+        ">B<",
+        ">C<",
+    ] {
+        assert!(out.contains(token), "missing {token:?}");
+    }
+    // Shaded drawing rect + hatch/edge strokes.
+    assert!(out.contains("DDDDDD"));
+    assert!(out.find("<rect").is_some());
 }

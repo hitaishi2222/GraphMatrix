@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import contextlib
 import math
+import textwrap
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -24,6 +25,7 @@ from ..gpui_layout_export import (
     figure_delta,
     wysiwyg_overrides,
 )
+from ..grid import resolve_grid
 from ..journals import export_rcparams, figure_size
 from ..model import Z_STYLES, AxisScale, Graph, PlotStyle, Project, is_3d_style
 from ..plot_themes import (
@@ -148,11 +150,39 @@ def export_graph(
         _use_constrained_layout(fig, graph)
         rows = max(1, int(getattr(graph, "layout_rows", 1) or 1))
         cols = max(1, int(getattr(graph, "layout_cols", 1) or 1))
-        if getattr(graph, "graph_type", "") == "stack-line":
+        gtype = str(getattr(graph, "graph_type", "") or "simple")
+        if gtype == "stack-line":
             # Every band of a stacked-line figure shares the one panel.
             rows, cols = 1, 1
         if use_3d:
             axes = [fig.add_subplot(111, projection="3d")]
+        elif gtype == "grid":
+            try:
+                eff_rows, eff_cols, placements = resolve_grid(graph, strict=False)
+            except Exception:  # noqa: BLE001 - keep fallback
+                eff_rows, eff_cols = rows, cols
+                from ..grid import PanelPlacement
+
+                placements = [
+                    PanelPlacement(i // max(1, cols), i % max(1, cols), 1, 1)
+                    for i in range(len(graph.layers))
+                ]
+            if eff_rows * eff_cols > 1:
+                gs = fig.add_gridspec(eff_rows, eff_cols)
+                axes = []
+                for idx, placement in enumerate(placements):
+                    if idx >= len(graph.layers):
+                        break
+                    axes.append(
+                        fig.add_subplot(
+                            gs[
+                                placement.row : placement.row_end,
+                                placement.col : placement.col_end,
+                            ]
+                        )
+                    )
+            else:
+                axes = [fig.add_subplot(111)]
         elif rows * cols > 1:
             grid = fig.subplots(rows, cols, squeeze=False)
             axes = [ax for row in grid for ax in row]
@@ -517,6 +547,60 @@ def _render_figure(
             ax_left.set_xlim(left=layer.x_min, right=layer.x_max)
         if not stack_line and (layer.y_min is not None or layer.y_max is not None):
             ax_left.set_ylim(bottom=layer.y_min, top=layer.y_max)
+
+        # Per-panel title/subtitle.
+        panel_title = str(getattr(layer, "title", "") or "").strip()
+        panel_subtitle = str(getattr(layer, "subtitle", "") or "").strip()
+        if panel_title:
+            ax_left.set_title(
+                panel_title,
+                loc="left",
+                fontsize=max(6.0, 10.5 * factor),
+                fontweight=600,
+                color=fg,
+                pad=4.0,
+            )
+        if panel_subtitle:
+            ax_left.text(
+                0.0,
+                1.015 if not panel_title else 1.10,
+                panel_subtitle,
+                transform=ax_left.transAxes,
+                ha="left",
+                va="bottom",
+                fontsize=max(5.5, 8.0 * factor),
+                color=fg,
+            )
+
+        # Custom categorical/tick labels.
+        for axis_name, ax_target in (
+            ("x", ax_left),
+            ("y", ax_left),
+        ):
+            labels_custom = list(getattr(layer, f"{axis_name}_tick_labels", []) or [])
+            positions_custom = list(
+                getattr(layer, f"{axis_name}_tick_positions", []) or []
+            )
+            if labels_custom:
+                if not positions_custom:
+                    positions_custom = [float(i + 1) for i in range(len(labels_custom))]
+                try:
+                    if axis_name == "x":
+                        ax_target.set_xticks(positions_custom)
+                        ax_target.set_xticklabels(labels_custom)
+                    else:
+                        ax_target.set_yticks(positions_custom)
+                        ax_target.set_yticklabels(labels_custom)
+                except Exception as exc:  # noqa: BLE001
+                    log.debug("ignored custom tick labels: %s", exc)
+        # Respect hidden X-axis on arbitrary grid panels (stack handled above).
+        if graph_type == "grid" and not bool(getattr(layer, "show_x_axis", True)):
+            ax_left.tick_params(axis="x", which="both", bottom=False, labelbottom=False)
+            if "bottom" in ax_left.spines:
+                ax_left.spines["bottom"].set_visible(False)
+            ax_left.xaxis.label.set_visible(False)
+        if graph_type == "grid" and not bool(getattr(layer, "show_y_axis", True)):
+            ax_left.tick_params(axis="y", which="both", left=False, labelleft=False)
         view = (view_limits or {}).get(panel_index)
         if view is not None:
             # The view on screen wins: a zoomed or panned figure is exported
@@ -636,12 +720,18 @@ def _render_figure(
                 pending.append((ref, float(position)))
 
         if getattr(layer, "show_legend", True) and not stack_line:
-            handles, labels = ax_left.get_legend_handles_labels()
-            if ax_right is not None:
-                h2, l2 = ax_right.get_legend_handles_labels()
-                handles, labels = handles + h2, labels + l2
+            handles, labels = _legend_handles_labels(ax_left, ax_right)
             if labels:
-                legend = ax_left.legend(handles, labels, loc="best", frameon=False)
+                ncols = max(1, int(getattr(layer, "legend_cols", 1) or 1))
+                loc, bbox = _legend_location(layer, len(labels), ncols)
+                legend = ax_left.legend(
+                    handles,
+                    labels,
+                    loc=loc,
+                    ncol=ncols,
+                    frameon=False,
+                    bbox_to_anchor=bbox,
+                )
                 for text in legend.get_texts():
                     text.set_color(fg)
                 legend_override = _pick_override(
@@ -665,9 +755,13 @@ def _render_figure(
     if stack_line and axes:
         # One legend for the whole figure: every band is in the same panel.
         ax_left = axes[0]
-        handles, labels = ax_left.get_legend_handles_labels()
+        handles, labels = _legend_handles_labels(ax_left, None)
         if labels:
-            legend = ax_left.legend(handles, labels, loc="best", frameon=False)
+            ncols = max(1, int(getattr(graph.layers[-1], "legend_cols", 1) or 1))
+            loc, bbox = _legend_location(graph.layers[-1], len(labels), ncols)
+            legend = ax_left.legend(
+                handles, labels, loc=loc, ncol=ncols, frameon=False, bbox_to_anchor=bbox
+            )
             for text in legend.get_texts():
                 text.set_color(fg)
             legend_override = _pick_override(
@@ -695,16 +789,36 @@ def _render_figure(
         single_panel=single_panel,
     )
 
-    _draw_layout_drawings(axes[0], graph, factor)
+    for panel_index in range(len(axes)):
+        _draw_layout_drawings(axes[panel_index], graph, factor, panel=panel_index)
 
     for annotation in getattr(graph, "annotations", []):
+        ann_panel = 0
+        with contextlib.suppress(TypeError, ValueError):
+            ann_panel = int(getattr(annotation, "panel", 0) or 0)
+        if single_panel:
+            target_ax = axes[0]
+        else:
+            target_ax = axes[max(0, min(ann_panel, len(axes) - 1))]
+        background = str(getattr(annotation, "background", "") or "").strip()
+        text_value = str(annotation.text or "")
+        if bool(getattr(annotation, "wrap", True)) and "\n" not in text_value:
+            # Soft wrap long single-line callouts so text boxes stay readable.
+            text_value = textwrap.fill(text_value, width=58)
         common = {
-            "transform": axes[0].transAxes,
+            "transform": target_ax.transAxes,
             "color": annotation.color,
             "fontsize": annotation.size * factor,
-            "ha": "left",
+            "ha": str(getattr(annotation, "align", "left") or "left"),
             "va": "top",
         }
+        if background:
+            common["bbox"] = {
+                "boxstyle": "round,pad=0.28",
+                "facecolor": background,
+                "edgecolor": background,
+                "alpha": 0.92,
+            }
         if getattr(annotation, "bold", False):
             common["fontweight"] = "bold"
         leader = bool(getattr(annotation, "leader", False))
@@ -712,45 +826,67 @@ def _render_figure(
         ly = getattr(annotation, "leader_y", None)
         if leader and lx is None:
             leader = False
-        if hasattr(axes[0], "get_proj"):
-            artist = axes[0].text2D(
-                annotation.x, annotation.y, annotation.text, **common
-            )
+        if hasattr(target_ax, "get_proj"):
+            artist = target_ax.text2D(annotation.x, annotation.y, text_value, **common)
         elif leader:
-            artist = axes[0].annotate(
-                annotation.text,
+            artist = target_ax.annotate(
+                text_value,
                 xy=(float(lx), float(ly if ly is not None else annotation.y)),
                 xytext=(annotation.x, annotation.y),
                 xycoords="axes fraction",
                 textcoords="axes fraction",
-                arrowprops={"arrowstyle": "-", "color": annotation.color, "lw": 1.0},
+                arrowprops={"arrowstyle": "-|>", "color": annotation.color, "lw": 1.0},
                 **common,
             )
         else:
-            artist = axes[0].text(annotation.x, annotation.y, annotation.text, **common)
+            artist = target_ax.text(annotation.x, annotation.y, text_value, **common)
         tracked = getattr(fig, "_gm_annotation_artists", None)
         if tracked is None:
             tracked = []
             fig._gm_annotation_artists = tracked
-        tracked.append((axes[0], artist, float(annotation.x), float(annotation.y)))
+        tracked.append((target_ax, artist, float(annotation.x), float(annotation.y)))
 
     layout = getattr(graph, "layout", None)
     layout = layout if isinstance(layout, dict) else {}
     title_text = str(layout.get("title_override", graph.title) or "")
-    subtitle_text = str(layout.get("subtitle", "") or "")
+    subtitle_text = str(
+        layout.get("subtitle", getattr(graph, "subtitle", "") or "") or ""
+    )
     show_title = bool(layout.get("show_title", bool(title_text)))
     show_subtitle = bool(layout.get("show_subtitle", bool(subtitle_text)))
-    if title_text and show_title:
+    has_title = bool(title_text and show_title)
+    has_subtitle = bool(subtitle_text and show_subtitle)
+    layout_cfg = getattr(graph, "layout", None)
+    layout_cfg = layout_cfg if isinstance(layout_cfg, dict) else {}
+    base_title_size = float(
+        layout_cfg.get("title_size", 0.0)
+        or getattr(graph, "title_font_size", 14.0)
+        or 14.0
+    )
+    base_subtitle_size = float(layout_cfg.get("subtitle_size", 0.0) or 9.0)
+    title_size = (
+        overrides.get("title").size if overrides.get("title") else None
+    ) or base_title_size * factor
+    subtitle_size = max(MIN_FONT_SIZE, base_subtitle_size * factor)
+    if has_title or has_subtitle:
+        fig_height_in = max(1.0, float(fig.get_size_inches()[1]))
+        title_h = (title_size * 1.35 / 72.0) / fig_height_in if has_title else 0.0
+        sub_h = (subtitle_size * 1.45 / 72.0) / fig_height_in if has_subtitle else 0.0
+        top_margin = max(0.55, 1.0 - title_h - sub_h - 0.035)
+        with contextlib.suppress(Exception):
+            engine = fig.get_layout_engine()
+            if engine is not None:
+                engine.set(rect=(0.0, 0.0, 1.0, top_margin))
+    if has_title:
         title_kwargs = {}
-        if getattr(graph, "title_font_family", ""):
-            title_kwargs["fontfamily"] = graph.title_font_family
+        layout_font = str(layout_cfg.get("title_font", "") or "")
+        if layout_font or getattr(graph, "title_font_family", ""):
+            title_kwargs["fontfamily"] = layout_font or graph.title_font_family
         title_override = overrides.get("title") or LayoutOverride()
         if title_override.size is not None:
             title_kwargs["fontsize"] = max(MIN_FONT_SIZE, title_override.size) * factor
         else:
-            title_kwargs["fontsize"] = (
-                getattr(graph, "title_font_size", 14.0) or 14.0
-            ) * factor
+            title_kwargs["fontsize"] = title_size
         if getattr(graph, "title_color", ""):
             title_kwargs["color"] = graph.title_color
         else:
@@ -760,20 +896,26 @@ def _render_figure(
             fig.suptitle(
                 title_text,
                 x=0.5 + dx_fig,
-                y=0.98 + dy_fig,
+                y=0.995 + dy_fig,
+                va="top",
                 **title_kwargs,
             )
         else:
-            fig.suptitle(title_text, **title_kwargs)
-    if subtitle_text and show_subtitle:
+            fig.suptitle(title_text, y=0.995, va="top", **title_kwargs)
+    if has_subtitle:
+        subtitle_y = 0.995
+        if has_title:
+            fig_height_in = max(1.0, float(fig.get_size_inches()[1]))
+            subtitle_y = 0.995 - (title_size * 1.35 / 72.0) / fig_height_in
         fig.text(
             0.5,
-            0.935 if title_text and show_title else 0.98,
+            max(0.02, subtitle_y),
             subtitle_text,
             ha="center",
             va="top",
             color=fg,
-            fontsize=max(MIN_FONT_SIZE, 9.0 * factor),
+            fontsize=subtitle_size,
+            in_layout=False,
         )
 
     # The panels are laid out by matplotlib's constrained layout engine: it
@@ -1032,7 +1174,68 @@ def _layout_export_labels(fig, axes, graph: Graph, factor: float = 1.0) -> None:
         occupied[key].append(best_bbox)
 
 
-def _draw_layout_drawings(ax, graph: Graph, factor: float = 1.0) -> None:
+def _auto_bar_width(x: np.ndarray) -> float:
+    """Default bar width matching the native renderer's slot-based width.
+
+    Native bars use 72% of a panel slot; in data units that is
+    ``0.72 * data_span / point_count``.  We approximate the auto axis span
+    (2% padding on each side) so GUI and exported bars line up.
+    """
+    try:
+        arr = np.asarray(x, dtype=float)
+        values = arr[np.isfinite(arr)]
+    except Exception:  # noqa: BLE001
+        return 0.8
+    if values.size >= 2:
+        lo = float(values.min())
+        hi = float(values.max())
+        span = abs(hi - lo)
+        if span > 1e-12:
+            padded = span * 1.04
+            return padded / values.size * 0.72
+    return 0.8
+
+
+def _legend_handles_labels(ax_left, ax_right):
+    """Collect legend handles, dropping blank/private and duplicate labels."""
+    handles, labels = ax_left.get_legend_handles_labels()
+    if ax_right is not None:
+        h2, l2 = ax_right.get_legend_handles_labels()
+        handles, labels = list(handles) + list(h2), list(labels) + list(l2)
+    out_h, out_l, seen = [], [], set()
+    for handle, label in zip(handles, labels, strict=False):
+        text = str(label)
+        stripped = text.strip()
+        if not stripped or stripped.startswith("_") or stripped in seen:
+            continue
+        seen.add(stripped)
+        out_h.append(handle)
+        out_l.append(stripped)
+    return out_h, out_l
+
+
+def _legend_location(layer, entry_count: int, ncols: int):
+    anchor = str(getattr(layer, "legend_anchor", "auto") or "auto").lower()
+    mapping = {
+        "tl": "upper left",
+        "tr": "upper right",
+        "bl": "lower left",
+        "br": "lower right",
+        "tc": "upper center",
+        "bc": "lower center",
+    }
+    if anchor == "outside":
+        return "lower left", (0.0, 1.02)
+    if anchor in mapping:
+        return mapping[anchor], None
+    if anchor == "auto" and ncols > 1:
+        return "upper center", None
+    return "best", None
+
+
+def _draw_layout_drawings(
+    ax, graph: Graph, factor: float = 1.0, panel: int | None = None
+) -> None:
     """Draw GPUI data-anchored drawing tools onto the exported axes.
 
     Shapes live in ``graph.layout["drawings"]`` as JSON-compatible dicts so the
@@ -1059,6 +1262,12 @@ def _draw_layout_drawings(ax, graph: Graph, factor: float = 1.0) -> None:
             continue
         if raw.get("visible", True) is False:
             continue
+        try:
+            entry_panel = int(raw.get("panel", 0) or 0)
+        except (TypeError, ValueError):
+            entry_panel = 0
+        if panel is not None and entry_panel != int(panel):
+            continue
         kind = str(raw.get("kind", "")).lower()
         try:
             x1 = float(raw.get("x1", 0.0))
@@ -1076,6 +1285,11 @@ def _draw_layout_drawings(ax, graph: Graph, factor: float = 1.0) -> None:
             width = 1.5
         fill = raw.get("fill")
         fill_color = str(fill) if fill else "none"
+        try:
+            fill_alpha = max(0.0, min(1.0, float(raw.get("fill_opacity", 0.25) or 0.0)))
+        except (TypeError, ValueError):
+            fill_alpha = 0.25
+        hatch = str(raw.get("hatch", "") or "")
         is_3d = hasattr(ax, "get_proj")
         if is_3d:
             if kind in ("hline", "vline"):
@@ -1153,6 +1367,7 @@ def _draw_layout_drawings(ax, graph: Graph, factor: float = 1.0) -> None:
                     facecolor=fill_color,
                     edgecolor=color,
                     linewidth=width,
+                    alpha=fill_alpha if fill_color != "none" else 1.0,
                 )
             else:
                 patch = patches.Ellipse(
@@ -1162,7 +1377,10 @@ def _draw_layout_drawings(ax, graph: Graph, factor: float = 1.0) -> None:
                     facecolor=fill_color,
                     edgecolor=color,
                     linewidth=width,
+                    alpha=fill_alpha if fill_color != "none" else 1.0,
                 )
+            if hatch:
+                patch.set_hatch(hatch)
             ax.add_patch(patch)
         elif kind in ("trendline", "ray", "arrow"):
             ex, ey = x2, y2
@@ -1483,12 +1701,18 @@ def _draw(
         )
         return
 
+    def _mpl_marker(sym: str, default: str = "o") -> str:
+        text = str(sym or "").strip()
+        if text.lower() in ("none", ""):
+            return "None" if text.lower() == "none" else default
+        return text
+
     if style is PlotStyle.SCATTER:
         ax.plot(
             x,
             y,
             linestyle="none",
-            marker=spec.symbol or "o",
+            marker=_mpl_marker(spec.symbol, "o"),
             markersize=spec.symbol_size * 0.6 * factor,
             color=color,
             label=label,
@@ -1508,13 +1732,38 @@ def _draw(
             y,
             color=color,
             linewidth=spec.line_width * factor,
-            marker=spec.symbol or "o",
+            marker=_mpl_marker(spec.symbol, "o"),
             markersize=spec.symbol_size * 0.6 * factor,
             linestyle=ls,
             label=label,
         )
     elif style is PlotStyle.BAR:
-        ax.bar(x, y, color=color, label=label)
+        x_arr = np.asarray(x, dtype=float)
+        try:
+            offset = float(getattr(spec, "bar_offset", 0.0) or 0.0)
+        except (TypeError, ValueError):
+            offset = 0.0
+        bar_width = getattr(spec, "bar_width", None)
+        try:
+            width_data = (
+                float(bar_width) if bar_width is not None else _auto_bar_width(x_arr)
+            )
+        except (TypeError, ValueError):
+            width_data = _auto_bar_width(x_arr)
+        bar_kwargs: dict[str, Any] = {
+            "width": max(0.0, width_data),
+            "color": color,
+            "label": label,
+        }
+        edge_color = str(getattr(spec, "edge_color", "") or "")
+        edge_width = float(getattr(spec, "edge_width", 0.0) or 0.0)
+        if edge_color:
+            bar_kwargs["edgecolor"] = edge_color
+            bar_kwargs["linewidth"] = max(0.0, edge_width or 1.0) * factor
+        hatch = str(getattr(spec, "hatch", "") or "")
+        if hatch:
+            bar_kwargs["hatch"] = hatch
+        ax.bar(x_arr + offset, y, **bar_kwargs)
     elif style is PlotStyle.AREA:
         ax.fill_between(
             x,
@@ -1549,7 +1798,7 @@ def _draw(
             color=color,
             linewidth=spec.line_width * factor,
             linestyle=ls,
-            marker=spec.symbol or "o",
+            marker=_mpl_marker(spec.symbol, "o"),
             markersize=spec.symbol_size * 0.6 * factor,
             capsize=3 * factor,
             label=label,

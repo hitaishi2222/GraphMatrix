@@ -431,6 +431,12 @@
       "async": false,
       "required": []
     },
+    "graph.trim_grid": {
+      "group": "graph",
+      "mutation": true,
+      "async": false,
+      "required": []
+    },
     "graph.update_plot": {
       "group": "graph",
       "mutation": true,

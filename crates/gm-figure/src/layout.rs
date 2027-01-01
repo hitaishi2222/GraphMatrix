@@ -213,7 +213,17 @@ pub fn figure_style(fig: &Figure) -> FigureStyle {
 
 /// Pixel size of the paper page, preserving the 660x440 base at 180x120 mm
 /// while letting paper/journal aspect ratios change the rendered page.
-pub fn paper_size(fig: &Figure) -> (f32, f32) {
+pub const MIN_PANEL_PLOT_W: f32 = 58.0;
+pub const MIN_PANEL_PLOT_H: f32 = 40.0;
+const COL_GUTTER_BASE: f32 = 56.0;
+const ROW_GUTTER_BASE: f32 = 30.0;
+const SMALL_ROW_GAP_BASE: f32 = 10.0;
+
+pub fn base_paper_size_for_test(fig: &Figure) -> (f32, f32) {
+    base_paper_size(fig)
+}
+
+fn base_paper_size(fig: &Figure) -> (f32, f32) {
     let w_mm = if fig.width_mm.is_finite() && fig.width_mm > 0.0 {
         fig.width_mm as f32
     } else {
@@ -231,6 +241,163 @@ pub fn paper_size(fig: &Figure) -> (f32, f32) {
     (w, h)
 }
 
+#[allow(clippy::type_complexity)]
+fn paper_placements(fig: &Figure) -> (usize, usize, Vec<(usize, usize, usize, usize)>) {
+    let kind = fig.graph_type.trim().to_ascii_lowercase();
+    let panel_count = fig.panels.len();
+    if panel_count == 0 || !matches!(kind.as_str(), "grid" | "stack" | "x-twin") {
+        return (1, 1, Vec::new());
+    }
+    let explicit_grid = kind == "grid"
+        && fig
+            .panels
+            .iter()
+            .any(|p| p.grid_row != 0 || p.grid_col != 0 || p.row_span > 1 || p.col_span > 1);
+    let mut declared_rows = fig.layout_rows.max(1) as usize;
+    let mut declared_cols = fig.layout_cols.max(1) as usize;
+    if kind == "grid" {
+        for panel in &fig.panels {
+            declared_rows =
+                declared_rows.max(panel.grid_row as usize + panel.row_span.max(1) as usize);
+            declared_cols =
+                declared_cols.max(panel.grid_col as usize + panel.col_span.max(1) as usize);
+        }
+    }
+    let (rows, cols) = match kind.as_str() {
+        "stack" => (panel_count.max(1), 1),
+        "x-twin" => (1, panel_count.max(1)),
+        _ => (declared_rows.max(1), declared_cols.max(1)),
+    };
+    let mut placements = Vec::with_capacity(panel_count);
+    for index in 0..panel_count {
+        let placement = if kind == "stack" {
+            (index, 0, 1, 1)
+        } else if kind == "x-twin" {
+            (0, index, 1, 1)
+        } else if explicit_grid {
+            let panel = &fig.panels[index];
+            let row = (panel.grid_row as usize).min(rows.saturating_sub(1));
+            let col = (panel.grid_col as usize).min(cols.saturating_sub(1));
+            let row_span = (panel.row_span.max(1) as usize).min(rows.saturating_sub(row));
+            let col_span = (panel.col_span.max(1) as usize).min(cols.saturating_sub(col));
+            (row, col, row_span.max(1), col_span.max(1))
+        } else {
+            (
+                (index / cols.max(1)).min(rows.saturating_sub(1)),
+                index % cols.max(1),
+                1,
+                1,
+            )
+        };
+        placements.push(placement);
+    }
+    (rows, cols, placements)
+}
+
+fn required_paper_scale(fig: &Figure, base_w: f32, base_h: f32) -> f32 {
+    let (rows, cols, placements) = paper_placements(fig);
+    if rows * cols <= 1 || placements.is_empty() {
+        return 1.0;
+    }
+    let style = figure_style(fig);
+    let sx = base_w / PAPER_W;
+    let sy = base_h / PAPER_H;
+    let has_title = fig.show_title && !fig.title.trim().is_empty();
+    let has_subtitle = fig.show_subtitle && !fig.subtitle.trim().is_empty();
+    let plot_y = match (has_title, has_subtitle) {
+        (true, true) => PLOT_Y,
+        (true, false) => 54.0,
+        (false, true) => 46.0,
+        (false, false) => 20.0,
+    };
+    let area_w = PLOT_W * sx;
+    let area_h = (((PLOT_Y + PLOT_H) * sy) - plot_y * sy).max(40.0 * sy);
+    let inner_left = if cols > 1 { COL_GUTTER_BASE * sx } else { 0.0 };
+    let inner_bottom = if rows > 1 { ROW_GUTTER_BASE * sy } else { 0.0 };
+    let small_row_gap = if rows > 1 {
+        SMALL_ROW_GAP_BASE * sy
+    } else {
+        0.0
+    };
+    let panel_show_x = |idx: usize| -> bool {
+        fig.panels
+            .get(idx)
+            .map(|p| p.show_x_axis)
+            .unwrap_or(fig.show_x_axis)
+    };
+    let panel_show_y = |idx: usize| -> bool {
+        fig.panels
+            .get(idx)
+            .map(|p| p.show_y_axis)
+            .unwrap_or(fig.show_y_axis)
+    };
+    let col_gutters: Vec<f32> = (0..cols.saturating_sub(1))
+        .map(|boundary| {
+            let right_col = boundary + 1;
+            let needs = placements
+                .iter()
+                .enumerate()
+                .any(|(idx, &(_, col, _, _))| col == right_col && panel_show_y(idx));
+            if needs { inner_left } else { 0.0 }
+        })
+        .collect();
+    let row_gutters: Vec<f32> = (0..rows.saturating_sub(1))
+        .map(|boundary| {
+            let needs_x = placements
+                .iter()
+                .enumerate()
+                .any(|(idx, &(row, _, row_span, _))| {
+                    row + row_span.saturating_sub(1) == boundary && panel_show_x(idx)
+                });
+            if needs_x { inner_bottom } else { small_row_gap }
+        })
+        .collect();
+    let gap_x_pct = ((fig.panel_gap_x.max(0.0) as f32) / 100.0).min(0.9);
+    let gap_y_pct = ((fig.panel_gap_y.max(0.0) as f32) / 100.0).min(0.9);
+    let cw = ((area_w - col_gutters.iter().sum::<f32>())
+        / (cols as f32 + gap_x_pct * (cols as f32 - 1.0)).max(0.1))
+    .max(1.0);
+    let ch = ((area_h - row_gutters.iter().sum::<f32>())
+        / (rows as f32 + gap_y_pct * (rows as f32 - 1.0)).max(0.1))
+    .max(1.0);
+    let min_col_span = placements.iter().map(|p| p.3).min().unwrap_or(1).max(1) as f32;
+    let min_row_span = placements.iter().map(|p| p.2).min().unwrap_or(1).max(1) as f32;
+    let title_em = style.label_pt.max(6.0);
+    let title_h = title_em * 1.2 + 2.0;
+    let subtitle_h = title_em * 0.9 + 1.0;
+    let max_header_h = placements
+        .iter()
+        .enumerate()
+        .map(|(idx, _)| {
+            let panel = fig.panels.get(idx);
+            let mut h = 0.0;
+            if panel.map(|p| !p.title.trim().is_empty()).unwrap_or(false) {
+                h += title_h;
+            }
+            if panel
+                .map(|p| !p.subtitle.trim().is_empty())
+                .unwrap_or(false)
+            {
+                h += subtitle_h;
+            }
+            h
+        })
+        .fold(0.0_f32, f32::max);
+    let required_cw = (MIN_PANEL_PLOT_W / min_col_span).max(1.0);
+    let required_ch = ((MIN_PANEL_PLOT_H + max_header_h) / min_row_span).max(1.0);
+    let scale_w = required_cw / cw;
+    let scale_h = required_ch / ch;
+    scale_w.max(scale_h).clamp(1.0, 8.0)
+}
+
+/// Pixel size of the paper page, preserving the requested width/height ratio
+/// while growing dense grids enough to keep a readable minimum panel size.
+pub fn paper_size(fig: &Figure) -> (f32, f32) {
+    let (w0, h0) = base_paper_size(fig);
+    let scale = required_paper_scale(fig, w0, h0);
+    (w0 * scale, h0 * scale)
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct ReflineLabelLayout {
     /// Index into the effective reference-line list for the panel.
@@ -241,10 +408,16 @@ pub struct ReflineLabelLayout {
 #[derive(Clone, Debug, PartialEq)]
 pub struct PanelLayout {
     pub plot: Rect,
+    pub title: String,
+    pub subtitle: String,
+    pub title_rect: Rect,
+    pub subtitle_rect: Rect,
     pub x_label: Rect,
     pub y_label: Rect,
     pub y2_label: Rect,
     pub legend: Rect,
+    pub legend_cols: u32,
+    pub panel_index: usize,
     pub x_range: [f64; 2],
     pub y_range: [f64; 2],
     pub y2_range: [f64; 2],
@@ -270,6 +443,8 @@ impl PanelLayout {
         let r = |rect: Rect| Rect::new(rect.x * z, rect.y * z, rect.w * z, rect.h * z);
         let mut out = self.clone();
         out.plot = r(self.plot);
+        out.title_rect = r(self.title_rect);
+        out.subtitle_rect = r(self.subtitle_rect);
         out.x_label = r(self.x_label);
         out.y_label = r(self.y_label);
         out.y2_label = r(self.y2_label);
@@ -353,7 +528,19 @@ pub fn uses_panels(fig: &Figure) -> bool {
     let rows = fig.layout_rows.max(1);
     let cols = fig.layout_cols.max(1);
     let kind = fig.graph_type.trim().to_ascii_lowercase();
-    fig.panels.len() > 1 && rows * cols > 1 && matches!(kind.as_str(), "stack" | "x-twin" | "grid")
+    if !fig.panels.is_empty() && rows * cols > 1 && kind == "grid" {
+        return true;
+    }
+    fig.panels.len() > 1 && rows * cols > 1 && matches!(kind.as_str(), "stack" | "x-twin")
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct AnnotationLayout {
+    pub source_index: usize,
+    pub panel: usize,
+    pub rect: Rect,
+    pub lines: Vec<String>,
+    pub leader_point: Option<(f32, f32)>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -386,6 +573,7 @@ pub struct FigureLayout {
     pub colorbar_cmap: String,
     pub colorbar_label: String,
     pub panels: Vec<PanelLayout>,
+    pub annotations: Vec<AnnotationLayout>,
 }
 
 /// Shared legend box metrics for the on-screen renderer, SVG export and
@@ -397,8 +585,36 @@ pub fn legend_metrics(
     max_chars: f32,
     multi: bool,
 ) -> (f32, f32, f32) {
+    legend_metrics_cols(style, entry_count, max_chars, multi, 1)
+}
+
+pub fn legend_metrics_cols(
+    style: &FigureStyle,
+    entry_count: usize,
+    max_chars: f32,
+    multi: bool,
+    cols: u32,
+) -> (f32, f32, f32) {
+    let cols = cols.max(1) as usize;
     let entries = entry_count.max(1) as f32;
-    if multi {
+    if cols > 1 {
+        let row_h = if multi {
+            (style.legend_pt * 1.45).max(10.5)
+        } else {
+            (style.legend_pt * 1.75).max(12.0)
+        };
+        let max_chars = max_chars.max(4.0);
+        let glyph = if multi { 26.0 } else { 36.0 };
+        let col_w = (max_chars * style.legend_pt * 0.62 + glyph).max(72.0);
+        let rows = (entry_count.max(1) as f32 / cols as f32).ceil();
+        let pad_x = if multi { 12.0 } else { 20.0 };
+        let pad_y = if multi { 6.0 } else { 12.0 };
+        (
+            (col_w * cols as f32 + pad_x).max(72.0),
+            (rows * row_h + pad_y).max(18.0),
+            row_h,
+        )
+    } else if multi {
         let row_h = (style.legend_pt * 1.45).max(10.5);
         let max_chars = max_chars.max(4.0);
         let w = (max_chars * style.legend_pt * 0.62 + 34.0).max(72.0);
@@ -411,6 +627,50 @@ pub fn legend_metrics(
         let h = (entries * row_h + 12.0).max(34.0);
         (w, h, row_h)
     }
+}
+
+/// Split annotation text into wrapped display lines for a given pixel width.
+pub fn wrap_annotation_lines(text: &str, size: f32, max_width: f32, wrap: bool) -> Vec<String> {
+    let rendered = crate::math::render_math(text);
+    let char_w = (size * 0.62).max(3.0);
+    let max_chars = ((max_width / char_w).floor() as usize).max(6);
+    let mut lines: Vec<String> = Vec::new();
+    for raw_line in rendered.split('\n') {
+        if !wrap || raw_line.chars().count() <= max_chars {
+            lines.push(raw_line.to_string());
+            continue;
+        }
+        let mut current = String::new();
+        for word in raw_line.split_whitespace() {
+            if current.is_empty() {
+                if word.chars().count() <= max_chars {
+                    current.push_str(word);
+                } else {
+                    let mut chunk = String::new();
+                    for ch in word.chars() {
+                        chunk.push(ch);
+                        if chunk.chars().count() >= max_chars {
+                            lines.push(std::mem::take(&mut chunk));
+                        }
+                    }
+                    current = chunk;
+                }
+            } else if current.chars().count() + 1 + word.chars().count() <= max_chars {
+                current.push(' ');
+                current.push_str(word);
+            } else {
+                lines.push(std::mem::take(&mut current));
+                current.push_str(word);
+            }
+        }
+        if !current.is_empty() {
+            lines.push(current);
+        }
+    }
+    if lines.is_empty() {
+        lines.push(String::new());
+    }
+    lines
 }
 
 pub fn annotation_box_size(fig: &Figure) -> (f32, f32) {
@@ -516,75 +776,104 @@ fn place_legend(
     plot: &Rect,
     multi: bool,
     size: (f32, f32),
-    points: &[(f32, f32)],
+    full_size: (f32, f32),
+    points_all: &[(f32, f32)],
+    anchor: &str,
+    layer_legend_x: Option<f64>,
+    layer_legend_y: Option<f64>,
     sx: f32,
     sy: f32,
     outside: &[Rect],
     blockers: &[Rect],
 ) -> Rect {
     let (w, h) = size;
+    let (fw, fh) = full_size;
     let pad_x = 6.0 * sx;
     let pad_y = 6.0 * sy;
-    let corners = [
-        Rect::new(plot.right() - w - pad_x, plot.y + pad_y, w, h),
-        Rect::new(plot.x + pad_x, plot.y + pad_y, w, h),
-        Rect::new(plot.right() - w - pad_x, plot.bottom() - h - pad_y, w, h),
-        Rect::new(plot.x + pad_x, plot.bottom() - h - pad_y, w, h),
-        Rect::new(plot.x + (plot.w - w) * 0.5, plot.y + pad_y, w, h),
-        Rect::new(plot.x + (plot.w - w) * 0.5, plot.bottom() - h - pad_y, w, h),
-    ];
-    if !multi {
-        let desired = Rect::new(
-            (fig.legend_x as f32 * sx).max(0.0),
-            (fig.legend_y as f32 * sy).max(0.0),
-            w,
-            h,
-        );
-        let inside = desired.x >= plot.x - 0.01
-            && desired.right() <= plot.right() + 0.01
-            && desired.y >= plot.y - 0.01
-            && desired.bottom() <= plot.bottom() + 0.01;
-        let clamped = clamp_rect_into(desired, plot);
-        if inside && rect_point_overlap(&clamped, points) <= 2 {
-            return clamped;
-        }
-        let score_of = |rect: &Rect| {
-            rect_point_overlap(rect, points) * 100
-                + blockers.iter().filter(|b| rect.intersects(b)).count() * 1000
+    let corner_rect = |index: usize, cw: f32, ch: f32| -> Rect {
+        let rect = match index {
+            0 => Rect::new(plot.right() - cw - pad_x, plot.y + pad_y, cw, ch), // tr
+            1 => Rect::new(plot.x + pad_x, plot.y + pad_y, cw, ch),            // tl
+            2 => Rect::new(
+                plot.right() - cw - pad_x,
+                plot.bottom() - ch - pad_y,
+                cw,
+                ch,
+            ), // br
+            3 => Rect::new(plot.x + pad_x, plot.bottom() - ch - pad_y, cw, ch), // bl
+            4 => Rect::new(plot.x + (plot.w - cw) * 0.5, plot.y + pad_y, cw, ch), // tc
+            _ => Rect::new(
+                plot.x + (plot.w - cw) * 0.5,
+                plot.bottom() - ch - pad_y,
+                cw,
+                ch,
+            ), // bc
         };
-        let mut best = clamp_rect_into(corners[0], plot);
-        let mut best_score = score_of(&best);
-        for candidate in corners.iter().skip(1) {
-            let candidate = clamp_rect_into(*candidate, plot);
-            let score = score_of(&candidate);
-            if score < best_score {
-                best = candidate;
-                best_score = score;
-            }
-        }
-        if score_of(&clamped) < best_score {
-            return clamped;
-        }
-        return best;
-    }
-    let score_of = |rect: &Rect| {
-        rect_point_overlap(rect, points) * 100
+        clamp_rect_into(rect, plot)
+    };
+    let score_of = |rect: &Rect, pts: &[(f32, f32)]| -> usize {
+        rect_point_overlap(rect, pts) * 100
             + blockers.iter().filter(|b| rect.intersects(b)).count() * 1000
     };
-    let mut best = clamp_rect_into(corners[0], plot);
-    let mut best_score = score_of(&best);
-    for candidate in corners.iter().skip(1) {
-        let candidate = clamp_rect_into(*candidate, plot);
-        let score = score_of(&candidate);
-        if score < best_score {
-            best = candidate;
-            best_score = score;
+    let best_anchor = || -> usize {
+        let mut best = 0usize;
+        let mut best_score = usize::MAX;
+        for idx in 0..6 {
+            let candidate = corner_rect(idx, fw.max(w), fh.max(h));
+            let score = score_of(&candidate, points_all);
+            if score < best_score {
+                best = idx;
+                best_score = score;
+                if score == 0 {
+                    break;
+                }
+            }
         }
+        best
+    };
+    if multi {
+        if anchor.eq_ignore_ascii_case("outside") && !outside.is_empty() {
+            return outside[0];
+        }
+        if let (Some(lx), Some(ly)) = (layer_legend_x, layer_legend_y) {
+            let desired = Rect::new((lx as f32 * sx).max(0.0), (ly as f32 * sy).max(0.0), w, h);
+            return clamp_rect_into(desired, plot);
+        }
+        let fixed = match anchor.to_ascii_lowercase().as_str() {
+            "tr" => Some(0usize),
+            "tl" => Some(1),
+            "br" => Some(2),
+            "bl" => Some(3),
+            "tc" => Some(4),
+            "bc" => Some(5),
+            _ => None,
+        };
+        if let Some(idx) = fixed {
+            return corner_rect(idx, w, h);
+        }
+        return corner_rect(best_anchor(), w, h);
     }
-    if best_score == 0 {
-        return best;
+    // Single-panel legacy: fig.legend_x/y is a draggable absolute position.
+    let desired = Rect::new(
+        (fig.legend_x as f32 * sx).max(0.0),
+        (fig.legend_y as f32 * sy).max(0.0),
+        w,
+        h,
+    );
+    let inside = desired.x >= plot.x - 0.01
+        && desired.right() <= plot.right() + 0.01
+        && desired.y >= plot.y - 0.01
+        && desired.bottom() <= plot.bottom() + 0.01;
+    let clamped = clamp_rect_into(desired, plot);
+    if inside && rect_point_overlap(&clamped, points_all) <= 2 {
+        return clamped;
     }
-    outside.first().copied().unwrap_or(best)
+    let idx = best_anchor();
+    let best = corner_rect(idx, w, h);
+    if score_of(&clamped, points_all) < score_of(&best, points_all) {
+        return clamped;
+    }
+    best
 }
 
 fn place_refline_label(
@@ -722,96 +1011,138 @@ impl FigureLayout {
         };
         let multi = uses_panels(fig);
         let panel_count = if multi { fig.panels.len() } else { 1 };
+        let kind = fig.graph_type.trim().to_ascii_lowercase();
+        let explicit_grid = kind == "grid"
+            && fig
+                .panels
+                .iter()
+                .any(|p| p.grid_row != 0 || p.grid_col != 0 || p.row_span > 1 || p.col_span > 1);
+        let mut declared_rows = fig.layout_rows.max(1) as usize;
+        let mut declared_cols = fig.layout_cols.max(1) as usize;
+        if kind == "grid" {
+            for panel in &fig.panels {
+                let rs = panel.row_span.max(1) as usize;
+                let cs = panel.col_span.max(1) as usize;
+                declared_rows = declared_rows.max(panel.grid_row as usize + rs);
+                declared_cols = declared_cols.max(panel.grid_col as usize + cs);
+            }
+        }
         let (rows, cols) = if multi {
-            let kind = fig.graph_type.trim().to_ascii_lowercase();
             match kind.as_str() {
-                "stack" => (panel_count, 1),
-                "x-twin" => (1, panel_count),
-                _ => {
-                    let r = fig.layout_rows.max(1) as usize;
-                    let c = fig.layout_cols.max(1) as usize;
-                    (r.max(1), c.max(1))
-                }
+                "stack" => (panel_count.max(1), 1),
+                "x-twin" => (1, panel_count.max(1)),
+                _ => (declared_rows.max(1), declared_cols.max(1)),
             }
         } else {
             (1, 1)
         };
+        let mut placements: Vec<(usize, usize, usize, usize)> = Vec::with_capacity(panel_count);
+        for index in 0..panel_count {
+            let placement = if !multi {
+                (0, 0, 1, 1)
+            } else if kind == "stack" {
+                (index, 0, 1, 1)
+            } else if kind == "x-twin" {
+                (0, index, 1, 1)
+            } else if kind == "grid" && explicit_grid {
+                if let Some(panel) = fig.panels.get(index) {
+                    let row = (panel.grid_row as usize).min(rows.saturating_sub(1));
+                    let col = (panel.grid_col as usize).min(cols.saturating_sub(1));
+                    let row_span = (panel.row_span.max(1) as usize).min(rows.saturating_sub(row));
+                    let col_span = (panel.col_span.max(1) as usize).min(cols.saturating_sub(col));
+                    (row, col, row_span.max(1), col_span.max(1))
+                } else {
+                    (0, 0, 1, 1)
+                }
+            } else {
+                (
+                    (index / cols.max(1)).min(rows.saturating_sub(1)),
+                    index % cols.max(1),
+                    1,
+                    1,
+                )
+            };
+            placements.push(placement);
+        }
         // Panel gaps are percentages of a cell, matching the Python layout.
         let gap_x_pct = ((fig.panel_gap_x.max(0.0) as f32) / 100.0).min(0.9);
         let gap_y_pct = ((fig.panel_gap_y.max(0.0) as f32) / 100.0).min(0.9);
-        let base_cell_w = if cols > 1 {
-            ((area.w - gap_x_pct * area.w * (cols as f32 - 1.0) / cols as f32) / cols as f32)
-                .max(24.0)
-        } else {
-            area.w
-        };
-        let base_cell_h = if rows > 1 {
-            ((area.h - gap_y_pct * area.h * (rows as f32 - 1.0) / rows as f32) / rows as f32)
-                .max(24.0)
-        } else {
-            area.h
-        };
-        let gap_x = if cols > 1 {
-            gap_x_pct * base_cell_w
+        let inner_left = if cols > 1 { COL_GUTTER_BASE * sx } else { 0.0 };
+        let inner_bottom = if rows > 1 { ROW_GUTTER_BASE * sy } else { 0.0 };
+        let small_row_gap = if rows > 1 {
+            SMALL_ROW_GAP_BASE * sy
         } else {
             0.0
         };
-        let gap_y = if rows > 1 {
-            gap_y_pct * base_cell_h
-        } else {
-            0.0
+        let panel_show_x_axis = |idx: usize| -> bool {
+            fig.panels
+                .get(idx)
+                .map(|p| p.show_x_axis)
+                .unwrap_or(fig.show_x_axis)
         };
-        // Reserve a gutter only *between* tiles for the neighbouring panel's
-        // Y ticks/label (columns > 0) and X ticks/label (rows > 0). The outer
-        // paper margins already hold the first column/row labels, so applying
-        // the gutter to every tile wasted a large fraction of small grids.
-        let inner_left = if cols > 1 { 68.0 * sx } else { 0.0 };
-        let inner_bottom = if rows > 1 { 40.0 * sy } else { 0.0 };
-        let small_row_gap = if rows > 1 { 18.0 * sy } else { 0.0 };
-        let row_has_x_axis: Vec<bool> = (0..rows)
-            .map(|row| {
-                (0..cols).any(|col| {
-                    let idx = row * cols + col;
-                    if idx >= panel_count {
-                        return false;
-                    }
-                    fig.panels
-                        .get(idx)
-                        .map(|p| p.show_x_axis)
-                        .unwrap_or(fig.show_x_axis)
-                })
+        let panel_show_y_axis = |idx: usize| -> bool {
+            fig.panels
+                .get(idx)
+                .map(|p| p.show_y_axis)
+                .unwrap_or(fig.show_y_axis)
+        };
+        let col_gutters: Vec<f32> = (0..cols.saturating_sub(1))
+            .map(|boundary| {
+                let right_col = boundary + 1;
+                let needs = placements
+                    .iter()
+                    .enumerate()
+                    .any(|(idx, &(_, col, _, _))| col == right_col && panel_show_y_axis(idx));
+                if needs { inner_left } else { 0.0 }
             })
             .collect();
         let row_gutters: Vec<f32> = (0..rows.saturating_sub(1))
-            .map(|row| {
-                if row_has_x_axis.get(row).copied().unwrap_or(true) {
-                    inner_bottom
-                } else {
-                    small_row_gap
-                }
+            .map(|boundary| {
+                let needs_x = placements
+                    .iter()
+                    .enumerate()
+                    .any(|(idx, &(row, _, row_span, _))| {
+                        row + row_span.saturating_sub(1) == boundary && panel_show_x_axis(idx)
+                    });
+                if needs_x { inner_bottom } else { small_row_gap }
             })
             .collect();
+        let total_col_gutters: f32 = col_gutters.iter().sum();
         let total_row_gutters: f32 = row_gutters.iter().sum();
         let plot_w = if cols > 1 {
-            let usable =
-                (area.w - gap_x * (cols as f32 - 1.0) - inner_left * (cols as f32 - 1.0)).max(60.0);
-            (usable / cols as f32).max(24.0)
+            let denom = cols as f32 + gap_x_pct * (cols as f32 - 1.0);
+            ((area.w - total_col_gutters) / denom.max(0.1)).max(24.0)
         } else {
             area.w
         };
         let plot_h = if rows > 1 {
-            let usable = (area.h - gap_y * (rows as f32 - 1.0) - total_row_gutters).max(60.0);
-            (usable / rows as f32).max(24.0)
+            let denom = rows as f32 + gap_y_pct * (rows as f32 - 1.0);
+            ((area.h - total_row_gutters) / denom.max(0.1)).max(24.0)
         } else {
             area.h
         };
-        let mut row_tops: Vec<f32> = Vec::with_capacity(rows);
-        let mut next_row_top = area.y;
-        for row in 0..rows {
-            row_tops.push(next_row_top);
-            let gutter = row_gutters.get(row).copied().unwrap_or(0.0);
-            next_row_top += plot_h + gutter + gap_y;
+        let gap_x = if cols > 1 { gap_x_pct * plot_w } else { 0.0 };
+        let gap_y = if rows > 1 { gap_y_pct * plot_h } else { 0.0 };
+        let mut cell_x0 = Vec::with_capacity(cols);
+        let mut cell_x1 = Vec::with_capacity(cols);
+        let mut cursor_x = area.x;
+        for col in 0..cols {
+            cell_x0.push(cursor_x);
+            let x1 = cursor_x + plot_w;
+            cell_x1.push(x1);
+            cursor_x = x1 + gap_x + col_gutters.get(col).copied().unwrap_or(0.0);
         }
+        let mut cell_y0 = Vec::with_capacity(rows);
+        let mut cell_y1 = Vec::with_capacity(rows);
+        let mut cursor_y = area.y;
+        for row in 0..rows {
+            cell_y0.push(cursor_y);
+            let y1 = cursor_y + plot_h;
+            cell_y1.push(y1);
+            cursor_y = y1 + gap_y + row_gutters.get(row).copied().unwrap_or(0.0);
+        }
+        let _ = (cell_x0.len(), cell_y0.len());
+
         let mut panels: Vec<PanelLayout> = Vec::with_capacity(panel_count);
         for index in 0..panel_count {
             let meta = fig.panels.get(index);
@@ -867,21 +1198,44 @@ impl FigureLayout {
                         fig.show_y_axis,
                     )
                 };
-            let (row, col) = if multi {
-                ((index / cols).min(rows - 1), index % cols)
-            } else {
-                (0, 0)
-            };
-            let mut plot = if multi {
-                Rect::new(
-                    area.x + col as f32 * (plot_w + inner_left + gap_x),
-                    row_tops.get(row).copied().unwrap_or(area.y),
-                    plot_w,
-                    plot_h,
-                )
+            let (row, col, row_span, col_span) =
+                placements.get(index).copied().unwrap_or((0, 0, 1, 1));
+            let base_plot = if multi {
+                let col_end = (col + col_span).min(cols).max(col + 1);
+                let row_end = (row + row_span).min(rows).max(row + 1);
+                let x = cell_x0.get(col).copied().unwrap_or(area.x);
+                let y = cell_y0.get(row).copied().unwrap_or(area.y);
+                let w = (cell_x1.get(col_end - 1).copied().unwrap_or(area.right()) - x).max(10.0);
+                let h = (cell_y1.get(row_end - 1).copied().unwrap_or(area.bottom()) - y).max(10.0);
+                Rect::new(x, y, w, h)
             } else {
                 area
             };
+            let panel_title_text = meta.map(|p| p.title.clone()).unwrap_or_default();
+            let panel_subtitle_text = meta.map(|p| p.subtitle.clone()).unwrap_or_default();
+            let title_em = style.label_pt.max(6.0);
+            let raw_title_h = if !panel_title_text.trim().is_empty() {
+                title_em * 1.2 + 2.0
+            } else {
+                0.0
+            };
+            let raw_subtitle_h = if !panel_subtitle_text.trim().is_empty() {
+                title_em * 0.9 + 1.0
+            } else {
+                0.0
+            };
+            let header_budget = (base_plot.h - MIN_PANEL_PLOT_H).max(0.0);
+            let title_h = raw_title_h.min(header_budget);
+            let subtitle_h = raw_subtitle_h.min((header_budget - title_h).max(0.0));
+            let title_rect = Rect::new(base_plot.x, base_plot.y, base_plot.w, title_h);
+            let subtitle_rect =
+                Rect::new(base_plot.x, base_plot.y + title_h, base_plot.w, subtitle_h);
+            let mut plot = Rect::new(
+                base_plot.x,
+                base_plot.y + title_h + subtitle_h,
+                base_plot.w,
+                (base_plot.h - title_h - subtitle_h).max(10.0),
+            );
             let mut has_colorbar = false;
             let mut colorbar_range = [0.0, 1.0];
             let mut colorbar_cmap = "viridis".to_string();
@@ -923,20 +1277,62 @@ impl FigureLayout {
             let x_log = x_scale.eq_ignore_ascii_case("log");
             let y_log = y_scale.eq_ignore_ascii_case("log");
             let y2_log = y_scale.eq_ignore_ascii_case("log");
-            let x_ticks = if x_log {
-                log_ticks(x_range[0], x_range[1], x_target)
+            let panel_x_target = if fig.x_tick_count > 0 {
+                x_target
+            } else {
+                ((plot.w / (style.tick_pt.max(5.0) * 3.1)).floor() as usize).clamp(2, x_target)
+            };
+            let panel_y_target = if fig.y_tick_count > 0 {
+                y_target
+            } else {
+                ((plot.h / (style.tick_pt.max(5.0) * 2.5)).floor() as usize).clamp(2, y_target)
+            };
+            let mut x_ticks = if x_log {
+                log_ticks(x_range[0], x_range[1], panel_x_target)
             } else if fig.x_tick_count > 0 {
-                explicit_ticks(x_range[0], x_range[1], x_target)
+                explicit_ticks(x_range[0], x_range[1], panel_x_target)
             } else {
-                nice_ticks(x_range[0], x_range[1], x_target)
+                nice_ticks(x_range[0], x_range[1], panel_x_target)
             };
-            let y_ticks = if y_log {
-                log_ticks(y_range[0], y_range[1], y_target)
+            let mut y_ticks = if y_log {
+                log_ticks(y_range[0], y_range[1], panel_y_target)
             } else if fig.y_tick_count > 0 {
-                explicit_ticks(y_range[0], y_range[1], y_target)
+                explicit_ticks(y_range[0], y_range[1], panel_y_target)
             } else {
-                nice_ticks(y_range[0], y_range[1], y_target)
+                nice_ticks(y_range[0], y_range[1], panel_y_target)
             };
+            if let Some(panel_meta) = meta {
+                if !panel_meta.x_tick_labels.is_empty() {
+                    x_ticks = panel_meta
+                        .x_tick_labels
+                        .iter()
+                        .enumerate()
+                        .map(|(i, label)| {
+                            let value = panel_meta
+                                .x_tick_positions
+                                .get(i)
+                                .copied()
+                                .unwrap_or((i + 1) as f64);
+                            (value, label.clone())
+                        })
+                        .collect();
+                }
+                if !panel_meta.y_tick_labels.is_empty() {
+                    y_ticks = panel_meta
+                        .y_tick_labels
+                        .iter()
+                        .enumerate()
+                        .map(|(i, label)| {
+                            let value = panel_meta
+                                .y_tick_positions
+                                .get(i)
+                                .copied()
+                                .unwrap_or((i + 1) as f64);
+                            (value, label.clone())
+                        })
+                        .collect();
+                }
+            }
             let y2_ticks = if y2_log {
                 log_ticks(y2_range[0], y2_range[1], y_target)
             } else if fig.y_tick_count > 0 {
@@ -982,8 +1378,25 @@ impl FigureLayout {
                 .iter()
                 .filter(|p| !p.hidden && (!multi || p.panel as usize == index))
                 .collect();
+            let panel_plots_all: Vec<&Plot> = fig
+                .plots
+                .iter()
+                .filter(|p| !multi || p.panel as usize == index)
+                .collect();
             let mut seen = HashSet::new();
             let mut legend_names: Vec<String> = Vec::new();
+            let mut all_legend_names: Vec<String> = Vec::new();
+            let mut seen_all = HashSet::new();
+            for plot_spec in &panel_plots_all {
+                let name = if plot_spec.legend.trim().is_empty() {
+                    plot_spec.name.clone()
+                } else {
+                    plot_spec.legend.clone()
+                };
+                if !name.trim().is_empty() && seen_all.insert(name.clone()) {
+                    all_legend_names.push(name);
+                }
+            }
             for plot_spec in &panel_plots {
                 let name = if plot_spec.legend.trim().is_empty() {
                     plot_spec.name.clone()
@@ -999,14 +1412,33 @@ impl FigureLayout {
             } else {
                 fig.show_legend
             };
+            let legend_cols = meta.map(|p| p.legend_cols.max(1)).unwrap_or(1);
             let legend_max_chars = legend_names
                 .iter()
                 .map(|name| crate::math::render_math(name).chars().count() as f32)
                 .fold(0.0_f32, f32::max);
-            let (legend_w, legend_h, _) =
-                legend_metrics(&style, legend_names.len(), legend_max_chars, multi);
+            let full_max_chars = all_legend_names
+                .iter()
+                .map(|name| crate::math::render_math(name).chars().count() as f32)
+                .fold(0.0_f32, f32::max);
+            let (legend_w, legend_h, _) = legend_metrics_cols(
+                &style,
+                legend_names.len(),
+                legend_max_chars,
+                multi,
+                legend_cols,
+            );
+            let (full_w, full_h, _) = legend_metrics_cols(
+                &style,
+                all_legend_names.len(),
+                full_max_chars,
+                multi,
+                legend_cols,
+            );
             let data_points =
                 sample_panel_points(&panel_plots, &plot, x_range, y_range, x_log, y_log);
+            let all_points =
+                sample_panel_points(&panel_plots_all, &plot, x_range, y_range, x_log, y_log);
             let effective_reflines = if multi {
                 meta.map(|p| p.reflines.as_slice())
                     .unwrap_or(fig.reflines.as_slice())
@@ -1081,12 +1513,29 @@ impl FigureLayout {
                     }
                 }
             }
+            let legend_anchor = meta
+                .map(|p| p.legend_anchor.clone())
+                .unwrap_or_else(|| "auto".to_string());
+            let layer_legend_x = if multi {
+                meta.and_then(|p| p.legend_x)
+            } else {
+                None
+            };
+            let layer_legend_y = if multi {
+                meta.and_then(|p| p.legend_y)
+            } else {
+                None
+            };
             let legend = place_legend(
                 fig,
                 &plot,
                 multi,
                 (legend_w * sx, legend_h * sy),
-                &data_points,
+                (full_w * sx, full_h * sy),
+                &all_points,
+                &legend_anchor,
+                layer_legend_x,
+                layer_legend_y,
                 sx,
                 sy,
                 &outside_candidates,
@@ -1143,10 +1592,16 @@ impl FigureLayout {
             }
             panels.push(PanelLayout {
                 plot,
+                title: panel_title_text,
+                subtitle: panel_subtitle_text,
+                title_rect,
+                subtitle_rect,
                 x_label,
                 y_label,
                 y2_label,
                 legend,
+                legend_cols,
+                panel_index: index,
                 x_range,
                 y_range,
                 y2_range,
@@ -1184,42 +1639,105 @@ impl FigureLayout {
         let colorbar_range = first.colorbar_range;
         let colorbar_cmap = first.colorbar_cmap.clone();
         let colorbar_label = first.colorbar_label.clone();
-        let (aw, ah) = annotation_box_size(fig);
-        let (ax, ay) = map_data(fig, &plot, fig.annotation.x, fig.annotation.y);
-        let base_annotation = Rect::new(ax - aw * 0.5, ay - ah * 0.5, aw, ah);
-        let first_show_legend = if multi {
-            fig.panels
-                .first()
-                .map(|p| p.show_legend)
-                .unwrap_or(fig.show_legend)
+        let mut annotations_layout: Vec<AnnotationLayout> = Vec::new();
+        let palette: Vec<(usize, &gm_bridge::Annotation)> = if fig.annotations.is_empty() {
+            if fig.annotation.text.trim().is_empty() {
+                Vec::new()
+            } else {
+                vec![(usize::MAX, &fig.annotation)]
+            }
         } else {
-            fig.show_legend
+            fig.annotations.iter().enumerate().collect()
         };
-        let first_plots: Vec<&Plot> = fig
-            .plots
-            .iter()
-            .filter(|p| !p.hidden && (!multi || p.panel == 0))
-            .collect();
-        let first_points = sample_panel_points(
-            &first_plots,
-            &first.plot,
-            first.x_range,
-            first.y_range,
-            first.x_log,
-            first.y_log,
-        );
-        let mut ann_occupied: Vec<Rect> = Vec::new();
-        if first_show_legend {
-            ann_occupied.push(first.legend);
+        for (source_index, ann) in palette {
+            if ann.text.trim().is_empty() {
+                continue;
+            }
+            let ann_panel = if multi {
+                (ann.panel as usize).min(panels.len().saturating_sub(1))
+            } else {
+                0
+            };
+            let panel = &panels[ann_panel];
+            let size = ann.size.max(4.0) as f32;
+            let wrap = ann.wrap;
+            let lines =
+                wrap_annotation_lines(&ann.text, size, (panel.plot.w * 0.86).max(48.0), wrap);
+            let max_chars = lines
+                .iter()
+                .map(|l| l.chars().count() as f32)
+                .fold(1.0_f32, f32::max);
+            let pad = if ann.background.trim().is_empty() {
+                2.0
+            } else {
+                5.0
+            };
+            let aw = (max_chars * size * 0.62 + pad * 2.0).max(40.0);
+            let ah = (lines.len() as f32 * size * 1.30 + pad * 2.0).max(18.0);
+            let (px, py) = panel.map(ann.x, ann.y);
+            let base = Rect::new(px - aw * 0.5, py - ah * 0.5, aw, ah);
+            let mut occupied: Vec<Rect> = Vec::new();
+            if (multi
+                && fig
+                    .panels
+                    .get(ann_panel)
+                    .map(|p| p.show_legend)
+                    .unwrap_or(fig.show_legend))
+                || (!multi && fig.show_legend)
+            {
+                occupied.push(panel.legend);
+            }
+            if panel.has_colorbar {
+                occupied.push(panel.colorbar);
+            }
+            for label in &panel.refline_labels {
+                occupied.push(label.rect);
+            }
+            let ann_plots: Vec<&Plot> = fig
+                .plots
+                .iter()
+                .filter(|p| !p.hidden && (!multi || p.panel as usize == ann_panel))
+                .collect();
+            let pts = sample_panel_points(
+                &ann_plots,
+                &panel.plot,
+                panel.x_range,
+                panel.y_range,
+                panel.x_log,
+                panel.y_log,
+            );
+            let rect = place_annotation(base, &panel.plot, &occupied, &pts);
+            let leader_point = if ann.leader {
+                let lx = if ann.leader_x == 0.0 && ann.leader_y == 0.0 {
+                    ann.x
+                } else {
+                    ann.leader_x
+                };
+                let ly = if ann.leader_x == 0.0 && ann.leader_y == 0.0 {
+                    ann.y
+                } else {
+                    ann.leader_y
+                };
+                Some(panel.map(lx, ly))
+            } else {
+                None
+            };
+            annotations_layout.push(AnnotationLayout {
+                source_index,
+                panel: ann_panel,
+                rect,
+                lines,
+                leader_point,
+            });
         }
-        if first.has_colorbar {
-            ann_occupied.push(first.colorbar);
-        }
-        for label in &first.refline_labels {
-            ann_occupied.push(label.rect);
-        }
-        let annotation =
-            place_annotation(base_annotation, &first.plot, &ann_occupied, &first_points);
+        let annotation = annotations_layout
+            .first()
+            .map(|a| a.rect)
+            .unwrap_or_else(|| {
+                let (ax, ay) = map_data(fig, &plot, fig.annotation.x, fig.annotation.y);
+                let (aw, ah) = annotation_box_size(fig);
+                Rect::new(ax - aw * 0.5, ay - ah * 0.5, aw, ah)
+            });
         let legend = first.legend;
         let (hx, hy) = map_data(fig, &plot, fig.hover.x, fig.hover.y);
         Self {
@@ -1261,6 +1779,7 @@ impl FigureLayout {
             colorbar_cmap,
             colorbar_label,
             panels,
+            annotations: annotations_layout,
         }
     }
 
@@ -1276,6 +1795,17 @@ impl FigureLayout {
         out.subtitle = r(self.subtitle);
         out.legend = r(self.legend);
         out.annotation = r(self.annotation);
+        out.annotations = self
+            .annotations
+            .iter()
+            .map(|ann| AnnotationLayout {
+                source_index: ann.source_index,
+                panel: ann.panel,
+                rect: r(ann.rect),
+                lines: ann.lines.clone(),
+                leader_point: ann.leader_point.map(|(x, y)| (x * z, y * z)),
+            })
+            .collect();
         out.hover_point = (self.hover_point.0 * z, self.hover_point.1 * z);
         out.hover_x_badge = r(self.hover_x_badge);
         out.hover_y_badge = r(self.hover_y_badge);
@@ -1805,11 +2335,17 @@ mod tests {
                     axis: "h".into(),
                     value: 8.5,
                     label: format!("peak {}", index + 1),
+                    color: String::new(),
+                    width: 1.5,
+                    line_style: "dash".into(),
                 },
                 gm_bridge::RefLine {
                     axis: "v".into(),
                     value: 8.8,
                     label: format!("cutoff {}", index + 1),
+                    color: String::new(),
+                    width: 1.5,
+                    line_style: "dash".into(),
                 },
             ];
         }

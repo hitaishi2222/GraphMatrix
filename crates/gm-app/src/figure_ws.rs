@@ -7,6 +7,7 @@ use gpui::{
     AnyElement, Div, FontWeight, Hsla, IntoElement, MouseButton, ParentElement, SharedString,
     Stateful, Styled, div, relative, rgb,
 };
+use gpui_component::scroll::ScrollableElement;
 use std::rc::Rc;
 
 use gm_bridge::{Figure, Plot};
@@ -170,7 +171,7 @@ fn toggle_btn(
 
 fn field_row(label: &'static str, control: impl IntoElement, th: Theme) -> Div {
     div()
-        .h(px(28.0))
+        .min_h(px(28.0))
         .w_full()
         .flex()
         .flex_row()
@@ -1019,6 +1020,248 @@ impl GraphMatrixApp {
                     th,
                     cx,
                 ));
+            // Span-grid spot selector: click a start spot then an end spot to
+            // allot a filled rectangle to the active panel.
+            let grid_rows = fig.layout_rows.max(1) as usize;
+            let grid_cols = fig.layout_cols.max(1) as usize;
+            let explicit_grid = fig
+                .panels
+                .iter()
+                .any(|p| p.grid_row != 0 || p.grid_col != 0 || p.row_span > 1 || p.col_span > 1);
+            let placement_for = |idx: usize, panel: &gm_bridge::FigurePanel| {
+                if explicit_grid {
+                    (
+                        panel.grid_row as usize,
+                        panel.grid_col as usize,
+                        panel.row_span.max(1) as usize,
+                        panel.col_span.max(1) as usize,
+                    )
+                } else {
+                    (
+                        (idx / grid_cols.max(1)).min(grid_rows.saturating_sub(1)),
+                        idx % grid_cols.max(1),
+                        1usize,
+                        1usize,
+                    )
+                }
+            };
+            let panel_total = fig.panels.len().max(fig.layer_count as usize).max(1);
+            let active_idx = self.active_panel.min(panel_total - 1);
+            let active_placement = fig
+                .panels
+                .get(active_idx)
+                .map(|p| placement_for(active_idx, p))
+                .unwrap_or((0, 0, 1, 1));
+            let cell_px = (132.0 / grid_cols.max(1) as f32).clamp(10.0, 24.0);
+            let gap_px = 3.0_f32;
+            let mut grid_map = div().flex().flex_col().gap(px(gap_px)).flex_none();
+            for r in 0..grid_rows {
+                let mut row_el = div().flex().flex_row().gap(px(gap_px));
+                for c in 0..grid_cols {
+                    let spot = r * grid_cols + c + 1;
+                    let (ar, ac, ars, acs) = active_placement;
+                    let in_active = r >= ar && r < ar + ars && c >= ac && c < ac + acs;
+                    let pending = self.grid_anchor == Some((r, c));
+                    // Only the selected plot's occupied rectangle is highlighted;
+                    // other cells stay neutral so the selection rectangle is clear.
+                    let bg = if in_active {
+                        th.accent_soft()
+                    } else {
+                        th.bg_input()
+                    };
+                    let border = if pending {
+                        th.accent()
+                    } else if in_active {
+                        th.accent_border()
+                    } else {
+                        th.border_subtle()
+                    };
+                    let text_color = if in_active {
+                        th.accent_text()
+                    } else {
+                        th.text_tertiary()
+                    };
+                    let cell = div()
+                        .id(SharedString::from(format!("grid-spot-{}", spot)))
+                        .size(px(cell_px))
+                        .rounded(px(4.0))
+                        .border_1()
+                        .border_color(border)
+                        .bg(bg)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .font_family(FONT_MONO)
+                        .text_size(px(8.5))
+                        .text_color(text_color)
+                        .on_click(on_ui(cx, format!("fig.gridspot:{}", spot)))
+                        .child(format!("{spot}"));
+                    row_el = row_el.child(cell);
+                }
+                grid_map = grid_map.child(row_el);
+            }
+            // Plot selection to the right of the grid, using the same P-chip
+            // design as the panel selector but arranged as a grid.
+            let mut plot_list = div()
+                .flex_1()
+                .min_w(px(0.0))
+                .grid()
+                .grid_cols(3)
+                .gap(px(4.0));
+            let mut panel_plot_totals: std::collections::HashMap<usize, usize> =
+                std::collections::HashMap::new();
+            for plot in fig.plots.iter() {
+                *panel_plot_totals.entry(plot.panel as usize).or_insert(0) += 1;
+            }
+            let mut seen_per_panel: std::collections::HashMap<usize, usize> =
+                std::collections::HashMap::new();
+            for (plot_idx, plot) in fig.plots.iter().enumerate() {
+                let panel_idx = plot.panel as usize;
+                let within = seen_per_panel.entry(panel_idx).or_insert(0);
+                let suffix = if panel_plot_totals.get(&panel_idx).copied().unwrap_or(0) > 1 {
+                    *within += 1;
+                    format!(".{}", *within)
+                } else {
+                    String::new()
+                };
+                let selected = panel_idx == active_idx;
+                let label = format!("P{}{}", panel_idx + 1, suffix);
+                let chip = div()
+                    .id(SharedString::from(format!("grid-plot-{}", plot_idx)))
+                    .cursor_pointer()
+                    .on_click(on_ui(cx, format!("fig.gridplot:{}", plot_idx)))
+                    .child(
+                        div()
+                            .h(px(22.0))
+                            .w_full()
+                            .rounded(px(5.0))
+                            .border_1()
+                            .border_color(if selected {
+                                th.accent_border()
+                            } else {
+                                th.border_subtle()
+                            })
+                            .bg(if selected {
+                                th.accent_soft()
+                            } else {
+                                th.bg_input()
+                            })
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .font_family(FONT_MONO)
+                            .text_size(px(9.5))
+                            .text_color(if selected {
+                                th.accent_text()
+                            } else {
+                                th.text_secondary()
+                            })
+                            .child(label),
+                    );
+                plot_list = plot_list.child(chip);
+            }
+            let grid_and_plots = div()
+                .w_full()
+                .flex()
+                .flex_row()
+                .items_start()
+                .gap(px(8.0))
+                .child(grid_map)
+                .child(plot_list);
+            let placement_text = format!(
+                "Panel {} → r{} c{} ({}×{}){}",
+                active_idx + 1,
+                active_placement.0 + 1,
+                active_placement.1 + 1,
+                active_placement.2,
+                active_placement.3,
+                if self.grid_anchor.is_some() {
+                    " · pick end spot"
+                } else {
+                    ""
+                }
+            );
+            let grid_title = div()
+                .h(px(20.0))
+                .w_full()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .font_family(FONT_SANS)
+                        .text_size(px(10.5))
+                        .font_weight(FontWeight(500.0))
+                        .text_color(th.text_secondary())
+                        .child("Grid placement"),
+                )
+                .child(
+                    div()
+                        .font_family(FONT_MONO)
+                        .text_size(px(9.0))
+                        .text_color(th.text_tertiary())
+                        .child(placement_text),
+                );
+            let grid_actions = div()
+                .h(px(26.0))
+                .w_full()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(6.0))
+                .child(
+                    button(
+                        "grid-add-row",
+                        "+ Row",
+                        Some("plus"),
+                        ButtonKind::Outline,
+                        th,
+                    )
+                    .flex_1()
+                    .justify_center()
+                    .on_click(on_ui(cx, "fig.grid_add_row")),
+                )
+                .child(
+                    button(
+                        "grid-add-col",
+                        "+ Col",
+                        Some("plus"),
+                        ButtonKind::Outline,
+                        th,
+                    )
+                    .flex_1()
+                    .justify_center()
+                    .on_click(on_ui(cx, "fig.grid_add_col")),
+                )
+                .child(
+                    button("grid-trim", "Trim", Some("minus"), ButtonKind::Outline, th)
+                        .flex_1()
+                        .justify_center()
+                        .on_click(on_ui(cx, "fig.grid_trim")),
+                );
+            let grid_hint = div()
+                .font_family(FONT_SANS)
+                .text_size(px(9.0))
+                .text_color(th.text_tertiary())
+                .child(if self.grid_anchor.is_some() {
+                    "Click the opposite corner spot (same spot = 1×1) to allot the region."
+                } else {
+                    "Pick a plot on the right, then click a spot — only its rectangle stays highlighted."
+                });
+            figure_fields = figure_fields.child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap(px(5.0))
+                    .pt(px(2.0))
+                    .child(grid_title)
+                    .child(grid_and_plots)
+                    .child(grid_actions)
+                    .child(grid_hint),
+            );
         }
         if matches!(layout_kind.as_str(), "stack" | "x-twin") {
             figure_fields = figure_fields.child(editable_fig_field(
@@ -1117,6 +1360,8 @@ impl GraphMatrixApp {
         let panel_y2 = panel_meta
             .map(|p| p.y2_label.clone())
             .unwrap_or_else(|| fig.y2_label.clone());
+        let panel_title_text = panel_meta.map(|p| p.title.clone()).unwrap_or_default();
+        let panel_subtitle_text = panel_meta.map(|p| p.subtitle.clone()).unwrap_or_default();
         let x_target = if has_panel_labels {
             EditTarget::PanelXLabel(active_panel)
         } else {
@@ -1133,15 +1378,10 @@ impl GraphMatrixApp {
         let y2label_focus = editing(self, &y2_target);
         let mut axes_fields = inspector_section_fields();
         if has_panel_labels {
-            let mut chips = div()
-                .h(px(26.0))
-                .w_full()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(4.0))
-                .overflow_hidden();
-            for idx in 0..panel_count.min(12) {
+            // A wrapping 6-column chip grid keeps every panel visible even
+            // when the figure has more than 6 panels.
+            let mut chips = div().w_full().grid().grid_cols(6).gap(px(4.0));
+            for idx in 0..panel_count {
                 let selected = idx == active_panel;
                 chips = chips.child(
                     div()
@@ -1151,7 +1391,7 @@ impl GraphMatrixApp {
                         .child(
                             div()
                                 .h(px(22.0))
-                                .px(px(8.0))
+                                .w_full()
                                 .rounded(px(5.0))
                                 .border_1()
                                 .border_color(if selected {
@@ -1166,6 +1406,7 @@ impl GraphMatrixApp {
                                 })
                                 .flex()
                                 .items_center()
+                                .justify_center()
                                 .font_family(FONT_MONO)
                                 .text_size(px(9.5))
                                 .text_color(if selected {
@@ -1178,6 +1419,43 @@ impl GraphMatrixApp {
                 );
             }
             axes_fields = axes_fields.child(field_row("Panel", chips, th));
+        }
+        if layout_kind == "grid" || panel_count > 1 {
+            let title_target = EditTarget::PanelTitle(active_panel);
+            let subtitle_target = EditTarget::PanelSubtitle(active_panel);
+            let title_focus = editing(self, &title_target);
+            let subtitle_focus = editing(self, &subtitle_target);
+            axes_fields = axes_fields
+                .child(field_row(
+                    "Panel title",
+                    div()
+                        .id("fig-panel-title")
+                        .cursor_pointer()
+                        .on_click(on_ui(cx, "fig.field:panel_title"))
+                        .child(boxed_input(
+                            self,
+                            edit_value(self, &title_target, panel_title_text),
+                            th,
+                            title_focus,
+                            false,
+                        )),
+                    th,
+                ))
+                .child(field_row(
+                    "Panel subtitle",
+                    div()
+                        .id("fig-panel-subtitle")
+                        .cursor_pointer()
+                        .on_click(on_ui(cx, "fig.field:panel_subtitle"))
+                        .child(boxed_input(
+                            self,
+                            edit_value(self, &subtitle_target, panel_subtitle_text),
+                            th,
+                            subtitle_focus,
+                            false,
+                        )),
+                    th,
+                ));
         }
         axes_fields = axes_fields
             .child(field_row(
@@ -1506,7 +1784,7 @@ impl GraphMatrixApp {
         // LAYERS & PLOTS section.
         let layer_count = fig.layer_count.max(fig.panels.len() as u32).max(1);
         let mut layers_fields = inspector_section_fields();
-        for layer_idx in (0..layer_count as usize).rev() {
+        for layer_idx in 0..layer_count as usize {
             let layer_plots: Vec<usize> = fig
                 .plots
                 .iter()
@@ -1514,35 +1792,112 @@ impl GraphMatrixApp {
                 .filter(|(_, p)| p.panel as usize == layer_idx)
                 .map(|(i, _)| i)
                 .collect();
+            let layer_hidden =
+                !layer_plots.is_empty() && layer_plots.iter().all(|&i| fig.plots[i].hidden);
+            let placement_badge = if fig.graph_type.eq_ignore_ascii_case("grid") {
+                let rows = fig.layout_rows.max(1) as usize;
+                let cols = fig.layout_cols.max(1) as usize;
+                let explicit = fig.panels.iter().any(|p| {
+                    p.grid_row != 0 || p.grid_col != 0 || p.row_span > 1 || p.col_span > 1
+                });
+                let (r, c, rs, cs) = if let Some(panel) = fig.panels.get(layer_idx) {
+                    if explicit {
+                        (
+                            panel.grid_row as usize,
+                            panel.grid_col as usize,
+                            panel.row_span.max(1) as usize,
+                            panel.col_span.max(1) as usize,
+                        )
+                    } else {
+                        (
+                            (layer_idx / cols.max(1)).min(rows.saturating_sub(1)),
+                            layer_idx % cols.max(1),
+                            1,
+                            1,
+                        )
+                    }
+                } else {
+                    (0, 0, 1, 1)
+                };
+                format!("r{} c{} ({}x{})", r + 1, c + 1, rs, cs)
+            } else {
+                String::new()
+            };
+            let layer_selected = self.active_panel == layer_idx;
+            let mut header = div()
+                .id(SharedString::from(format!("layer-header-{}", layer_idx)))
+                .h(px(26.0))
+                .w_full()
+                .rounded(px(5.0))
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(6.0))
+                .px(px(4.0))
+                .cursor_pointer()
+                .on_click(on_ui(cx, format!("fig.panel:{}", layer_idx)))
+                .font_family(FONT_SANS)
+                .text_size(px(10.5))
+                .font_weight(FontWeight(600.0))
+                .text_color(if layer_selected {
+                    th.accent_text()
+                } else {
+                    th.text_secondary()
+                })
+                .child(
+                    div()
+                        .id(SharedString::from(format!("fig-layer-eye-{}", layer_idx)))
+                        .cursor_pointer()
+                        .on_click(on_ui(cx, format!("fig.layer_eye:{}", layer_idx)))
+                        .child(icon(
+                            if layer_hidden { "eye-off" } else { "eye" },
+                            13.0,
+                            if layer_hidden {
+                                th.text_muted()
+                            } else {
+                                th.text_tertiary()
+                            },
+                        )),
+                )
+                .child(format!(
+                    "Panel {} · {} series",
+                    layer_idx + 1,
+                    layer_plots.len()
+                ));
+            if !placement_badge.is_empty() {
+                header = header.child(div().flex_1()).child(
+                    div()
+                        .font_family(FONT_MONO)
+                        .text_size(px(8.5))
+                        .text_color(th.text_tertiary())
+                        .child(placement_badge),
+                );
+            }
+            if layer_count > 1 {
+                header = header.child(
+                    div()
+                        .id(SharedString::from(format!("layer-delete-{}", layer_idx)))
+                        .cursor_pointer()
+                        .on_click(on_ui(cx, format!("fig.remove_layer:{}", layer_idx)))
+                        .child(icon("trash-2", 12.0, th.text_tertiary())),
+                );
+            }
+            layers_fields = layers_fields.child(header);
             if layer_plots.is_empty() {
-                let row = div()
-                    .id(SharedString::from(format!("layer-empty-{}", layer_idx)))
-                    .h(px(26.0))
-                    .w_full()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(6.0))
-                    .px(px(4.0))
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("fig-layer-eye-{}", layer_idx)))
-                            .cursor_pointer()
-                            .on_click(on_ui(cx, format!("fig.layer_eye:{}", layer_idx)))
-                            .child(icon("eye", 13.0, th.text_secondary())),
-                    )
-                    .child(div().flex_1())
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("layer-delete-{}", layer_idx)))
-                            .cursor_pointer()
-                            .on_click(on_ui(cx, format!("fig.remove_layer:{}", layer_idx)))
-                            .child(icon("trash-2", 13.0, th.text_tertiary())),
-                    );
-                layers_fields = layers_fields.child(row);
+                layers_fields = layers_fields.child(
+                    div()
+                        .h(px(22.0))
+                        .w_full()
+                        .flex()
+                        .items_center()
+                        .px(px(8.0))
+                        .font_family(FONT_SANS)
+                        .text_size(px(9.5))
+                        .text_color(th.text_tertiary())
+                        .child("No plots in this panel yet"),
+                );
                 continue;
             }
-            let layer_hidden = layer_plots.iter().all(|&i| fig.plots[i].hidden);
             for (pos, &i) in layer_plots.iter().enumerate() {
                 let plot = &fig.plots[i];
                 let color = rgb(parse_hex(&plot.color, 0x0C8C93));
@@ -1575,32 +1930,20 @@ impl GraphMatrixApp {
                         .h(px(14.0)),
                     );
                 }
-                let legend_display =
-                    edit_value(self, &EditTarget::PlotLegend(i), plot.name.clone());
+                let fallback_label = if plot.name.trim().is_empty() {
+                    format!("Series {}", pos + 1)
+                } else {
+                    plot.name.clone()
+                };
+                let legend_display = edit_value(self, &EditTarget::PlotLegend(i), fallback_label);
                 let selected_plot = self.selected_plot == Some(i);
-                let is_single_layer_plot = layer_plots.len() == 1;
-                let eye_id = if pos == 0 && is_single_layer_plot {
-                    format!("fig-layer-eye-{}", layer_idx)
-                } else {
-                    format!("plot-eye-{}", i)
-                };
-                let eye_action = if pos == 0 && is_single_layer_plot {
-                    format!("fig.layer_eye:{}", layer_idx)
-                } else {
-                    format!("fig.plot_toggle:{}", i)
-                };
-                let eye_hidden = if pos == 0 { layer_hidden } else { plot.hidden };
-                let (delete_id, delete_action) = if pos == 0 {
-                    (
-                        format!("layer-delete-{}", layer_idx),
-                        format!("fig.remove_layer:{}", layer_idx),
-                    )
-                } else {
-                    (
-                        format!("plot-delete-{}", i),
-                        format!("fig.plot_delete:{}", i),
-                    )
-                };
+                let eye_id = format!("plot-eye-{}", i);
+                let eye_action = format!("fig.plot_toggle:{}", i);
+                let eye_hidden = plot.hidden;
+                let (delete_id, delete_action) = (
+                    format!("plot-delete-{}", i),
+                    format!("fig.plot_delete:{}", i),
+                );
                 let row = div()
                     .id(SharedString::from(format!("plot-{}", i)))
                     .h(px(28.0))
@@ -2258,7 +2601,7 @@ impl GraphMatrixApp {
                     .flex_1()
                     .min_h(px(0.0))
                     .w_full()
-                    .overflow_y_scroll()
+                    .overflow_y_scrollbar()
                     .child(sections),
             )
     }

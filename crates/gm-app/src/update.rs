@@ -38,9 +38,10 @@ pub fn parse_latest_release(
         .get("tag_name")
         .and_then(Value::as_str)
         .ok_or("Release has no tag_name")?;
-    let latest = version_parts(tag).ok_or_else(|| format!("Unrecognized release version: {tag}"))?;
-    let current_parts = version_parts(current)
-        .ok_or_else(|| format!("Unrecognized current version: {current}"))?;
+    let latest =
+        version_parts(tag).ok_or_else(|| format!("Unrecognized release version: {tag}"))?;
+    let current_parts =
+        version_parts(current).ok_or_else(|| format!("Unrecognized current version: {current}"))?;
     if latest <= current_parts {
         return Ok(None);
     }
@@ -154,15 +155,21 @@ mod tests {
     #[test]
     fn compares_versions() {
         let release = |tag: &str| json!({"tag_name": tag, "html_url": "https://example.test"});
-        assert!(parse_latest_release(&release("v0.2.0"), "0.1.1", None)
-            .unwrap()
-            .is_some());
-        assert!(parse_latest_release(&release("v0.1.1"), "0.1.1", None)
-            .unwrap()
-            .is_none());
-        assert!(parse_latest_release(&release("0.1.0"), "0.1.1", None)
-            .unwrap()
-            .is_none());
+        assert!(
+            parse_latest_release(&release("v0.2.0"), "0.1.1", None)
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            parse_latest_release(&release("v0.1.1"), "0.1.1", None)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            parse_latest_release(&release("0.1.0"), "0.1.1", None)
+                .unwrap()
+                .is_none()
+        );
         assert!(parse_latest_release(&release("nightly"), "0.1.1", None).is_err());
     }
 

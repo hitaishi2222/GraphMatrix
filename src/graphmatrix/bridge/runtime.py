@@ -1907,6 +1907,8 @@ class BridgeRuntime:
                         "leader_x": 0.5,
                         "leader_y": 0.5,
                     },
+                    "annotations": [],
+                    "drawings": [],
                     "hover": {**base.get("hover", {}), "active": False},
                 }
             )
@@ -1918,10 +1920,20 @@ class BridgeRuntime:
         layout_rows = max(1, int(getattr(graph, "layout_rows", 1) or 1))
         layout_cols = max(1, int(getattr(graph, "layout_cols", 1) or 1))
         stack_line = graph_type == "stack-line"
-        multi_panel = (
+        from graphmatrix.core.grid import PanelPlacement, resolve_grid
+
+        try:
+            eff_rows, eff_cols, grid_placements = resolve_grid(graph, strict=False)
+            if graph_type == "grid":
+                layout_rows, layout_cols = eff_rows, eff_cols
+        except Exception:  # noqa: BLE001 - malformed legacy grid stays readable
+            grid_placements = [PanelPlacement(0, 0, 1, 1) for _ in range(len(layers))]
+        while len(grid_placements) < len(layers):
+            grid_placements.append(PanelPlacement(0, 0, 1, 1))
+        multi_panel = (graph_type == "grid" and layout_rows * layout_cols > 1) or (
             len(layers) > 1
             and layout_rows * layout_cols > 1
-            and graph_type in ("stack", "x-twin", "grid")
+            and graph_type in ("stack", "x-twin")
         )
         y_delta = float(getattr(graph, "y_delta", 0.0) or 0.0)
         panel_gap_x = float(getattr(graph, "panel_gap_x", 12.0) or 0.0)
@@ -2104,8 +2116,15 @@ class BridgeRuntime:
                 default_index = (panel_index if stack_line else 0) + plot_index
                 fallback_color = series_color(default_index).lstrip("#").upper()
                 color = explicit_color or fallback_color
-                raw_symbol = str(getattr(spec, "symbol", "") or "")
-                effective_symbol = (raw_symbol or "o") if style in marker_styles else ""
+                raw_symbol = str(getattr(spec, "symbol", "") or "").strip()
+                if style in marker_styles:
+                    effective_symbol = (
+                        "none"
+                        if raw_symbol.lower() in ("", "none", " ")
+                        else raw_symbol
+                    )
+                else:
+                    effective_symbol = ""
                 y_axis = (
                     "right"
                     if str(getattr(spec, "y_axis", "left") or "left") == "right"
@@ -2174,6 +2193,11 @@ class BridgeRuntime:
                         "hidden": bool(getattr(spec, "hidden", False)),
                         "fill": bool(getattr(spec, "fill", False)),
                         "fill_opacity": float(getattr(spec, "fill_opacity", 0.15)),
+                        "bar_width": getattr(spec, "bar_width", None),
+                        "bar_offset": float(getattr(spec, "bar_offset", 0.0) or 0.0),
+                        "edge_color": str(getattr(spec, "edge_color", "") or ""),
+                        "edge_width": float(getattr(spec, "edge_width", 0.0) or 0.0),
+                        "hatch": str(getattr(spec, "hatch", "") or ""),
                         "panel": panel_index,
                         "points": [
                             [float(x), float(y)]
@@ -2289,9 +2313,11 @@ class BridgeRuntime:
                     ry_range[0] = float(plot_layer.y_min)
                 if plot_layer.y_max is not None:
                     ry_range[1] = float(plot_layer.y_max)
-                if graph_type == "stack":
-                    rx = [x_min, x_max] if all_x_vals else [0.0, 1.0]
-                    # Stack shares the global X range computed from all panels.
+                if graph_type == "stack" and (
+                    plot_layer.x_min is None and plot_layer.x_max is None
+                ):
+                    # Stack shares the global X range unless a panel explicitly
+                    # pins its own limits.
                     rx = _padded_range(
                         all_x_vals,
                         (0.0, 1.0),
@@ -2321,15 +2347,50 @@ class BridgeRuntime:
             plot_layer = entry["layer"]
             rx, ry, y2r = _layer_range(entry, panel_index)
             has_y2 = bool(entry["right_y"])
+            placement = (
+                grid_placements[panel_index]
+                if panel_index < len(grid_placements)
+                else PanelPlacement(0, 0, 1, 1)
+            )
+            layer_show_x = bool(getattr(plot_layer, "show_x_axis", True))
             if multi_panel:
-                show_x_axis = not (
-                    graph_type == "stack" and panel_index != len(layer_data) - 1
-                )
+                if graph_type == "stack":
+                    show_x_axis = layer_show_x and (panel_index == len(layer_data) - 1)
+                else:
+                    show_x_axis = layer_show_x
             else:
-                show_x_axis = True
+                show_x_axis = layer_show_x
             panels_payload.append(
                 {
                     "name": plot_layer.name,
+                    "title": str(getattr(plot_layer, "title", "") or ""),
+                    "subtitle": str(getattr(plot_layer, "subtitle", "") or ""),
+                    "grid_row": int(placement.row),
+                    "grid_col": int(placement.col),
+                    "row_span": int(placement.row_span),
+                    "col_span": int(placement.col_span),
+                    "x_tick_labels": list(
+                        getattr(plot_layer, "x_tick_labels", []) or []
+                    ),
+                    "y_tick_labels": list(
+                        getattr(plot_layer, "y_tick_labels", []) or []
+                    ),
+                    "x_tick_positions": [
+                        float(v)
+                        for v in (getattr(plot_layer, "x_tick_positions", []) or [])
+                    ],
+                    "y_tick_positions": [
+                        float(v)
+                        for v in (getattr(plot_layer, "y_tick_positions", []) or [])
+                    ],
+                    "legend_cols": max(
+                        1, int(getattr(plot_layer, "legend_cols", 1) or 1)
+                    ),
+                    "legend_anchor": str(
+                        getattr(plot_layer, "legend_anchor", "auto") or "auto"
+                    ),
+                    "legend_x": getattr(plot_layer, "legend_x", None),
+                    "legend_y": getattr(plot_layer, "legend_y", None),
                     "x_label": entry["x_label"],
                     "y_label": entry["y_label"],
                     "y2_label": str(getattr(plot_layer, "y2_label", "") or ""),
@@ -2360,6 +2421,11 @@ class BridgeRuntime:
                             "axis": "h" if rl.orientation == "h" else "v",
                             "value": float(rl.position),
                             "label": rl.label,
+                            "color": str(getattr(rl, "color", "") or ""),
+                            "width": float(getattr(rl, "width", 1.5) or 1.5),
+                            "line_style": str(
+                                getattr(rl, "line_style", "dash") or "dash"
+                            ),
                         }
                         for rl in plot_layer.ref_lines
                     ],
@@ -2409,7 +2475,9 @@ class BridgeRuntime:
                 "title_override", graph.title if graph.title is not None else ""
             )
         )
-        subtitle = str(graph_layout.get("subtitle", "") or "")
+        subtitle = str(
+            graph_layout.get("subtitle", getattr(graph, "subtitle", "") or "") or ""
+        )
         first_x_label = layer_data[0]["x_label"] if layer_data else layer.x_label
         first_y_label = layer_data[0]["y_label"] if layer_data else layer.y_label
         out.update(
@@ -2507,8 +2575,19 @@ class BridgeRuntime:
                 "tick_size": float(graph_layout.get("tick_size", 0.0) or 0.0),
                 "label_font": str(graph_layout.get("label_font", "")),
                 "label_size": float(graph_layout.get("label_size", 0.0) or 0.0),
-                "title_font": str(graph_layout.get("title_font", "")),
-                "title_size": float(graph_layout.get("title_size", 0.0) or 0.0),
+                "title_font": str(
+                    graph_layout.get(
+                        "title_font",
+                        getattr(graph, "title_font_family", "") or "",
+                    )
+                ),
+                "title_size": float(
+                    graph_layout.get(
+                        "title_size",
+                        getattr(graph, "title_font_size", 0.0) or 0.0,
+                    )
+                    or 0.0
+                ),
                 "subtitle_font": str(graph_layout.get("subtitle_font", "")),
                 "subtitle_size": float(graph_layout.get("subtitle_size", 0.0) or 0.0),
                 "x_tick_count": int(graph_layout.get("x_tick_count", 0) or 0),
@@ -2535,6 +2614,9 @@ class BridgeRuntime:
                         "axis": "h" if rl.orientation == "h" else "v",
                         "value": float(rl.position),
                         "label": rl.label,
+                        "color": str(getattr(rl, "color", "") or ""),
+                        "width": float(getattr(rl, "width", 1.5) or 1.5),
+                        "line_style": str(getattr(rl, "line_style", "dash") or "dash"),
                     }
                     for rl in layer.ref_lines
                 ],
@@ -2548,21 +2630,49 @@ class BridgeRuntime:
         def _fy(v: float) -> float:
             return y_min + float(v) * (y_max - y_min)
 
-        if graph.annotations:
-            ann = graph.annotations[0]
+        panel_ranges: list[tuple[list[float], list[float]]] = [
+            (p.get("x_range", [x_min, x_max]), p.get("y_range", [y_min, y_max]))
+            for p in panels_payload
+        ]
+        if not panel_ranges:
+            panel_ranges = [([x_min, x_max], [y_min, y_max])]
+
+        def _annotation_payload(ann: Any) -> dict[str, Any]:
+            try:
+                pidx = int(getattr(ann, "panel", 0) or 0)
+            except (TypeError, ValueError):
+                pidx = 0
+            pidx = max(0, min(pidx, len(panel_ranges) - 1))
+            xr, yr = panel_ranges[pidx]
+
+            def _map_x(v: Any) -> float:
+                return float(xr[0]) + float(v) * (float(xr[1]) - float(xr[0]))
+
+            def _map_y(v: Any) -> float:
+                return float(yr[0]) + float(v) * (float(yr[1]) - float(yr[0]))
+
             lx = ann.leader_x if getattr(ann, "leader_x", None) is not None else ann.x
             ly = ann.leader_y if getattr(ann, "leader_y", None) is not None else ann.y
-            out["annotation"] = {
+            return {
                 "text": ann.text,
-                "x": _fx(ann.x),
-                "y": _fy(ann.y),
+                "x": _map_x(ann.x),
+                "y": _map_y(ann.y),
                 "size": float(ann.size),
                 "bold": bool(getattr(ann, "bold", False)),
                 "leader": bool(getattr(ann, "leader", False)),
                 "color": str(ann.color or "#18222F").lstrip("#").upper() or "18222F",
-                "leader_x": _fx(lx),
-                "leader_y": _fy(ly),
+                "leader_x": _map_x(lx),
+                "leader_y": _map_y(ly),
+                "panel": pidx,
+                "background": str(getattr(ann, "background", "") or ""),
+                "wrap": bool(getattr(ann, "wrap", True)),
+                "align": str(getattr(ann, "align", "left") or "left"),
             }
+
+        annotations_payload = [_annotation_payload(ann) for ann in graph.annotations]
+        out["annotations"] = annotations_payload
+        if annotations_payload:
+            out["annotation"] = annotations_payload[0]
         else:
             out["annotation"] = {
                 "text": "",
@@ -2574,7 +2684,48 @@ class BridgeRuntime:
                 "color": "18222F",
                 "leader_x": x_min,
                 "leader_y": y_min,
+                "panel": 0,
+                "background": "",
+                "wrap": True,
+                "align": "left",
             }
+        raw_drawings = (
+            graph_layout.get("drawings") if isinstance(graph_layout, dict) else None
+        )
+        drawings_payload: list[dict[str, Any]] = []
+        if isinstance(raw_drawings, list):
+            for raw in raw_drawings:
+                if not isinstance(raw, dict):
+                    continue
+                try:
+                    entry = {
+                        "id": str(
+                            raw.get("id", "") or f"drawing-{len(drawings_payload) + 1}"
+                        ),
+                        "kind": str(
+                            raw.get("kind", "rectangle") or "rectangle"
+                        ).lower(),
+                        "x1": float(raw.get("x1", 0.0)),
+                        "y1": float(raw.get("y1", 0.0)),
+                        "x2": float(raw.get("x2", raw.get("x1", 0.0))),
+                        "y2": float(raw.get("y2", raw.get("y1", 0.0))),
+                        "text": str(raw.get("text", "") or ""),
+                        "font_size": float(raw.get("font_size", 12.0) or 12.0),
+                        "color": str(raw.get("color", "#4c8dff") or "#4c8dff"),
+                        "fill": (
+                            None if raw.get("fill") is None else str(raw.get("fill"))
+                        ),
+                        "fill_opacity": float(raw.get("fill_opacity", 0.25) or 0.0),
+                        "line_width": float(raw.get("line_width", 1.5) or 1.5),
+                        "visible": bool(raw.get("visible", True)),
+                        "locked": bool(raw.get("locked", False)),
+                        "panel": int(raw.get("panel", 0) or 0),
+                        "hatch": str(raw.get("hatch", "") or ""),
+                    }
+                except (TypeError, ValueError):
+                    continue
+                drawings_payload.append(entry)
+        out["drawings"] = drawings_payload
         with contextlib.suppress(Exception):
             from .layout_adapter import figure_layout_dto
 
@@ -3302,10 +3453,52 @@ class BridgeRuntime:
             x_min, x_max, y_min, y_max = 0.0, 1.0, -1.0, 1.0
         return x_min, x_max, y_min, y_max
 
+    def _panel_bounds(
+        self, graph: Any, panel: int = 0
+    ) -> tuple[float, float, float, float]:
+        layers = list(graph.layers) or [graph.first_layer]
+        layer = layers[max(0, min(int(panel), len(layers) - 1))]
+        from graphmatrix.core.plotting import resolve_plot
+
+        all_x: list[float] = []
+        all_y: list[float] = []
+        for spec in layer.plots:
+            data = resolve_plot(self.state.project, spec)
+            if data is None:
+                continue
+            xs = np.asarray(data.x, dtype=float).ravel()
+            ys = np.asarray(data.y, dtype=float).ravel()
+            n = min(xs.size, ys.size)
+            xs, ys = xs[:n], ys[:n]
+            mask = np.isfinite(xs) & np.isfinite(ys)
+            if mask.any():
+                all_x.extend(xs[mask].tolist())
+                all_y.extend(ys[mask].tolist())
+        if not all_x:
+            return 0.0, 1.0, -1.0, 1.0
+        x_min = float(layer.x_min) if layer.x_min is not None else float(np.min(all_x))
+        x_max = float(layer.x_max) if layer.x_max is not None else float(np.max(all_x))
+        y_min = float(layer.y_min) if layer.y_min is not None else float(np.min(all_y))
+        y_max = float(layer.y_max) if layer.y_max is not None else float(np.max(all_y))
+        if y_max <= y_min:
+            y_max = y_min + 1.0
+        if x_max <= x_min:
+            x_max = x_min + 1.0
+        if layer.y_min is None and layer.y_max is None:
+            pad = (y_max - y_min) * 0.08
+            y_min, y_max = y_min - pad, y_max + pad
+        if layer.x_min is None and layer.x_max is None:
+            x_min = x_min - (x_max - x_min) * 0.02
+            x_max = x_max + (x_max - x_min) * 0.02
+        return x_min, x_max, y_min, y_max
+
     def _data_to_axes_fraction(
-        self, graph: Any, x: float, y: float
+        self, graph: Any, x: float, y: float, panel: int | None = None
     ) -> tuple[float, float]:
-        x_min, x_max, y_min, y_max = self._figure_bounds(graph)
+        if panel is None:
+            x_min, x_max, y_min, y_max = self._figure_bounds(graph)
+        else:
+            x_min, x_max, y_min, y_max = self._panel_bounds(graph, panel)
         fx = (float(x) - x_min) / (x_max - x_min) if x_max > x_min else 0.5
         fy = (float(y) - y_min) / (y_max - y_min) if y_max > y_min else 0.5
         return fx, fy
@@ -3629,6 +3822,8 @@ class BridgeRuntime:
             layer_bound_keys = {
                 "x_label",
                 "y_label",
+                "title",
+                "subtitle",
                 "x_scale",
                 "y_scale",
                 "x_min",
@@ -3636,12 +3831,27 @@ class BridgeRuntime:
                 "y_min",
                 "y_max",
                 "show_legend",
+                "show_x_axis",
                 "minor_ticks",
                 "show_y_axis",
                 "tick_direction",
                 "axis_style",
                 "axis_color",
                 "axis_width",
+                "grid_row",
+                "grid_col",
+                "grid_row_span",
+                "grid_col_span",
+                "row_span",
+                "col_span",
+                "legend_cols",
+                "legend_anchor",
+                "legend_x",
+                "legend_y",
+                "x_tick_labels",
+                "y_tick_labels",
+                "x_tick_positions",
+                "y_tick_positions",
             }
             if layer_target is not None:
                 ui_layout_keys -= layer_bound_keys
@@ -3684,25 +3894,48 @@ class BridgeRuntime:
             layer_fields: dict[str, Any] = {}
             graph_fields: dict[str, Any] = {}
             for key, value in fields.items():
-                if key in ("x_label", "y_label", "y2_label", "x_scale", "y_scale"):
+                if key in (
+                    "x_label",
+                    "y_label",
+                    "y2_label",
+                    "x_scale",
+                    "y_scale",
+                ) or (layer_target is not None and key in ("title", "subtitle")):
                     layer_fields[key] = value
                 elif key in ("x_min", "x_max", "y_min", "y_max"):
                     with contextlib.suppress(TypeError, ValueError):
                         layer_fields[key] = float(value)
                 elif key in (
                     "show_legend",
+                    "show_x_axis",
                     "minor_ticks",
                     "show_y_axis",
                     "tick_direction",
                     "axis_style",
                     "axis_color",
                     "axis_width",
+                    "grid_row",
+                    "grid_col",
+                    "grid_row_span",
+                    "grid_col_span",
+                    "row_span",
+                    "col_span",
+                    "legend_cols",
+                    "legend_anchor",
+                    "legend_x",
+                    "legend_y",
+                    "x_tick_labels",
+                    "y_tick_labels",
+                    "x_tick_positions",
+                    "y_tick_positions",
                 ):
                     layer_fields[key] = value
                 elif key in ("show_grid", "plot_theme"):
                     graph_fields[key] = value
                 elif key == "title":
                     graph_fields["title"] = str(value)
+                elif key == "subtitle":
+                    graph_fields["subtitle"] = str(value)
                 elif key in (
                     "panel_gap_x",
                     "panel_gap_y",
@@ -3713,6 +3946,27 @@ class BridgeRuntime:
                 ):
                     graph_fields[key] = value
             try:
+                if graph_fields and (
+                    "layout_rows" in graph_fields or "layout_cols" in graph_fields
+                ):
+                    from graphmatrix.core.grid import (
+                        GridError,
+                        validate_prospective_grid,
+                    )
+
+                    new_rows = int(
+                        graph_fields.get("layout_rows", graph.layout_rows) or 1
+                    )
+                    new_cols = int(
+                        graph_fields.get("layout_cols", graph.layout_cols) or 1
+                    )
+                    if str(graph.graph_type) == "grid":
+                        try:
+                            validate_prospective_grid(
+                                graph, rows=new_rows, cols=new_cols
+                            )
+                        except GridError as exc:
+                            raise BridgeError(str(exc)) from exc
                 if graph_fields:
                     _pending_commands.append(
                         SetAttributesCommand(graph, "Edit Graph", **graph_fields)
@@ -3749,6 +4003,84 @@ class BridgeRuntime:
                             raise BridgeError(f"invalid y_mode: {y_mode_value!r}")
                         layer_fields["y_mode"] = mode
                 if layer_fields:
+                    grid_keys = {
+                        "grid_row",
+                        "grid_col",
+                        "grid_row_span",
+                        "grid_col_span",
+                        "row_span",
+                        "col_span",
+                    }
+                    if grid_keys.intersection(layer_fields):
+                        from graphmatrix.core.grid import (
+                            GridError,
+                            PanelPlacement,
+                            validate_prospective_grid,
+                        )
+
+                        if layer_target is None:
+                            raise BridgeError(
+                                "grid placement requires targeting one layer/panel"
+                            )
+                        probe = copy.deepcopy(graph)
+                        probe_layer = probe.layers[
+                            max(0, min(layer_target, len(probe.layers) - 1))
+                        ]
+                        row = (
+                            layer_fields.get("grid_row", probe_layer.grid_row)
+                            if "grid_row" in layer_fields
+                            else probe_layer.grid_row
+                        )
+                        col = (
+                            layer_fields.get("grid_col", probe_layer.grid_col)
+                            if "grid_col" in layer_fields
+                            else probe_layer.grid_col
+                        )
+                        rs = int(
+                            layer_fields.get(
+                                "row_span",
+                                layer_fields.get(
+                                    "grid_row_span", probe_layer.grid_row_span
+                                ),
+                            )
+                            or 1
+                        )
+                        cs = int(
+                            layer_fields.get(
+                                "col_span",
+                                layer_fields.get(
+                                    "grid_col_span", probe_layer.grid_col_span
+                                ),
+                            )
+                            or 1
+                        )
+                        try:
+                            if row is None and col is None:
+                                placement = None
+                            elif row is None or col is None:
+                                raise GridError(
+                                    "grid_row and grid_col must both be set or cleared"
+                                )
+                            else:
+                                placement = PanelPlacement(int(row), int(col), rs, cs)
+                            validate_prospective_grid(
+                                probe, override=(layer_target, placement)
+                            )
+                        except (GridError, TypeError, ValueError) as exc:
+                            raise BridgeError(str(exc)) from exc
+                        # Normalise aliases before applying.
+                        if "row_span" in layer_fields:
+                            layer_fields["grid_row_span"] = layer_fields.pop("row_span")
+                        if "col_span" in layer_fields:
+                            layer_fields["grid_col_span"] = layer_fields.pop("col_span")
+                        if placement is None:
+                            layer_fields.setdefault("grid_row", None)
+                            layer_fields.setdefault("grid_col", None)
+                        else:
+                            layer_fields["grid_row"] = placement.row
+                            layer_fields["grid_col"] = placement.col
+                            layer_fields["grid_row_span"] = placement.row_span
+                            layer_fields["grid_col_span"] = placement.col_span
                     for target_layer in targets:
                         _pending_commands.append(
                             SetAttributesCommand(
@@ -3980,6 +4312,24 @@ class BridgeRuntime:
                 )
         if "hidden" in params:
             fields["hidden"] = bool(params.get("hidden"))
+        if "bar_width" in params:
+            with contextlib.suppress(TypeError, ValueError):
+                fields["bar_width"] = (
+                    None
+                    if params.get("bar_width") in (None, "")
+                    else max(0.0, float(params["bar_width"]))
+                )
+        if "bar_offset" in params:
+            with contextlib.suppress(TypeError, ValueError):
+                fields["bar_offset"] = float(params["bar_offset"])
+        if "edge_color" in params:
+            raw = str(params.get("edge_color") or "").strip().lstrip("#").upper()
+            fields["edge_color"] = f"#{raw}" if raw else ""
+        if "edge_width" in params:
+            with contextlib.suppress(TypeError, ValueError):
+                fields["edge_width"] = max(0.0, float(params["edge_width"]))
+        if "hatch" in params:
+            fields["hatch"] = str(params.get("hatch") or "")
         graph = self.state.active_graph
         if graph is not None and not self.demo_mode:
             try:
@@ -4204,41 +4554,55 @@ class BridgeRuntime:
                 graph = self.state.active_graph
             if graph is None:
                 raise BridgeError("project has no active graph")
-            x = float(params.get("x", layout.get("x", 0.5)))
-            y = float(params.get("y", layout.get("y", 0.8)))
-            fx, fy = self._data_to_axes_fraction(graph, x, y)
+            try:
+                panel_index = int(params.get("panel", 0) or 0)
+            except (TypeError, ValueError):
+                panel_index = 0
+            panel_index = max(0, min(panel_index, len(graph.layers) - 1))
+            layout_data = params.get("layout") or {}
+            raw_x = params.get("x", layout_data.get("x", 0.5))
+            raw_y = params.get("y", layout_data.get("y", 0.8))
+            # UI click coordinates are data space; API-supplied fractions may
+            # be passed with "fraction": true.
+            if bool(params.get("fraction", False)):
+                fx, fy = float(raw_x), float(raw_y)
+            else:
+                fx, fy = self._data_to_axes_fraction(
+                    graph, float(raw_x), float(raw_y), panel=panel_index
+                )
             color = str(params.get("color", "#000000") or "#000000")
             if not color.startswith("#"):
                 color = f"#{color}"
-            if graph.annotations:
-                ann = graph.annotations[0]
+            common = {
+                "text": text,
+                "x": fx,
+                "y": fy,
+                "size": float(params.get("size", 11.0) or 11.0),
+                "bold": bool(params.get("bold", False)),
+                "leader": bool(params.get("leader", False)),
+                "color": color,
+                "leader_x": fx,
+                "leader_y": fy,
+                "panel": panel_index,
+                "background": str(params.get("background", "") or ""),
+                "wrap": bool(params.get("wrap", True)),
+                "align": str(params.get("align", "left") or "left"),
+            }
+            edit_index = params.get("index")
+            replace_first = bool(params.get("replace", False))
+            if edit_index is None and replace_first and graph.annotations:
+                edit_index = 0
+            if edit_index is not None:
+                try:
+                    idx = int(edit_index)
+                    ann = graph.annotations[idx]
+                except (IndexError, TypeError, ValueError) as exc:
+                    raise BridgeError(f"no annotation at index {edit_index!r}") from exc
                 self.state.commands.push(
-                    SetAttributesCommand(
-                        ann,
-                        "Edit Annotation",
-                        text=text,
-                        x=fx,
-                        y=fy,
-                        size=float(params.get("size", ann.size) or ann.size),
-                        bold=bool(params.get("bold", ann.bold)),
-                        leader=bool(params.get("leader", ann.leader)),
-                        color=color,
-                        leader_x=fx,
-                        leader_y=fy,
-                    )
+                    SetAttributesCommand(ann, "Edit Annotation", **common)
                 )
             else:
-                ann = Annotation(
-                    text=text,
-                    x=fx,
-                    y=fy,
-                    color=color,
-                    size=float(params.get("size", 11.0) or 11.0),
-                    bold=bool(params.get("bold", False)),
-                    leader=bool(params.get("leader", False)),
-                    leader_x=fx,
-                    leader_y=fy,
-                )
+                ann = Annotation(**common)
                 self.state.commands.push(AddAnnotationCommand(graph, ann))
             self.state.dirty = True
         return {"revision": self._bump(), "text": text}
@@ -4262,9 +4626,25 @@ class BridgeRuntime:
         axis = str(params.get("axis", "h"))
         value = float(params.get("value", 0.0))
         label = str(params.get("label", ""))
+        color = str(params.get("color", "#888888") or "#888888")
+        if not color.startswith("#"):
+            color = f"#{color}"
+        width = float(params.get("width", 1.5) or 1.5)
+        line_style = str(params.get("line_style", "dash") or "dash")
+        try:
+            panel = int(params.get("panel", 0) or 0)
+        except (TypeError, ValueError):
+            panel = 0
         if self.demo_mode:
             self.demo["figure"]["reflines"].append(
-                {"axis": axis, "value": value, "label": label}
+                {
+                    "axis": axis,
+                    "value": value,
+                    "label": label,
+                    "color": color.lstrip("#"),
+                    "width": width,
+                    "line_style": line_style,
+                }
             )
         else:
             from graphmatrix.core.commands import AddReferenceLineCommand
@@ -4273,13 +4653,27 @@ class BridgeRuntime:
             graph = self.state.active_graph
             if graph is None:
                 raise BridgeError("project has no active graph")
-            rl = ReferenceLine(axis, value, label=label)
-            self.state.commands.push(AddReferenceLineCommand(graph.first_layer, rl))
+            layer_id = max(0, min(panel, len(graph.layers) - 1))
+            rl = ReferenceLine(
+                "h" if axis.startswith("h") else "v",
+                value,
+                color=color,
+                width=width,
+                line_style=line_style,
+                label=label,
+            )
+            self.state.commands.push(
+                AddReferenceLineCommand(graph.layers[layer_id], rl)
+            )
             self.state.dirty = True
         return {"revision": self._bump()}
 
     def graph_remove_refline(self, params: dict[str, Any]) -> dict[str, Any]:
         index = int(params.get("index", 0))
+        try:
+            panel = int(params.get("panel", 0) or 0)
+        except (TypeError, ValueError):
+            panel = 0
         if self.demo_mode:
             lines = self.demo["figure"]["reflines"]
             if 0 <= index < len(lines):
@@ -4288,18 +4682,23 @@ class BridgeRuntime:
             from graphmatrix.core.commands import RemoveReferenceLineCommand
 
             graph = self.state.active_graph
-            if graph is None or not graph.first_layer.ref_lines:
+            if graph is None:
+                raise BridgeError("project has no active graph")
+            layer = graph.layers[max(0, min(panel, len(graph.layers) - 1))]
+            if not layer.ref_lines:
                 raise BridgeError("no reference line to remove")
             self.state.commands.push(
-                RemoveReferenceLineCommand(
-                    graph.first_layer, graph.first_layer.ref_lines[index]
-                )
+                RemoveReferenceLineCommand(layer, layer.ref_lines[index])
             )
             self.state.dirty = True
         return {"revision": self._bump()}
 
     def graph_update_refline(self, params: dict[str, Any]) -> dict[str, Any]:
         index = int(params.get("index", 0))
+        try:
+            panel = int(params.get("panel", 0) or 0)
+        except (TypeError, ValueError):
+            panel = 0
         if self.demo_mode:
             lines = self.demo["figure"]["reflines"]
             if 0 <= index < len(lines):
@@ -4317,7 +4716,7 @@ class BridgeRuntime:
         graph = self.state.active_graph
         if graph is None:
             raise BridgeError("project has no active graph")
-        layer = graph.first_layer
+        layer = graph.layers[max(0, min(panel, len(graph.layers) - 1))]
         if not 0 <= index < len(layer.ref_lines):
             raise BridgeError(f"reference line index out of range: {index}")
         line = layer.ref_lines[index]
@@ -4328,10 +4727,30 @@ class BridgeRuntime:
             fields["label"] = str(params["label"])
         if "axis" in params:
             fields["orientation"] = "h" if str(params["axis"]).startswith("h") else "v"
+        if "color" in params:
+            raw = str(params.get("color") or "#888888").strip()
+            fields["color"] = raw if raw.startswith("#") else f"#{raw}"
+        if "width" in params:
+            with contextlib.suppress(TypeError, ValueError):
+                fields["width"] = max(0.1, float(params["width"]))
+        if "line_style" in params:
+            fields["line_style"] = str(params.get("line_style") or "dash")
         if fields:
             self.state.commands.push(SetReferenceLineFieldsCommand(line, **fields))
             self.state.dirty = True
         return {"revision": self._bump(), "index": index}
+
+    def graph_trim_grid(self, _params: dict[str, Any]) -> dict[str, Any]:
+        graph = self.state.active_graph
+        if graph is None:
+            raise BridgeError("project has no active graph")
+        if str(graph.graph_type) != "grid":
+            raise BridgeError("trim grid requires the grid layout")
+        from graphmatrix.core.scripting.graphs import trim_empty_grid
+
+        trim_empty_grid(self.state.project, self.state.commands, graph.name)
+        self.state.dirty = True
+        return {"revision": self._bump()}
 
     def graph_reset_layout(self, _params: dict[str, Any]) -> dict[str, Any]:
         if self.demo_mode:
@@ -4348,20 +4767,114 @@ class BridgeRuntime:
                 )
         return {"revision": self._bump()}
 
+    def _drawings_list(self, graph: Any) -> list[dict[str, Any]]:
+        layout = getattr(graph, "layout", None)
+        if not isinstance(layout, dict):
+            return []
+        raw = layout.get("drawings")
+        if not isinstance(raw, list):
+            return []
+        return [dict(item) for item in raw if isinstance(item, dict)]
+
+    def _set_drawings(
+        self, graph: Any, entries: list[dict[str, Any]], label: str
+    ) -> None:
+        import copy as _copy
+
+        layout = _copy.deepcopy(getattr(graph, "layout", {}) or {})
+        layout["drawings"] = entries
+        self.state.commands.push(SetAttributesCommand(graph, label, layout=layout))
+        self.state.dirty = True
+
     def drawing_add(self, params: dict[str, Any]) -> dict[str, Any]:
         graph = self.state.active_graph
-        if graph is not None:
-            drawings = list(getattr(graph, "drawings", None) or [])
-            drawings.append(dict(params))
-            with contextlib.suppress(Exception):
-                graph.drawings = drawings
-        return {"revision": self._bump(), "kind": params.get("kind", "text")}
+        if graph is None:
+            raise BridgeError("project has no active graph")
+        entries = self._drawings_list(graph)
+        existing = {str(e.get("id", "")) for e in entries}
+        shape_id = str(params.get("id") or "").strip()
+        if not shape_id:
+            index = len(entries) + 1
+            while f"drawing-{index}" in existing:
+                index += 1
+            shape_id = f"drawing-{index}"
+        kind = str(params.get("kind", "rectangle") or "rectangle").lower()
+        x1 = float(params.get("x1", 0.0))
+        y1 = float(params.get("y1", 0.0))
+        x2 = float(params.get("x2", x1))
+        y2 = float(params.get("y2", y1))
+        if kind in ("hline", "vline", "text"):
+            x2, y2 = x1, y1
+        entry = {
+            "id": shape_id,
+            "kind": kind,
+            "x1": x1,
+            "y1": y1,
+            "x2": x2,
+            "y2": y2,
+            "text": str(params.get("text", "") or ""),
+            "font_size": float(params.get("font_size", 12.0) or 12.0),
+            "color": str(params.get("color", "#4c8dff") or "#4c8dff"),
+            "fill": None if params.get("fill") is None else str(params.get("fill")),
+            "fill_opacity": float(params.get("fill_opacity", 0.25) or 0.25),
+            "line_width": float(params.get("line_width", 1.5) or 1.5),
+            "visible": bool(params.get("visible", True)),
+            "locked": bool(params.get("locked", False)),
+            "panel": int(params.get("panel", 0) or 0),
+            "hatch": str(params.get("hatch", "") or ""),
+        }
+        entries.append(entry)
+        self._set_drawings(graph, entries, "Add drawing")
+        return {"revision": self._bump(), "id": shape_id, "kind": kind}
 
     def drawing_update(self, params: dict[str, Any]) -> dict[str, Any]:
-        return {"revision": self._bump(), "updated": params.get("id")}
+        graph = self.state.active_graph
+        if graph is None:
+            raise BridgeError("project has no active graph")
+        shape_id = str(params.get("id", ""))
+        entries = self._drawings_list(graph)
+        target = None
+        for entry in entries:
+            if str(entry.get("id")) == shape_id:
+                target = entry
+                break
+        if target is None:
+            raise BridgeError(f"no drawing {shape_id!r}")
+        for key in (
+            "x1",
+            "y1",
+            "x2",
+            "y2",
+            "font_size",
+            "line_width",
+            "fill_opacity",
+        ):
+            if key in params:
+                with contextlib.suppress(TypeError, ValueError):
+                    target[key] = float(params[key])
+        for key in ("visible", "locked"):
+            if key in params:
+                target[key] = bool(params[key])
+        for key in ("text", "color", "fill", "kind", "hatch"):
+            if key in params:
+                target[key] = None if params[key] is None else str(params[key])
+        if "panel" in params:
+            with contextlib.suppress(TypeError, ValueError):
+                target["panel"] = int(params["panel"])
+        self._set_drawings(graph, entries, "Edit drawing")
+        return {"revision": self._bump(), "id": shape_id}
 
     def drawing_remove(self, params: dict[str, Any]) -> dict[str, Any]:
-        return {"revision": self._bump(), "removed": params.get("id")}
+        graph = self.state.active_graph
+        if graph is None:
+            raise BridgeError("project has no active graph")
+        shape_id = str(params.get("id", ""))
+        entries = self._drawings_list(graph)
+        kept = [entry for entry in entries if str(entry.get("id")) != shape_id]
+        if len(kept) == len(entries):
+            raise BridgeError(f"no drawing {shape_id!r}")
+        self._set_drawings(graph, kept, "Remove drawing")
+        return {"revision": self._bump(), "removed": shape_id}
 
     # -- worksheet -----------------------------------------------------------
     def worksheet_rows(self, params: dict[str, Any]) -> dict[str, Any]:
@@ -6828,7 +7341,31 @@ class BridgeRuntime:
         self.task_progress("exporting", 0.3, f"Rendering {graph.name}")
         self.task_check_cancelled()
         try:
-            written = core_export_graph(graph, self.state.project, path, **kwargs)
+            from graphmatrix.core.io.gpui_headless import try_export_graph_native
+
+            if path.suffix.lower() in {
+                ".svg",
+                ".png",
+                ".jpg",
+                ".jpeg",
+                ".tif",
+                ".tiff",
+                ".pdf",
+                ".eps",
+                ".ps",
+            } and try_export_graph_native(
+                graph,
+                self.state.project,
+                path,
+                dpi=int(kwargs.get("dpi", 300) or 300),
+                white_background=bool(kwargs.get("white_background", False)),
+                width_mm=kwargs.get("width_mm"),
+                height_mm=kwargs.get("height_mm"),
+                transparent=bool(kwargs.get("transparent", False)),
+            ):
+                written = path
+            else:
+                written = core_export_graph(graph, self.state.project, path, **kwargs)
         except Exception as exc:
             raise BridgeError(f"export failed: {exc}") from exc
         self._record_provenance(
@@ -7260,6 +7797,7 @@ class BridgeRuntime:
             "graph.remove_refline": self.graph_remove_refline,
             "graph.update_refline": self.graph_update_refline,
             "graph.reset_layout": self.graph_reset_layout,
+            "graph.trim_grid": self.graph_trim_grid,
             "drawing.add": self.drawing_add,
             "drawing.update": self.drawing_update,
             "drawing.remove": self.drawing_remove,

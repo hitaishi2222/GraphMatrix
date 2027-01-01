@@ -46,6 +46,8 @@ def colormap(value: Any, *, field: str = "cmap") -> str:
 
 def symbol(value: Any) -> str:
     text = "" if value is None else str(value)
+    if text.strip().lower() == "none":
+        return "none"
     if text not in SYMBOLS:
         allowed = ", ".join(repr(item) for item in SYMBOLS)
         raise ValueError(f"unknown symbol {value!r} (have: {allowed})")

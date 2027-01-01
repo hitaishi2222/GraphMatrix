@@ -323,6 +323,182 @@ class GraphMatrixAPI:
         _set(self.project, self.commands, graph_name, key, value, panel=panel)
         return self.graph(graph_name)
 
+    def set_axis_ticks(
+        self,
+        graph_name: str,
+        axis: str = "x",
+        *,
+        positions=None,
+        labels=None,
+        panel: int = 1,
+    ):
+        """Set custom tick positions/labels on a panel axis."""
+        from .graphs import set_axis_ticks as _set
+
+        return _set(
+            self.project,
+            self.commands,
+            graph_name,
+            panel=panel,
+            axis=axis,
+            positions=positions,
+            labels=labels,
+        )
+
+    def set_panel_grid(
+        self,
+        graph_name: str,
+        panel: int = 1,
+        *,
+        row: int | None = None,
+        col: int | None = None,
+        row_span: int = 1,
+        col_span: int = 1,
+        spots=None,
+        convert: bool = False,
+    ):
+        """Place a panel on the span grid (1-based row/col or spot numbers)."""
+        from .graphs import set_panel_grid as _set
+
+        return _set(
+            self.project,
+            self.commands,
+            graph_name,
+            panel=panel,
+            row=row,
+            col=col,
+            row_span=row_span,
+            col_span=col_span,
+            spots=spots,
+            convert=convert,
+        )
+
+    def convert_to_grid(self, graph_name: str) -> dict[str, Any]:
+        from .graphs import convert_to_grid as _convert
+
+        return _convert(self.project, self.commands, graph_name)
+
+    def trim_grid(self, graph_name: str) -> dict[str, Any]:
+        from .graphs import trim_empty_grid as _trim
+
+        return _trim(self.project, self.commands, graph_name)
+
+    # -- drawings (data-anchored shapes stored in graph.layout["drawings"]) --
+    def list_drawings(self, graph_name: str) -> list[dict[str, Any]]:
+        graph = self.graph(graph_name)
+        raw = (getattr(graph, "layout", {}) or {}).get("drawings")
+        return [dict(item) for item in raw] if isinstance(raw, list) else []
+
+    def add_drawing(
+        self,
+        graph_name: str,
+        kind: str = "rectangle",
+        **fields: Any,
+    ) -> dict[str, Any]:
+        """Add a data-anchored drawing shape (rectangle/ellipse/arrow/text/...)."""
+        graph = self.graph(graph_name)
+        layout = dict(getattr(graph, "layout", {}) or {})
+        entries = list(layout.get("drawings") or [])
+        kind_value = str(kind or "rectangle").strip().lower()
+        allowed = {
+            "trendline",
+            "ray",
+            "hline",
+            "vline",
+            "rectangle",
+            "ellipse",
+            "text",
+            "arrow",
+        }
+        if kind_value not in allowed:
+            raise ValueError(
+                f"unknown drawing kind {kind!r} (have: {', '.join(sorted(allowed))})"
+            )
+        existing = {str(e.get("id")) for e in entries if isinstance(e, dict)}
+        shape_id = str(fields.get("id") or "")
+        if not shape_id:
+            index = 1
+            while f"drawing-{index}" in existing:
+                index += 1
+            shape_id = f"drawing-{index}"
+        x1 = float(fields.get("x1", 0.0))
+        y1 = float(fields.get("y1", 0.0))
+        x2 = float(fields.get("x2", x1))
+        y2 = float(fields.get("y2", y1))
+        if kind_value in ("hline", "vline", "text"):
+            x2, y2 = x1, y1
+        entry = {
+            "id": shape_id,
+            "kind": kind_value,
+            "x1": x1,
+            "y1": y1,
+            "x2": x2,
+            "y2": y2,
+            "text": str(fields.get("text", "")),
+            "font_size": float(fields.get("font_size", 12.0) or 12.0),
+            "color": str(fields.get("color", "#4c8dff") or "#4c8dff"),
+            "fill": fields.get("fill"),
+            "fill_opacity": float(fields.get("fill_opacity", 0.25) or 0.25),
+            "line_width": max(0.0, float(fields.get("line_width", 1.5) or 1.5)),
+            "visible": bool(fields.get("visible", True)),
+            "locked": bool(fields.get("locked", False)),
+            "panel": int(fields.get("panel", 0) or 0),
+            "hatch": str(fields.get("hatch", "") or ""),
+        }
+        entries.append(entry)
+        layout["drawings"] = entries
+        self._push(SetAttributesCommand(graph, "Add drawing", layout=layout))
+        return entry
+
+    def update_drawing(
+        self, graph_name: str, shape_id: str, **fields: Any
+    ) -> dict[str, Any]:
+        graph = self.graph(graph_name)
+        layout = dict(getattr(graph, "layout", {}) or {})
+        entries = [
+            dict(e) for e in (layout.get("drawings") or []) if isinstance(e, dict)
+        ]
+        target = None
+        for entry in entries:
+            if str(entry.get("id")) == str(shape_id):
+                target = entry
+                break
+        if target is None:
+            raise KeyError(f"no drawing {shape_id!r} on {graph_name!r}")
+        for key, value in fields.items():
+            if key in (
+                "x1",
+                "y1",
+                "x2",
+                "y2",
+                "font_size",
+                "line_width",
+                "fill_opacity",
+            ):
+                target[key] = float(value)
+            elif key in ("visible", "locked"):
+                target[key] = bool(value)
+            elif key in ("text", "color", "fill", "kind", "hatch", "id"):
+                target[key] = value if value is None else str(value)
+            elif key == "panel":
+                target[key] = int(value)
+        layout["drawings"] = entries
+        self._push(SetAttributesCommand(graph, "Edit drawing", layout=layout))
+        return target
+
+    def remove_drawing(self, graph_name: str, shape_id: str) -> dict[str, Any]:
+        graph = self.graph(graph_name)
+        layout = dict(getattr(graph, "layout", {}) or {})
+        entries = [
+            dict(e) for e in (layout.get("drawings") or []) if isinstance(e, dict)
+        ]
+        kept = [e for e in entries if str(e.get("id")) != str(shape_id)]
+        if len(kept) == len(entries):
+            raise KeyError(f"no drawing {shape_id!r} on {graph_name!r}")
+        layout["drawings"] = kept
+        self._push(SetAttributesCommand(graph, "Remove drawing", layout=layout))
+        return {"removed": shape_id}
+
     def add_plot(
         self,
         graph_name: str,
@@ -344,6 +520,15 @@ class GraphMatrixAPI:
         line_width: float = 2.0,
         replace: bool = False,
         strict: bool = False,
+        symbol_size: float = 7.0,
+        fill: bool = False,
+        fill_opacity: float = 0.15,
+        hidden: bool = False,
+        bar_width: float | None = None,
+        bar_offset: float = 0.0,
+        edge_color: str = "",
+        edge_width: float = 0.0,
+        hatch: str = "",
     ) -> PlotSpec:
         """Add a series to a graph; ``panel`` is 1-based.
 
@@ -373,6 +558,15 @@ class GraphMatrixAPI:
             line_width=line_width,
             replace=replace,
             strict=strict,
+            symbol_size=symbol_size,
+            fill=fill,
+            fill_opacity=fill_opacity,
+            hidden=hidden,
+            bar_width=bar_width,
+            bar_offset=bar_offset,
+            edge_color=edge_color,
+            edge_width=edge_width,
+            hatch=hatch,
         )
         graph = self.graph(graph_name)
         layer = graph.layers[min(panel, len(graph.layers)) - 1]
@@ -561,9 +755,47 @@ class GraphMatrixAPI:
             leader=bool(fields.get("leader", False)),
             leader_x=fields.get("leader_x"),
             leader_y=fields.get("leader_y"),
+            panel=int(fields.get("panel", 0) or 0),
+            background=str(fields.get("background", "") or ""),
+            wrap=bool(fields.get("wrap", True)),
+            align=str(fields.get("align", "left") or "left"),
         )
         self._push(AddAnnotationCommand(graph, annotation))
         return annotation
+
+    def list_annotations(self, graph_name: str) -> list[dict[str, Any]]:
+        """Return every annotation on a graph in draw order."""
+        graph = self.graph(graph_name)
+        out = []
+        for idx, ann in enumerate(graph.annotations):
+            item = ann.to_dict()
+            item["index"] = idx
+            out.append(item)
+        return out
+
+    def update_annotation(
+        self, graph_name: str, index: int, **fields: Any
+    ) -> dict[str, Any]:
+        """Update fields on one annotation."""
+        graph = self.graph(graph_name)
+        try:
+            ann = graph.annotations[int(index)]
+        except (IndexError, TypeError, ValueError) as exc:
+            raise KeyError(f"no annotation at index {index!r}") from exc
+        coerced = dict(fields)
+        for key in ("x", "y", "size", "leader_x", "leader_y"):
+            if key in coerced and coerced[key] is not None:
+                coerced[key] = float(coerced[key])
+        for key in ("bold", "leader", "wrap"):
+            if key in coerced:
+                coerced[key] = bool(coerced[key])
+        if "panel" in coerced:
+            coerced["panel"] = int(coerced["panel"])
+        if coerced:
+            self._push(SetAttributesCommand(ann, "Edit Annotation", **coerced))
+        out = ann.to_dict()
+        out["index"] = int(index)
+        return out
 
     def remove_annotation(self, graph_name: str, index: int) -> dict[str, Any]:
         graph = self.graph(graph_name)
@@ -612,7 +844,16 @@ class GraphMatrixAPI:
         layer = graph.layers[max(0, min(int(panel) - 1, len(graph.layers) - 1))]
         line = layer.ref_lines[int(index)]
         fields.pop("_label", None)
-        self._push(SetReferenceLineFieldsCommand(line, **fields))
+        core = {
+            k: fields[k] for k in ("position", "orientation", "label") if k in fields
+        }
+        extra = {k: fields[k] for k in ("color", "width", "line_style") if k in fields}
+        if core:
+            self._push(SetReferenceLineFieldsCommand(line, **core))
+        if extra:
+            if "width" in extra:
+                extra["width"] = float(extra["width"])
+            self._push(SetAttributesCommand(line, "Edit Reference Line Style", **extra))
         return line
 
     def set_attributes(

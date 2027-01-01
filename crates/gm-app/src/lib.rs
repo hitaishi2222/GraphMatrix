@@ -529,6 +529,8 @@ pub enum EditTarget {
     PanelXLabel(usize),
     PanelYLabel(usize),
     PanelY2Label(usize),
+    PanelTitle(usize),
+    PanelSubtitle(usize),
     FigureXMin,
     FigureXMax,
     FigureYMin,
@@ -971,6 +973,8 @@ pub struct GraphMatrixApp {
     pub font_picker: Option<FontPickerState>,
     pub available_fonts: Vec<String>,
     pub column_anchor: Option<usize>,
+    pub grid_anchor: Option<(usize, usize)>,
+    pub legend_drag_panel: Option<usize>,
     pub row_anchor: Option<u32>,
     pub legend_drag: Option<((f32, f32), (f64, f64))>,
     pub opacity_drag: bool,
@@ -1294,6 +1298,8 @@ impl GraphMatrixApp {
             font_picker: None,
             available_fonts,
             column_anchor: None,
+            grid_anchor: None,
+            legend_drag_panel: None,
             row_anchor: None,
             legend_drag: None,
             opacity_drag: false,
@@ -2388,14 +2394,31 @@ impl GraphMatrixApp {
             }
         } else if self.active_figure().show_legend
             && !self.active_figure().legend.is_empty()
-            && layout.legend.contains(local_x, local_y)
+            && layout
+                .panels
+                .iter()
+                .any(|p| p.legend.contains(local_x, local_y))
         {
             self.push_undo();
             self.selected_annotation = false;
             self.annotation_editing = None;
             self.dragging = None;
             let fig = self.active_figure();
-            self.legend_drag = Some((start_win, (fig.legend_x, fig.legend_y)));
+            let (pw, ph) = gm_figure::paper_size(fig);
+            let sx = (pw / gm_figure::PAPER_W).max(0.01);
+            let sy = (ph / gm_figure::PAPER_H).max(0.01);
+            let hit_panel = layout
+                .panels
+                .iter()
+                .enumerate()
+                .find(|(_, p)| p.legend.contains(local_x, local_y))
+                .map(|(i, _)| i);
+            let start_pos = hit_panel
+                .and_then(|pi| layout.panels.get(pi))
+                .map(|p| ((p.legend.x / sx) as f64, (p.legend.y / sy) as f64))
+                .unwrap_or((fig.legend_x, fig.legend_y));
+            self.legend_drag_panel = hit_panel;
+            self.legend_drag = Some((start_win, start_pos));
         } else {
             self.selected_annotation = false;
             self.annotation_editing = None;
@@ -2503,11 +2526,28 @@ impl GraphMatrixApp {
             let sx = (pw / gm_figure::PAPER_W).max(0.01);
             let sy = (ph / gm_figure::PAPER_H).max(0.01);
             let layout = gm_figure::FigureLayout::compute(self.active_figure());
-            let max_x = (gm_figure::PAPER_W - layout.legend.w / sx).max(0.0) as f64;
-            let max_y = (gm_figure::PAPER_H - layout.legend.h / sy).max(0.0) as f64;
-            let fig = self.active_figure_mut();
-            fig.legend_x = (start_pos.0 + dx as f64 / sx as f64).clamp(0.0, max_x);
-            fig.legend_y = (start_pos.1 + dy as f64 / sy as f64).clamp(0.0, max_y);
+            let new_x = start_pos.0 + dx as f64 / sx as f64;
+            let new_y = start_pos.1 + dy as f64 / sy as f64;
+            if let Some(pi) = self.legend_drag_panel {
+                let (w, h) = layout
+                    .panels
+                    .get(pi)
+                    .map(|p| (p.legend.w, p.legend.h))
+                    .unwrap_or((layout.legend.w, layout.legend.h));
+                let max_x = (gm_figure::PAPER_W - w / sx).max(0.0) as f64;
+                let max_y = (gm_figure::PAPER_H - h / sy).max(0.0) as f64;
+                let fig = self.active_figure_mut();
+                if let Some(panel) = fig.panels.get_mut(pi) {
+                    panel.legend_x = Some(new_x.clamp(0.0, max_x));
+                    panel.legend_y = Some(new_y.clamp(0.0, max_y));
+                }
+            } else {
+                let max_x = (gm_figure::PAPER_W - layout.legend.w / sx).max(0.0) as f64;
+                let max_y = (gm_figure::PAPER_H - layout.legend.h / sy).max(0.0) as f64;
+                let fig = self.active_figure_mut();
+                fig.legend_x = new_x.clamp(0.0, max_x);
+                fig.legend_y = new_y.clamp(0.0, max_y);
+            }
             cx.notify();
             return;
         }
@@ -2595,19 +2635,39 @@ impl GraphMatrixApp {
             return;
         }
         if self.legend_drag.take().is_some() {
-            let (x, y) = {
-                let fig = self.active_figure();
-                (fig.legend_x, fig.legend_y)
-            };
-            if self.mutate(
-                "graph.apply",
-                serde_json::json!({"fields": {"legend_x": x, "legend_y": y}}),
-                "Move legend",
-                cx,
-            ) {
-                self.mark_dirty();
-                self.status_message =
-                    Some("Legend repositioned — drag it on the figure to move".into());
+            let dragged_panel = self.legend_drag_panel.take();
+            if let Some(pi) = dragged_panel {
+                let (x, y) = self
+                    .active_figure()
+                    .panels
+                    .get(pi)
+                    .and_then(|p| p.legend_x.zip(p.legend_y))
+                    .unwrap_or((486.0, 88.0));
+                if self.mutate(
+                    "graph.apply",
+                    serde_json::json!({"layer": pi, "fields": {"legend_x": x, "legend_y": y}}),
+                    "Move legend",
+                    cx,
+                ) {
+                    self.mark_dirty();
+                    self.status_message =
+                        Some("Legend repositioned — drag it on the figure to move".into());
+                }
+            } else {
+                let (x, y) = {
+                    let fig = self.active_figure();
+                    (fig.legend_x, fig.legend_y)
+                };
+                if self.mutate(
+                    "graph.apply",
+                    serde_json::json!({"fields": {"legend_x": x, "legend_y": y}}),
+                    "Move legend",
+                    cx,
+                ) {
+                    self.mark_dirty();
+                    self.status_message =
+                        Some("Legend repositioned — drag it on the figure to move".into());
+                }
             }
         }
         if self.page_pan_drag.take().is_some() {

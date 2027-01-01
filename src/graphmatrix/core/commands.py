@@ -671,7 +671,7 @@ class SetAttributesCommand(Command):
 
 
 class SetReferenceLineFieldsCommand(Command):
-    """Edit a reference line's position/orientation/label in one step.
+    """Edit a reference line's position/orientation/label/style in one step.
 
     ``SetAttributesCommand`` cannot carry a model attribute also named
     ``label`` (it collides with the command-label argument), so reference-line
@@ -687,6 +687,9 @@ class SetReferenceLineFieldsCommand(Command):
         position: float | None = None,
         orientation: str | None = None,
         label: str | None = None,
+        color: str | None = None,
+        width: float | None = None,
+        line_style: str | None = None,
     ) -> None:
         self._line = line
         self._new = {
@@ -695,6 +698,9 @@ class SetReferenceLineFieldsCommand(Command):
                 ("position", position),
                 ("orientation", orientation),
                 ("label", label),
+                ("color", color),
+                ("width", width),
+                ("line_style", line_style),
             )
             if value is not None
         }
@@ -929,12 +935,51 @@ class AddLayerCommand(Command):
 
     def __init__(self, graph: Graph, layer: Layer) -> None:
         self._graph, self._layer = graph, layer
+        self._old_rows: int | None = None
+        self._old_cols: int | None = None
+        self._old_grid: tuple[Any, Any, int, int] | None = None
 
     def execute(self) -> None:
-        self._graph.layers.append(self._layer)
+        graph = self._graph
+        layer = self._layer
+        self._old_rows = int(graph.layout_rows)
+        self._old_cols = int(graph.layout_cols)
+        self._old_grid = (
+            layer.grid_row,
+            layer.grid_col,
+            int(layer.grid_row_span or 1),
+            int(layer.grid_col_span or 1),
+        )
+        graph.layers.append(layer)
+        if str(graph.graph_type) == "grid":
+            try:
+                from .grid import resolve_grid
+
+                rows, _cols, placements = resolve_grid(graph, strict=False)
+                if rows != graph.layout_rows:
+                    graph.layout_rows = rows
+                graph.sync_layout()
+                if layer.grid_row is None and placements:
+                    placement = placements[-1]
+                    layer.grid_row = placement.row
+                    layer.grid_col = placement.col
+                    layer.grid_row_span = placement.row_span
+                    layer.grid_col_span = placement.col_span
+            except Exception:  # noqa: BLE001, S110 - keep historical lenient add
+                pass
 
     def undo(self) -> None:
-        self._graph.remove_layer(self._layer)
+        layer = self._layer
+        if layer in self._graph.layers:
+            self._graph.layers.remove(layer)
+        if self._old_rows is not None:
+            self._graph.layout_rows = self._old_rows
+        if self._old_cols is not None:
+            self._graph.layout_cols = self._old_cols
+        if self._old_grid is not None:
+            layer.grid_row, layer.grid_col, layer.grid_row_span, layer.grid_col_span = (
+                self._old_grid
+            )
 
 
 class MoveLayerCommand(Command):

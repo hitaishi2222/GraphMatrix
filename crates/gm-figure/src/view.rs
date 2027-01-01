@@ -10,7 +10,8 @@ use gm_bridge::{Figure, Plot};
 use gm_ui::{FONT_MONO, FONT_SANS, Theme};
 
 use crate::layout::{
-    FigureLayout, PanelLayout, Rect, figure_font_name, figure_style, legend_metrics, uses_panels,
+    FigureLayout, PanelLayout, Rect, figure_font_name, figure_style, legend_metrics_cols,
+    line_style_dashes, uses_panels,
 };
 use crate::marker::{MarkerShape, marker_is_solid, marker_polygon, marker_segments, marker_shape};
 use crate::marks::{Mark, build_panel_marks, cmap_color, panel_is_3d};
@@ -321,6 +322,12 @@ fn panel_figure(fig: &Figure, panel_index: usize, multi: bool) -> Figure {
             .filter(|p| p.panel as usize == panel_index)
             .cloned()
             .collect();
+        out.drawings = fig
+            .drawings
+            .iter()
+            .filter(|d| d.panel as usize == panel_index)
+            .cloned()
+            .collect();
         out.annotation.leader = out.annotation.leader && panel_index == 0;
         out.hover.active = out.hover.active && panel_index == 0;
     }
@@ -444,30 +451,60 @@ fn paint_plot(
                 paint_mark(window, origin, mark);
             }
 
-            // Threshold / reference lines.
+            // Threshold / reference lines (per-line colour, width and dash).
             for refline in &fig.reflines {
+                let ref_color = if refline.color.trim().is_empty() {
+                    hover_line
+                } else {
+                    rgb(hex(&refline.color, style.ink_secondary))
+                };
+                let ref_width = (refline.width.max(0.1) as f32).max(0.6) * z;
+                let dash = line_style_dashes(&refline.line_style)
+                    .map(|pat| pat.iter().map(|v| px(v * z)).collect::<Vec<_>>());
                 if refline.axis == "h" {
                     let y = layout.map(0.0, refline.value).1;
-                    stroke_dashed(
-                        window,
-                        origin,
-                        (plot.x, y),
-                        (plot.right(), y),
-                        1.1 * z,
-                        &[px(4.0 * z), px(4.0 * z)],
-                        hover_line,
-                    );
+                    if let Some(pattern) = dash.as_deref() {
+                        stroke_dashed(
+                            window,
+                            origin,
+                            (plot.x, y),
+                            (plot.right(), y),
+                            ref_width,
+                            pattern,
+                            ref_color,
+                        );
+                    } else {
+                        stroke_line(
+                            window,
+                            origin,
+                            (plot.x, y),
+                            (plot.right(), y),
+                            ref_width,
+                            ref_color,
+                        );
+                    }
                 } else {
                     let x = layout.map(refline.value, 0.0).0;
-                    stroke_dashed(
-                        window,
-                        origin,
-                        (x, plot.y),
-                        (x, plot.bottom()),
-                        1.1 * z,
-                        &[px(4.0 * z), px(4.0 * z)],
-                        hover_line,
-                    );
+                    if let Some(pattern) = dash.as_deref() {
+                        stroke_dashed(
+                            window,
+                            origin,
+                            (x, plot.y),
+                            (x, plot.bottom()),
+                            ref_width,
+                            pattern,
+                            ref_color,
+                        );
+                    } else {
+                        stroke_line(
+                            window,
+                            origin,
+                            (x, plot.y),
+                            (x, plot.bottom()),
+                            ref_width,
+                            ref_color,
+                        );
+                    }
                 }
             }
 
@@ -743,16 +780,6 @@ fn paint_plot(
         }
         let _ = span;
     }
-
-    // Annotation leader line painted under overlay elements.
-    if fig.annotation.leader {
-        let peak = layout.map(fig.annotation.leader_x, fig.annotation.leader_y);
-        let target = (
-            layout.annotation.x + 3.0 * z,
-            layout.annotation.y + layout.annotation.h - 3.0 * z,
-        );
-        stroke_line(window, origin, peak, target, 1.0 * z, hover_line);
-    }
 }
 
 fn panel_legend_entries(fig: &Figure) -> Vec<gm_bridge::LegendEntry> {
@@ -857,6 +884,50 @@ pub fn render_paper(fig: &Figure, _theme: Theme, opts: &FigureRenderOptions) -> 
                 .whitespace_nowrap()
                 .child(render_math(&fig.subtitle)),
         );
+    }
+
+    // Per-panel titles/subtitles.
+    for panel in layout.panels.iter() {
+        if !panel.title.trim().is_empty() {
+            let tr = panel.title_rect;
+            paper = paper.child(
+                div()
+                    .absolute()
+                    .left(px(tr.x))
+                    .top(px(tr.y))
+                    .w(px(tr.w))
+                    .h(px(tr.h.max(10.0)))
+                    .flex()
+                    .items_center()
+                    .font_family(FONT_SANS)
+                    .text_size(px((style.label_pt * 1.02).max(7.0) * z))
+                    .font_weight(FontWeight(600.0))
+                    .text_color(rgb(style.ink))
+                    .whitespace_nowrap()
+                    .overflow_hidden()
+                    .child(render_math(&panel.title)),
+            );
+        }
+        if !panel.subtitle.trim().is_empty() {
+            let sr = panel.subtitle_rect;
+            paper = paper.child(
+                div()
+                    .absolute()
+                    .left(px(sr.x))
+                    .top(px(sr.y))
+                    .w(px(sr.w))
+                    .h(px(sr.h.max(9.0)))
+                    .flex()
+                    .items_center()
+                    .font_family(FONT_SANS)
+                    .text_size(px((style.label_pt * 0.82).max(6.0) * z))
+                    .font_weight(FontWeight(400.0))
+                    .text_color(rgb(style.ink_secondary))
+                    .whitespace_nowrap()
+                    .overflow_hidden()
+                    .child(render_math(&panel.subtitle)),
+            );
+        }
     }
 
     // Per-panel ticks and axis labels (one panel for single-panel figures).
@@ -1084,6 +1155,47 @@ pub fn render_paper(fig: &Figure, _theme: Theme, opts: &FigureRenderOptions) -> 
         }
     }
 
+    // Annotation leader lines painted over the paper but under boxes.
+    if layout.annotations.iter().any(|a| a.leader_point.is_some()) {
+        let leader_layout = layout.clone();
+        let leader_style = style;
+        let leader_canvas = canvas(
+            |_bounds, _window, _cx| (),
+            move |bounds, _state, window, _cx| {
+                for ann_layout in &leader_layout.annotations {
+                    let Some((pt_x, pt_y)) = ann_layout.leader_point else {
+                        continue;
+                    };
+                    // Start near the annotation box edge closest to the point.
+                    let r = ann_layout.rect;
+                    let sx = pt_x.clamp(r.x, r.right());
+                    let sy = pt_y.clamp(r.y, r.bottom());
+                    stroke_line(
+                        window,
+                        bounds.origin,
+                        (sx, sy),
+                        (pt_x, pt_y),
+                        1.0 * z,
+                        rgb(leader_style.ink_secondary),
+                    );
+                    window.paint_quad(gpui::fill(
+                        Bounds {
+                            origin: point_at(bounds.origin, pt_x - 3.0 * z, pt_y - 3.0 * z),
+                            size: size(px(6.0 * z), px(6.0 * z)),
+                        },
+                        rgb(leader_style.ink),
+                    ));
+                }
+            },
+        )
+        .absolute()
+        .left(px(0.0))
+        .top(px(0.0))
+        .w(px(paper_w))
+        .h(px(paper_h));
+        paper = paper.child(leader_canvas);
+    }
+
     // Per-panel legends (single-panel legends use the draggable paper rect).
     for (panel_index, panel) in layout.panels.iter().enumerate() {
         let panel_fig = panel_figure(fig, panel_index, multi);
@@ -1098,8 +1210,15 @@ pub fn render_paper(fig: &Figure, _theme: Theme, opts: &FigureRenderOptions) -> 
             .iter()
             .map(|e| render_math(&e.name).chars().count() as f32)
             .fold(0.0_f32, f32::max);
-        let (_, _, row_h) = legend_metrics(&style, entries.len(), max_chars, multi);
-        let row_h = row_h * z;
+        let cols = panel.legend_cols.max(1) as usize;
+        let (_, _, row_h_unscaled) = legend_metrics_cols(
+            &style,
+            entries.len(),
+            max_chars,
+            multi,
+            panel.legend_cols.max(1),
+        );
+        let row_h = row_h_unscaled * z;
         let legend = panel.legend;
         let legend_alpha = (fig.legend_bg_opacity.clamp(0.0, 1.0) * 255.0).round() as u8;
         let mut legend_el = div()
@@ -1111,7 +1230,7 @@ pub fn render_paper(fig: &Figure, _theme: Theme, opts: &FigureRenderOptions) -> 
             .bg(alpha(style.paper_bg, legend_alpha))
             .rounded(px(2.0 * z))
             .flex()
-            .flex_col()
+            .flex_row()
             .px(px((if multi { 6.0 } else { 10.0 }) * z))
             .pt(px((if multi { 3.0 } else { 6.0 }) * z));
         if fig.legend_border {
@@ -1119,111 +1238,143 @@ pub fn render_paper(fig: &Figure, _theme: Theme, opts: &FigureRenderOptions) -> 
                 .border(px((1.0 * z).max(0.5)))
                 .border_color(rgb(style.grid_color));
         }
-        for entry in &entries {
-            let Some(plot) = panel_fig
-                .plots
-                .iter()
-                .find(|p| !p.hidden && (p.legend == entry.name || p.name == entry.name))
-            else {
-                continue;
-            };
-            let color = rgb(hex(&entry.color, 0x0C8C93));
-            let style_kind = plot_style_key(plot);
-            let draw_line = !matches!(
-                style_kind.as_str(),
-                "scatter" | "bar" | "heatmap" | "contour" | "color-mapped scatter"
-            );
-            let draw_box = matches!(style_kind.as_str(), "bar" | "heatmap" | "contour");
-            let shape = if draw_box || !draw_line {
-                None
-            } else {
-                plot_marker_shape(entry.symbol, Some(plot))
-            };
-            let mut row = div()
-                .h(px(row_h))
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px((if multi { 5.0 } else { 8.0 }) * z));
-            let glyph = canvas(
-                |_bounds, _window, _cx| (),
-                move |bounds, _state, window, _cx| {
-                    let h = bounds.size.height.to_f64() as f32;
-                    let w = bounds.size.width.to_f64() as f32;
-                    let cy = bounds.origin.y + px(h * 0.5);
-                    if draw_box {
-                        let bx = bounds.origin.x + px(2.0 * z);
-                        let bw = px((w - 4.0 * z).max(4.0));
-                        let bh = px((h * 0.55).max(4.0));
-                        let by = cy - px(h * 0.275);
-                        window.paint_quad(gpui::fill(
-                            Bounds {
-                                origin: point(bx, by),
-                                size: size(bw, bh),
-                            },
-                            color,
-                        ));
-                    } else if draw_line {
-                        let mut builder = PathBuilder::stroke(px((2.0 * z).max(0.7)));
-                        builder.move_to(point(bounds.origin.x, cy));
-                        builder.line_to(point(bounds.origin.x + px(w), cy));
-                        if let Ok(path) = builder.build() {
-                            window.paint_path(path, color);
+        let rows = entries.len().div_ceil(cols);
+        let col_w = legend.w / cols as f32;
+        for col_index in 0..cols {
+            let mut col_el = div().w(px((col_w - 2.0).max(8.0))).flex().flex_col();
+            for row_index in 0..rows {
+                let entry_index = col_index * rows + row_index;
+                let Some(entry) = entries.get(entry_index) else {
+                    break;
+                };
+                let Some(plot) = panel_fig
+                    .plots
+                    .iter()
+                    .find(|p| !p.hidden && (p.legend == entry.name || p.name == entry.name))
+                else {
+                    continue;
+                };
+                let color = rgb(hex(&entry.color, 0x0C8C93));
+                let style_kind = plot_style_key(plot);
+                let draw_line = !matches!(
+                    style_kind.as_str(),
+                    "scatter" | "bar" | "heatmap" | "contour" | "color-mapped scatter"
+                );
+                let draw_box = matches!(style_kind.as_str(), "bar" | "heatmap" | "contour");
+                let shape = if draw_box || !draw_line {
+                    None
+                } else {
+                    plot_marker_shape(entry.symbol, Some(plot))
+                };
+                let glyph_w = if multi { 16.0 } else { 20.0 } * z;
+                let mut row = div()
+                    .h(px(row_h))
+                    .w_full()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px((if multi { 5.0 } else { 8.0 }) * z));
+                let glyph = canvas(
+                    |_bounds, _window, _cx| (),
+                    move |bounds, _state, window, _cx| {
+                        let h = bounds.size.height.to_f64() as f32;
+                        let w = bounds.size.width.to_f64() as f32;
+                        let cy = bounds.origin.y + px(h * 0.5);
+                        if draw_box {
+                            let bx = bounds.origin.x + px(2.0 * z);
+                            let bw = px((w - 4.0 * z).max(4.0));
+                            let bh = px((h * 0.55).max(4.0));
+                            let by = cy - px(h * 0.275);
+                            window.paint_quad(gpui::fill(
+                                Bounds {
+                                    origin: point(bx, by),
+                                    size: size(bw, bh),
+                                },
+                                color,
+                            ));
+                        } else if draw_line {
+                            let mut builder = PathBuilder::stroke(px((2.0 * z).max(0.7)));
+                            builder.move_to(point(bounds.origin.x, cy));
+                            builder.line_to(point(bounds.origin.x + px(w), cy));
+                            if let Ok(path) = builder.build() {
+                                window.paint_path(path, color);
+                            }
+                        } else {
+                            let c = bounds.origin.x + px(w * 0.5);
+                            paint_marker_at(
+                                window,
+                                point(c, cy),
+                                px(3.2 * z),
+                                MarkerShape::Circle,
+                                color,
+                                color,
+                                px((1.0 * z).max(0.6)),
+                            );
                         }
-                    } else {
-                        let c = bounds.origin.x + px(w * 0.5);
-                        paint_marker_at(
-                            window,
-                            point(c, cy),
-                            px(3.2 * z),
-                            MarkerShape::Circle,
-                            color,
-                            color,
-                            px((1.0 * z).max(0.6)),
-                        );
-                    }
-                    if let Some(shape) = shape {
-                        paint_marker_at(
-                            window,
-                            point(bounds.origin.x + px(w * 0.5), cy),
-                            px(3.2 * z),
-                            shape,
-                            color,
-                            color,
-                            px((1.0 * z).max(0.6)),
-                        );
-                    }
-                },
-            )
-            .w(px((if multi { 16.0 } else { 20.0 }) * z))
-            .h(px(row_h));
-            row = row.child(glyph);
-            row = row.child(
-                div()
-                    .font_family(FONT_SANS)
-                    .text_size(px(style.legend_pt * z))
-                    .font_weight(FontWeight(600.0))
-                    .line_height(px(style.legend_pt * 1.2 * z))
-                    .text_color(rgb(style.ink))
-                    .whitespace_nowrap()
-                    .child(render_math(&entry.name)),
-            );
-            legend_el = legend_el.child(row);
+                        if let Some(shape) = shape {
+                            paint_marker_at(
+                                window,
+                                point(bounds.origin.x + px(w * 0.5), cy),
+                                px(3.2 * z),
+                                shape,
+                                color,
+                                color,
+                                px((1.0 * z).max(0.6)),
+                            );
+                        }
+                    },
+                )
+                .w(px(glyph_w))
+                .h(px(row_h));
+                row = row.child(glyph);
+                row = row.child(
+                    div()
+                        .font_family(FONT_SANS)
+                        .text_size(px(style.legend_pt * z))
+                        .font_weight(FontWeight(600.0))
+                        .line_height(px(style.legend_pt * 1.2 * z))
+                        .text_color(rgb(style.ink))
+                        .whitespace_nowrap()
+                        .overflow_hidden()
+                        .child(render_math(&entry.name)),
+                );
+                col_el = col_el.child(row);
+            }
+            legend_el = legend_el.child(col_el);
         }
         paper = paper.child(legend_el);
     }
 
-    // Annotation box + text + handles (only when an annotation exists).
-    if !fig.annotation.text.trim().is_empty() || opts.editing {
-        let ann = layout.annotation;
-        let ann_color = hex(&fig.annotation.color, 0x18222F);
-        let editing_text = if opts.editing {
-            opts.edit_text
-                .clone()
-                .unwrap_or_else(|| fig.annotation.text.clone())
+    // Annotation boxes + text + handles (multi-annotation, wrapped, optional
+    // background box).
+    for (ann_rendered, ann_layout) in layout.annotations.iter().enumerate() {
+        let ann_data = if ann_layout.source_index == usize::MAX {
+            &fig.annotation
         } else {
-            render_math(&fig.annotation.text)
+            match fig.annotations.get(ann_layout.source_index) {
+                Some(value) => value,
+                None => continue,
+            }
         };
+        if ann_data.text.trim().is_empty() {
+            continue;
+        }
+        let ann = ann_layout.rect;
+        let ann_color = hex(&ann_data.color, 0x18222F);
+        let size = ann_data.size.max(4.0) as f32 * z;
+        let mut text_el = div().flex().flex_col().items_start().justify_center();
+        for line in &ann_layout.lines {
+            text_el = text_el.child(
+                div()
+                    .font_family(FONT_SANS)
+                    .text_size(px(size))
+                    .font_weight(FontWeight(if ann_data.bold { 700.0 } else { 500.0 }))
+                    .line_height(px(size * 1.28))
+                    .text_color(rgb(ann_color))
+                    .whitespace_nowrap()
+                    .child(line.clone()),
+            );
+        }
         let mut ann_el = div()
             .absolute()
             .left(px(ann.x))
@@ -1232,28 +1383,24 @@ pub fn render_paper(fig: &Figure, _theme: Theme, opts: &FigureRenderOptions) -> 
             .h(px(ann.h))
             .flex()
             .items_center()
-            .justify_center()
+            .justify_start()
+            .px(px(4.0 * z))
             .rounded(px(2.0 * z))
-            .font_family(FONT_SANS)
-            .text_size(px(fig.annotation.size as f32 * z))
-            .font_weight(FontWeight(if fig.annotation.bold { 700.0 } else { 600.0 }))
-            .line_height(px(14.0 * z))
-            .text_color(rgb(ann_color))
-            .whitespace_nowrap()
-            .child(editing_text);
-        if opts.selected || opts.editing {
+            .child(text_el);
+        if !ann_data.background.trim().is_empty() {
+            let bg = hex(&ann_data.background, 0xFFFFFF);
             ann_el = ann_el
-                .bg(rgba(0x25AC9A14))
+                .bg(alpha(bg, 0xF2))
+                .border(px((0.8 * z).max(0.4)))
+                .border_color(rgba((style.grid_color << 8) | 0xAA));
+        }
+        if (opts.selected || opts.editing) && ann_rendered == 0 {
+            ann_el = ann_el
                 .border(px((if opts.editing { 1.5 } else { 1.25 }) * z))
                 .border_color(rgb(if opts.editing { 0x46DCC7 } else { 0x0E9C8C }));
         }
-        if opts.editing {
-            ann_el = ann_el.child("");
-        }
         paper = paper.child(ann_el);
-
-        if opts.selected && !opts.editing {
-            // Eight resize handles.
+        if opts.selected && !opts.editing && ann_rendered == 0 {
             let hs = 3.5 * z;
             let handle_positions = [
                 (ann.x - hs, ann.y - hs),
@@ -1279,19 +1426,36 @@ pub fn render_paper(fig: &Figure, _theme: Theme, opts: &FigureRenderOptions) -> 
                 );
             }
         }
+    }
 
-        if fig.annotation.leader {
-            let (px_x, px_y) = layout.map(fig.annotation.leader_x, fig.annotation.leader_y);
-            paper = paper.child(
-                div()
-                    .absolute()
-                    .left(px(px_x - 3.0 * z))
-                    .top(px(px_y - 3.0 * z))
-                    .size(px(6.0 * z))
-                    .rounded_full()
-                    .bg(rgb(style.ink)),
-            );
+    // Text drawing shapes (data anchored).
+    for drawing in fig.drawings.iter().filter(|d| d.visible) {
+        let kind = drawing.kind.trim().to_ascii_lowercase();
+        if kind != "text" || drawing.text.trim().is_empty() {
+            continue;
         }
+        let panel_index = if multi {
+            (drawing.panel as usize).min(layout.panels.len().saturating_sub(1))
+        } else {
+            0
+        };
+        let Some(panel) = layout.panels.get(panel_index) else {
+            continue;
+        };
+        let (dx, dy) = panel.map(drawing.x1, drawing.y1);
+        let color = rgb(hex(&drawing.color, 0x4C8DFF));
+        let font_size = (drawing.font_size.max(4.0) as f32) * z;
+        paper = paper.child(
+            div()
+                .absolute()
+                .left(px(dx))
+                .top(px(dy))
+                .font_family(FONT_SANS)
+                .text_size(px(font_size))
+                .text_color(color)
+                .whitespace_nowrap()
+                .child(render_math(&drawing.text)),
+        );
     }
 
     // Hover crosshair ring, value badges and data readout popover.

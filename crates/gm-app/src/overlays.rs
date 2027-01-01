@@ -908,7 +908,12 @@ impl GraphMatrixApp {
                     Act::ShowShortcuts,
                 ),
                 ("Documentation", Some("book-open"), None, Act::ShowDocs),
-                ("Check for updates", Some("download"), None, Act::CheckForUpdates),
+                (
+                    "Check for updates",
+                    Some("download"),
+                    None,
+                    Act::CheckForUpdates,
+                ),
                 ("About GraphMatrix", Some("info"), None, Act::ShowAbout),
             ],
             MenuId::Graph => vec![],

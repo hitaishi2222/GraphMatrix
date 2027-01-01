@@ -2154,6 +2154,191 @@ impl GraphMatrixApp {
             cx.notify();
             return;
         }
+        if let Some(rest) = id.strip_prefix("fig.gridplot:")
+            && let Ok(idx) = rest.parse::<usize>()
+            && let Some(plot) = self.active_figure().plots.get(idx)
+        {
+            let panel = plot.panel as usize;
+            let name = plot.name.clone();
+            self.selected_plot = Some(idx);
+            self.selected_annotation = false;
+            self.active_panel = panel;
+            self.grid_anchor = None;
+            self.status_message = Some(format!(
+                "Selected plot {} for grid placement (Panel {})",
+                if name.trim().is_empty() {
+                    format!("#{}", idx + 1)
+                } else {
+                    name
+                },
+                panel + 1
+            ));
+            cx.notify();
+            return;
+        }
+        if let Some(rest) = id.strip_prefix("fig.gridspot:") {
+            if let Ok(spot) = rest.parse::<usize>() {
+                let fig = self.active_figure();
+                let rows = fig.layout_rows.max(1) as usize;
+                let cols = fig.layout_cols.max(1) as usize;
+                if spot >= 1 && spot <= rows * cols {
+                    let r = (spot - 1) / cols;
+                    let c = (spot - 1) % cols;
+                    if let Some((ar, ac)) = self.grid_anchor {
+                        let r0 = ar.min(r);
+                        let r1 = ar.max(r);
+                        let c0 = ac.min(c);
+                        let c1 = ac.max(c);
+                        let rs = r1 - r0 + 1;
+                        let cs = c1 - c0 + 1;
+                        let total = fig.panels.len().max(fig.layer_count as usize).max(1);
+                        let active = self.active_panel.min(total - 1);
+                        let explicit = fig.panels.iter().any(|p| {
+                            p.grid_row != 0 || p.grid_col != 0 || p.row_span > 1 || p.col_span > 1
+                        });
+                        let mut conflict: Option<usize> = None;
+                        for (idx, panel) in fig.panels.iter().enumerate() {
+                            if idx == active {
+                                continue;
+                            }
+                            let (pr, pc, prs, pcs) = if explicit {
+                                (
+                                    panel.grid_row as usize,
+                                    panel.grid_col as usize,
+                                    panel.row_span.max(1) as usize,
+                                    panel.col_span.max(1) as usize,
+                                )
+                            } else {
+                                (
+                                    (idx / cols.max(1)).min(rows.saturating_sub(1)),
+                                    idx % cols.max(1),
+                                    1,
+                                    1,
+                                )
+                            };
+                            let overlaps =
+                                r0 < pr + prs && pr < r0 + rs && c0 < pc + pcs && pc < c0 + cs;
+                            if overlaps {
+                                conflict = Some(idx + 1);
+                                break;
+                            }
+                        }
+                        if let Some(other) = conflict {
+                            self.notify_error(
+                                format!(
+                                    "Grid region r{} c{} ({}×{}) overlaps Panel {}",
+                                    r0 + 1,
+                                    c0 + 1,
+                                    rs,
+                                    cs,
+                                    other
+                                ),
+                                cx,
+                            );
+                            self.grid_anchor = None;
+                            cx.notify();
+                            return;
+                        }
+                        self.push_undo();
+                        {
+                            let fig_mut = self.active_figure_mut();
+                            while fig_mut.panels.len() <= active {
+                                fig_mut.panels.push(gm_bridge::FigurePanel::default());
+                            }
+                            let panel = &mut fig_mut.panels[active];
+                            panel.grid_row = r0 as u32;
+                            panel.grid_col = c0 as u32;
+                            panel.row_span = rs as u32;
+                            panel.col_span = cs as u32;
+                        }
+                        if !self.mutate(
+                            "graph.apply",
+                            json!({
+                                "layer": active,
+                                "fields": {
+                                    "grid_row": r0,
+                                    "grid_col": c0,
+                                    "grid_row_span": rs,
+                                    "grid_col_span": cs,
+                                }
+                            }),
+                            "Place panel on grid",
+                            cx,
+                        ) {
+                            self.grid_anchor = None;
+                            return;
+                        }
+                        self.grid_anchor = None;
+                        self.mark_dirty();
+                        self.status_message = Some(format!(
+                            "Panel {} → r{} c{} ({}×{})",
+                            active + 1,
+                            r0 + 1,
+                            c0 + 1,
+                            rs,
+                            cs
+                        ));
+                    } else {
+                        self.grid_anchor = Some((r, c));
+                        self.active_panel = self.active_panel.min(
+                            self.active_figure()
+                                .panels
+                                .len()
+                                .max(self.active_figure().layer_count as usize)
+                                .max(1)
+                                - 1,
+                        );
+                        self.status_message = Some(format!(
+                            "Grid start spot {} selected — click the end spot",
+                            spot
+                        ));
+                    }
+                }
+            }
+            cx.notify();
+            return;
+        }
+        if id == "fig.grid_add_row" || id == "fig.grid_add_col" {
+            let is_row = id == "fig.grid_add_row";
+            let (rows, cols) = {
+                let fig = self.active_figure();
+                (fig.layout_rows.max(1), fig.layout_cols.max(1))
+            };
+            let (new_rows, new_cols) = if is_row {
+                (rows.saturating_add(1).min(32), cols)
+            } else {
+                (rows, cols.saturating_add(1).min(32))
+            };
+            self.push_undo();
+            {
+                let fig_mut = self.active_figure_mut();
+                fig_mut.layout_rows = new_rows;
+                fig_mut.layout_cols = new_cols;
+            }
+            if !self.mutate(
+                "graph.apply",
+                json!({"fields": {"layout_rows": new_rows, "layout_cols": new_cols}}),
+                "Grow grid",
+                cx,
+            ) {
+                return;
+            }
+            self.grid_anchor = None;
+            self.mark_dirty();
+            self.status_message = Some(format!("Grid → {} × {}", new_rows, new_cols));
+            cx.notify();
+            return;
+        }
+        if id == "fig.grid_trim" {
+            if !self.mutate("graph.trim_grid", json!({}), "Trim empty grid tracks", cx) {
+                return;
+            }
+            self.grid_anchor = None;
+            self.mark_dirty();
+            self.status_message = Some("Trimmed empty grid rows/columns".into());
+            cx.notify();
+            return;
+        }
         if let Some(rest) = id.strip_prefix("fig.field:") {
             let target = match rest {
                 "title" => EditTarget::FigureTitle,
@@ -2186,6 +2371,24 @@ impl GraphMatrixApp {
                         .max(self.active_figure().layer_count as usize)
                         .max(1);
                     EditTarget::PanelY2Label(self.active_panel.min(count - 1))
+                }
+                "panel_title" => {
+                    let count = self
+                        .active_figure()
+                        .panels
+                        .len()
+                        .max(self.active_figure().layer_count as usize)
+                        .max(1);
+                    EditTarget::PanelTitle(self.active_panel.min(count - 1))
+                }
+                "panel_subtitle" => {
+                    let count = self
+                        .active_figure()
+                        .panels
+                        .len()
+                        .max(self.active_figure().layer_count as usize)
+                        .max(1);
+                    EditTarget::PanelSubtitle(self.active_panel.min(count - 1))
                 }
                 "x_min" => EditTarget::FigureXMin,
                 "x_max" => EditTarget::FigureXMax,
@@ -2533,16 +2736,55 @@ impl GraphMatrixApp {
         if id == "fig.legend_reset_pos" {
             if self.has_graph() {
                 self.push_undo();
-                let fig = self.active_figure_mut();
-                fig.legend_x = 486.0;
-                fig.legend_y = 88.0;
-                if !self.mutate(
-                    "graph.apply",
-                    json!({"fields": {"legend_x": 486.0, "legend_y": 88.0}}),
-                    "Reset legend position",
-                    cx,
-                ) {
-                    return;
+                let multi_layout = self.active_figure().panels.len() > 1
+                    || self.active_figure().graph_type.eq_ignore_ascii_case("grid")
+                    || self
+                        .active_figure()
+                        .graph_type
+                        .eq_ignore_ascii_case("stack")
+                    || self
+                        .active_figure()
+                        .graph_type
+                        .eq_ignore_ascii_case("x-twin");
+                if multi_layout {
+                    let total = self.active_figure().panels.len().max(1);
+                    let active = self.active_panel.min(total - 1);
+                    {
+                        let fig = self.active_figure_mut();
+                        while fig.panels.len() <= active {
+                            fig.panels.push(gm_bridge::FigurePanel::default());
+                        }
+                        fig.panels[active].legend_x = None;
+                        fig.panels[active].legend_y = None;
+                        fig.panels[active].legend_anchor = "auto".into();
+                    }
+                    if !self.mutate(
+                        "graph.apply",
+                        json!({
+                            "layer": active,
+                            "fields": {
+                                "legend_x": null,
+                                "legend_y": null,
+                                "legend_anchor": "auto"
+                            }
+                        }),
+                        "Reset legend position",
+                        cx,
+                    ) {
+                        return;
+                    }
+                } else {
+                    let fig = self.active_figure_mut();
+                    fig.legend_x = 486.0;
+                    fig.legend_y = 88.0;
+                    if !self.mutate(
+                        "graph.apply",
+                        json!({"fields": {"legend_x": 486.0, "legend_y": 88.0}}),
+                        "Reset legend position",
+                        cx,
+                    ) {
+                        return;
+                    }
                 }
                 self.mark_dirty();
                 self.status_message = Some("Legend position reset".into());
@@ -4203,6 +4445,10 @@ fn ui_click_requires_sidecar(id: &str) -> bool {
         || id.starts_with("fig.refline_delete:")
         || id.starts_with("fig.tick_direction_")
         || id.starts_with("fig.panel:")
+        || id.starts_with("fig.gridspot:")
+        || id == "fig.grid_add_row"
+        || id == "fig.grid_add_col"
+        || id == "fig.grid_trim"
         || id.starts_with("quick.axis_style:")
         || id.starts_with("quick.tick_direction:")
         || id.starts_with("quick.series_line:")

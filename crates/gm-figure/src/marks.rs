@@ -99,6 +99,9 @@ fn marker_for(plot: &Plot, style: &str) -> Option<MarkerShape> {
         return None;
     }
     let raw = plot.symbol.trim();
+    if raw.eq_ignore_ascii_case("none") {
+        return None;
+    }
     if raw.is_empty() {
         Some(MarkerShape::Circle)
     } else {
@@ -392,24 +395,84 @@ fn add_bars(marks: &mut Vec<Mark>, plot: &Plot, layout: &FigureLayout, color: u3
     }
     let plot_rect = layout.plot;
     let baseline = layout.map_y(0.0).clamp(plot_rect.y, plot_rect.bottom());
-    let count = plot.points.len();
-    let width = (plot_rect.w / count.max(1) as f32 * 0.72).clamp(2.0 * z, 42.0 * z);
-    let stride = (count / 260).max(1);
-    for p in plot.points.iter().step_by(stride) {
+    let width = if let Some(bar_width) = plot.bar_width {
+        ((bar_width / (layout.x_range[1] - layout.x_range[0]).abs().max(1e-12) * plot_rect.w as f64)
+            .abs() as f32)
+            .clamp(1.0 * z, plot_rect.w * 0.95)
+    } else {
+        (plot_rect.w / plot.points.len().max(1) as f32 * 0.72).clamp(2.0 * z, 42.0 * z)
+    };
+    let edge_color = if plot.edge_color.trim().is_empty() {
+        color
+    } else {
+        hex(&plot.edge_color, color)
+    };
+    let edge_width = if plot.edge_width > 0.0 {
+        (plot.edge_width as f32).clamp(0.4, 12.0) * z
+    } else {
+        0.0
+    };
+    let offset = plot.bar_offset;
+    for p in plot.points.iter() {
         if !finite(p[0]) || !finite(p[1]) {
             continue;
         }
-        let (px, py) = map_point(plot, layout, p[0], p[1]);
+        let x_data = p[0] + offset;
+        let (px, py) = map_point(plot, layout, x_data, p[1]);
+        if px + width * 0.5 < plot_rect.x || px - width * 0.5 > plot_rect.right() {
+            continue;
+        }
         let top = py.min(baseline);
         let h = (baseline - py).abs().max(1.0);
-        marks.push(Mark::Rect(RectMark {
+        let rect = RectMark {
             x: px - width * 0.5,
             y: top,
             w: width,
             h,
             color,
             alpha: 0xFF,
-        }));
+        };
+        let rx = rect.x;
+        let ry = rect.y;
+        let rw = rect.w;
+        let rh = rect.h;
+        if !plot.hatch.trim().is_empty() && rw > 1.0 && rh > 1.0 {
+            let spacing = (6.0 * z).max(2.0);
+            let hatch_color = edge_color;
+            let mut offset_x = -rh;
+            while offset_x < rw {
+                let x0 = rx + offset_x.max(0.0);
+                let y0 = if offset_x < 0.0 { ry + (-offset_x) } else { ry };
+                let dy = (rh - (y0 - ry)).min(rw - (x0 - rx));
+                if dy > 0.5 {
+                    marks.push(Mark::Polyline(Polyline {
+                        pts: vec![(x0, y0), (x0 + dy, y0 + dy)],
+                        width: (0.8 * z).max(0.5),
+                        color: hatch_color,
+                        alpha: 0xB0,
+                        dashes: None,
+                    }));
+                }
+                offset_x += spacing;
+            }
+        }
+        marks.push(Mark::Rect(rect));
+        if edge_width > 0.0 {
+            let pts = vec![
+                (rx, ry),
+                (rx + rw, ry),
+                (rx + rw, ry + rh),
+                (rx, ry + rh),
+                (rx, ry),
+            ];
+            marks.push(Mark::Polyline(Polyline {
+                pts,
+                width: edge_width,
+                color: edge_color,
+                alpha: 0xFF,
+                dashes: None,
+            }));
+        }
     }
 }
 
@@ -875,6 +938,204 @@ fn add_3d(
 }
 
 /// Build the ordered data marks for one panel.
+fn add_drawing_marks(fig: &Figure, layout: &FigureLayout, marks: &mut Vec<Mark>, z: f32) {
+    for drawing in fig.drawings.iter() {
+        if !drawing.visible {
+            continue;
+        }
+        let kind = drawing.kind.trim().to_ascii_lowercase();
+        match kind.as_str() {
+            "rectangle" | "ellipse" | "hline" | "vline" | "arrow" | "ray" | "trendline" => {}
+            _ => continue,
+        }
+        let color = hex(&drawing.color, 0x4C8DFF);
+        let width = (drawing.line_width.max(0.1) as f32) * z;
+        let fill_color = drawing
+            .fill
+            .as_ref()
+            .filter(|value| !value.trim().is_empty())
+            .map(|value| hex(value, color));
+        let fill_alpha = ((drawing.fill_opacity.clamp(0.0, 1.0)) * 255.0).round() as u8;
+        match kind.as_str() {
+            "rectangle" | "ellipse" => {
+                let (x1, x2) = if drawing.x1 <= drawing.x2 {
+                    (drawing.x1, drawing.x2)
+                } else {
+                    (drawing.x2, drawing.x1)
+                };
+                let (y1, y2) = if drawing.y1 <= drawing.y2 {
+                    (drawing.y1, drawing.y2)
+                } else {
+                    (drawing.y2, drawing.y1)
+                };
+                if kind == "rectangle" {
+                    let (px, py) = layout.map(x1, y2);
+                    let (px2, py2) = layout.map(x2, y1);
+                    let rect = RectMark {
+                        x: px.min(px2),
+                        y: py.min(py2),
+                        w: (px2 - px).abs().max(1.0),
+                        h: (py2 - py).abs().max(1.0),
+                        color: fill_color.unwrap_or(color),
+                        alpha: if fill_color.is_some() {
+                            fill_alpha.max(24)
+                        } else {
+                            0
+                        },
+                    };
+                    if fill_color.is_some() {
+                        marks.push(Mark::Rect(rect));
+                    }
+                    let rx = px.min(px2);
+                    let ry = py.min(py2);
+                    let rw = (px2 - px).abs();
+                    let rh = (py2 - py).abs();
+                    if !drawing.hatch.trim().is_empty() && rw > 1.0 && rh > 1.0 {
+                        let spacing = (7.0 * z).max(3.0);
+                        let mut d = -rh;
+                        while d < rw {
+                            let x0 = rx + d.max(0.0);
+                            let y0 = if d < 0.0 { ry - d } else { ry };
+                            let len = (rh - (y0 - ry)).min(rw - (x0 - rx));
+                            if len > 0.5 {
+                                marks.push(Mark::Polyline(Polyline {
+                                    pts: vec![(x0, y0), (x0 + len, y0 + len)],
+                                    width: (0.8 * z).max(0.5),
+                                    color: drawing
+                                        .fill
+                                        .as_ref()
+                                        .map(|f| hex(f, color))
+                                        .unwrap_or(color),
+                                    alpha: 0xA0,
+                                    dashes: None,
+                                }));
+                            }
+                            d += spacing;
+                        }
+                    }
+                    if fill_color.is_none() || width > 0.0 {
+                        marks.push(Mark::Polyline(Polyline {
+                            pts: vec![
+                                (rx, ry),
+                                (rx + rw, ry),
+                                (rx + rw, ry + rh),
+                                (rx, ry + rh),
+                                (rx, ry),
+                            ],
+                            width,
+                            color,
+                            alpha: 0xFF,
+                            dashes: None,
+                        }));
+                    }
+                } else {
+                    let cx_data = (x1 + x2) * 0.5;
+                    let cy_data = (y1 + y2) * 0.5;
+                    let rx_data = ((x2 - x1) * 0.5).abs();
+                    let ry_data = ((y2 - y1) * 0.5).abs();
+                    let mut pts: Vec<(f32, f32)> = Vec::with_capacity(25);
+                    for i in 0..24 {
+                        let angle = i as f64 / 24.0 * std::f64::consts::TAU;
+                        let (px, py) = layout.map(
+                            cx_data + rx_data * angle.cos(),
+                            cy_data + ry_data * angle.sin(),
+                        );
+                        pts.push((px, py));
+                    }
+                    if let Some(fc) = fill_color {
+                        marks.push(Mark::Polygon(Polygon {
+                            pts: pts.clone(),
+                            color: fc,
+                            alpha: fill_alpha.max(24),
+                        }));
+                    }
+                    pts.push(pts[0]);
+                    marks.push(Mark::Polyline(Polyline {
+                        pts,
+                        width,
+                        color,
+                        alpha: 0xFF,
+                        dashes: None,
+                    }));
+                }
+            }
+            "hline" => {
+                let y = layout.map(0.0, drawing.y1).1;
+                marks.push(Mark::Polyline(Polyline {
+                    pts: vec![(layout.plot.x, y), (layout.plot.right(), y)],
+                    width,
+                    color,
+                    alpha: 0xFF,
+                    dashes: None,
+                }));
+            }
+            "vline" => {
+                let x = layout.map(drawing.x1, 0.0).0;
+                marks.push(Mark::Polyline(Polyline {
+                    pts: vec![(x, layout.plot.y), (x, layout.plot.bottom())],
+                    width,
+                    color,
+                    alpha: 0xFF,
+                    dashes: None,
+                }));
+            }
+            "arrow" | "ray" | "trendline" => {
+                let (mut x2, mut y2) = (drawing.x2, drawing.y2);
+                if kind == "ray" {
+                    let dx = x2 - drawing.x1;
+                    let dy = y2 - drawing.y1;
+                    let mut scale = 1.0_f64;
+                    if dx.abs() > 1e-12 {
+                        scale = scale.max(((layout.x_range[1] - drawing.x1) / dx).abs());
+                        scale = scale.max(((layout.x_range[0] - drawing.x1) / dx).abs());
+                    }
+                    if dy.abs() > 1e-12 {
+                        scale = scale.max(((layout.y_range[1] - drawing.y1) / dy).abs());
+                        scale = scale.max(((layout.y_range[0] - drawing.y1) / dy).abs());
+                    }
+                    x2 = drawing.x1 + dx * scale;
+                    y2 = drawing.y1 + dy * scale;
+                }
+                let (x1p, y1p) = layout.map(drawing.x1, drawing.y1);
+                let (x2p, y2p) = layout.map(x2, y2);
+                marks.push(Mark::Polyline(Polyline {
+                    pts: vec![(x1p, y1p), (x2p, y2p)],
+                    width,
+                    color,
+                    alpha: 0xFF,
+                    dashes: None,
+                }));
+                if kind == "arrow" {
+                    let dx = x2p - x1p;
+                    let dy = y2p - y1p;
+                    let len = (dx * dx + dy * dy).sqrt().max(1e-6);
+                    let ux = dx / len;
+                    let uy = dy / len;
+                    let head = (8.0 * z).max(4.0);
+                    let px = -uy;
+                    let py = ux;
+                    for side in [-1.0_f32, 1.0_f32] {
+                        marks.push(Mark::Polyline(Polyline {
+                            pts: vec![
+                                (x2p, y2p),
+                                (
+                                    x2p - ux * head + px * head * 0.55 * side,
+                                    y2p - uy * head + py * head * 0.55 * side,
+                                ),
+                            ],
+                            width,
+                            color,
+                            alpha: 0xFF,
+                            dashes: None,
+                        }));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 pub fn build_panel_marks(
     fig: &Figure,
     layout: &FigureLayout,
@@ -883,6 +1144,7 @@ pub fn build_panel_marks(
     line_scale: f32,
 ) -> Vec<Mark> {
     let mut marks = Vec::new();
+    add_drawing_marks(fig, layout, &mut marks, z);
     let plot_rect = layout.plot;
     // Draw each plot in order, matching matplotlib's series order.
     for plot in fig.plots.iter().filter(|p| !p.hidden) {

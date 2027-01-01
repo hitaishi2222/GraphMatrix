@@ -22,6 +22,7 @@ server, which reaches the live GUI over the IPC bridge.
 from __future__ import annotations
 
 import copy
+import json
 import math
 from collections.abc import Sequence
 from typing import Any
@@ -42,6 +43,14 @@ from ..commands import (
     RemovePlotCommand,
     SetAttributesCommand,
     SetGraphTypeCommand,
+)
+from ..grid import (
+    GridError,
+    PanelPlacement,
+    placement_from_spots,
+    placement_label,
+    resolve_grid,
+    validate_prospective_grid,
 )
 from ..journals import journal_names
 from ..model import (
@@ -187,6 +196,8 @@ def _panel_count(
 ) -> int:
     """How many panels a graph of this type should have."""
     if graph_type == GraphType.GRID:
+        if panels is not None:
+            return max(1, int(panels))
         r = max(1, int(rows or 2))
         c = max(1, int(cols or 2))
         return r * c
@@ -240,37 +251,86 @@ def describe_project(
 
     graphs = []
     for graph in project.graphs:
+        try:
+            eff_rows, eff_cols, grid_placements = resolve_grid(graph, strict=False)
+        except Exception:  # noqa: BLE001 - map should stay readable
+            eff_rows, eff_cols = graph.layout_rows, graph.layout_cols
+            grid_placements = [PanelPlacement(0, 0, 1, 1) for _ in graph.layers]
+        panels = []
+        for index, layer in enumerate(graph.layers):
+            placement = (
+                grid_placements[index]
+                if index < len(grid_placements)
+                else PanelPlacement(0, 0, 1, 1)
+            )
+            panels.append(
+                {
+                    "panel": index + 1,
+                    "layer": layer.name,
+                    "title": layer.title,
+                    "subtitle": layer.subtitle,
+                    "x_label": layer.x_label,
+                    "y_label": layer.y_label,
+                    "y2_label": layer.y2_label,
+                    "show_y_axis": layer.show_y_axis,
+                    "show_x_axis": layer.show_x_axis,
+                    "show_legend": layer.show_legend,
+                    "grid": {
+                        "row": placement.row + 1,
+                        "col": placement.col + 1,
+                        "row_span": placement.row_span,
+                        "col_span": placement.col_span,
+                        "label": placement_label(placement),
+                        "explicit": getattr(layer, "grid_row", None) is not None,
+                    },
+                    "legend": {
+                        "cols": layer.legend_cols,
+                        "anchor": layer.legend_anchor,
+                        "x": layer.legend_x,
+                        "y": layer.legend_y,
+                    },
+                    "x_tick_labels": list(layer.x_tick_labels),
+                    "y_tick_labels": list(layer.y_tick_labels),
+                    "plots": [
+                        {
+                            "source": spec.source,
+                            "x": spec.x,
+                            "y": spec.y,
+                            "style": PlotStyle(spec.style).value,
+                            "legend": spec.legend,
+                            "y_axis": spec.y_axis,
+                            "z": spec.z,
+                            "cmap": spec.cmap,
+                            "bar_width": spec.bar_width,
+                            "bar_offset": spec.bar_offset,
+                            "edge_color": spec.edge_color,
+                            "hatch": spec.hatch,
+                            "hidden": spec.hidden,
+                        }
+                        for spec in layer.plots
+                    ],
+                }
+            )
         graphs.append(
             {
                 "name": graph.name,
                 "title": graph.title,
+                "subtitle": graph.subtitle,
                 "graph_type": graph.graph_type,
                 "layout": [graph.layout_rows, graph.layout_cols],
-                "panels": [
+                "effective_layout": [eff_rows, eff_cols],
+                "panels": panels,
+                "annotations": [
                     {
-                        "panel": index + 1,
-                        "layer": layer.name,
-                        "x_label": layer.x_label,
-                        "y_label": layer.y_label,
-                        "y2_label": layer.y2_label,
-                        "show_y_axis": layer.show_y_axis,
-                        "show_legend": layer.show_legend,
-                        "plots": [
-                            {
-                                "source": spec.source,
-                                "x": spec.x,
-                                "y": spec.y,
-                                "style": PlotStyle(spec.style).value,
-                                "legend": spec.legend,
-                                "y_axis": spec.y_axis,
-                                "z": spec.z,
-                                "cmap": spec.cmap,
-                            }
-                            for spec in layer.plots
-                        ],
+                        "index": i,
+                        "text": ann.text,
+                        "panel": ann.panel,
+                        "x": ann.x,
+                        "y": ann.y,
                     }
-                    for index, layer in enumerate(graph.layers)
+                    for i, ann in enumerate(graph.annotations)
                 ],
+                "drawings": len((graph.layout or {}).get("drawings", [])),
             }
         )
 
@@ -324,6 +384,15 @@ def create_graph(
     cmap: str = "viridis",
     replicate: bool = True,
     strict: bool = True,
+    symbol_size: float = 7.0,
+    fill: bool = False,
+    fill_opacity: float = 0.15,
+    hidden: bool = False,
+    bar_width: float | None = None,
+    bar_offset: float = 0.0,
+    edge_color: str = "",
+    edge_width: float = 0.0,
+    hatch: str = "",
 ) -> dict[str, Any]:
     """Create a graph of any template, optionally with its first plot.
 
@@ -401,6 +470,15 @@ def create_graph(
             y_axis=y_axis,
             z=z,
             cmap=cmap,
+            symbol_size=float(symbol_size or 7.0),
+            fill=bool(fill),
+            fill_opacity=max(0.0, min(1.0, float(fill_opacity or 0.0))),
+            hidden=bool(hidden),
+            bar_width=None if bar_width is None else float(bar_width),
+            bar_offset=float(bar_offset or 0.0),
+            edge_color=str(edge_color or ""),
+            edge_width=max(0.0, float(edge_width or 0.0)),
+            hatch=str(hatch or ""),
         )
         targets = graph.layers if replicate else graph.layers[:1]
         for layer in targets:
@@ -438,6 +516,15 @@ def add_plot(
     line_width: float = 2.0,
     replace: bool = False,
     strict: bool = True,
+    symbol_size: float = 7.0,
+    fill: bool = False,
+    fill_opacity: float = 0.15,
+    hidden: bool = False,
+    bar_width: float | None = None,
+    bar_offset: float = 0.0,
+    edge_color: str = "",
+    edge_width: float = 0.0,
+    hatch: str = "",
 ) -> dict[str, Any]:
     """Add one series to a panel of an existing graph.
 
@@ -455,8 +542,13 @@ def add_plot(
     symbol = _checked(validation.symbol, symbol)
     line_style = _checked(validation.line_style, line_style)
     color = _checked(validation.color, color)
+    if edge_color:
+        edge_color = _checked(validation.color, edge_color)
     cmap = _checked(validation.colormap, cmap)
     line_width = _positive_float(line_width, "line_width")
+    symbol_size = _positive_float(symbol_size or 7.0, "symbol_size")
+    edge_width = max(0.0, float(edge_width or 0.0))
+    fill_opacity = max(0.0, min(1.0, float(fill_opacity or 0.0)))
     yerr_name = yerr.strip() or None
     xerr_name = xerr.strip() or None
     resolved_source, resolved_sheet = _canonical_source(project, source, strict=strict)
@@ -512,8 +604,17 @@ def add_plot(
         cmap=cmap,
         color=color,
         symbol=symbol,
+        symbol_size=symbol_size,
         line_style=line_style,
         line_width=line_width,
+        fill=bool(fill),
+        fill_opacity=fill_opacity,
+        hidden=bool(hidden),
+        bar_width=None if bar_width is None else float(bar_width),
+        bar_offset=float(bar_offset or 0.0),
+        edge_color=edge_color,
+        edge_width=edge_width,
+        hatch=str(hatch or ""),
     )
     _push(commands, AddPlotCommand(graph, layer, spec))
     graph.sync_layout()
@@ -821,8 +922,10 @@ def _generate(spec: dict[str, Any]) -> list[float]:
 #: Properties that belong to the graph itself.
 GRAPH_PROPERTIES = (
     "title",
+    "subtitle",
     "title_font_family",
     "title_font_size",
+    "title_size",
     "title_color",
     "panel_gap_x",
     "panel_gap_y",
@@ -832,10 +935,56 @@ GRAPH_PROPERTIES = (
     "layout_cols",
     "plot_theme",
     "journal_preset",
+    "show_grid",
+    "width_mm",
+    "height_mm",
+    "dpi",
+    "show_title",
+    "show_subtitle",
+    "subtitle_size",
+    "label_size",
+    "tick_size",
+    "tick_font",
+    "label_font",
+    "title_font",
+    "subtitle_font",
+    "x_tick_count",
+    "y_tick_count",
+    "x_minor_tick_count",
+    "y_minor_tick_count",
+    "legend_border",
+    "legend_bg_opacity",
+    "legend_order",
+)
+
+#: Graph fields stored in ``Graph.layout`` (GPUI/export geometry overrides).
+LAYOUT_PROPERTIES = (
+    "width_mm",
+    "height_mm",
+    "dpi",
+    "show_title",
+    "show_subtitle",
+    "title_size",
+    "subtitle_size",
+    "label_size",
+    "tick_size",
+    "tick_font",
+    "label_font",
+    "title_font",
+    "subtitle_font",
+    "x_tick_count",
+    "y_tick_count",
+    "x_minor_tick_count",
+    "y_minor_tick_count",
+    "legend_border",
+    "legend_bg_opacity",
+    "legend_order",
 )
 
 #: Properties that belong to a panel (layer).
 PANEL_PROPERTIES = (
+    "title",
+    "subtitle",
     "x_label",
     "y_label",
     "y2_label",
@@ -848,12 +997,26 @@ PANEL_PROPERTIES = (
     "y_max",
     "show_legend",
     "show_y_axis",
+    "show_x_axis",
     "y_mode",
     "minor_ticks",
     "tick_direction",
+    "axis_style",
+    "axis_width",
+    "axis_color",
     "label_font_family",
     "label_font_size",
     "label_color",
+    "grid_row",
+    "grid_col",
+    "grid_row_span",
+    "grid_col_span",
+    "row_span",
+    "col_span",
+    "legend_cols",
+    "legend_anchor",
+    "legend_x",
+    "legend_y",
 )
 
 _BOOLS = {
@@ -868,30 +1031,70 @@ _BOOLS = {
 }
 
 
-_BOOL_KEYS = {"show_legend", "show_y_axis", "minor_ticks"}
-_INT_KEYS = {"layout_rows", "layout_cols"}
+_BOOL_KEYS = {
+    "show_legend",
+    "show_y_axis",
+    "show_x_axis",
+    "minor_ticks",
+    "show_grid",
+    "show_title",
+    "show_subtitle",
+    "legend_border",
+}
+_INT_KEYS = {
+    "layout_rows",
+    "layout_cols",
+    "dpi",
+    "x_tick_count",
+    "y_tick_count",
+    "x_minor_tick_count",
+    "y_minor_tick_count",
+    "grid_row",
+    "grid_col",
+    "grid_row_span",
+    "grid_col_span",
+    "row_span",
+    "col_span",
+    "legend_cols",
+}
 _FLOAT_KEYS = {
     "panel_gap_x",
     "panel_gap_y",
     "y_delta",
     "stack_offset",
     "title_font_size",
+    "title_size",
+    "subtitle_size",
     "label_font_size",
+    "label_size",
+    "tick_size",
     "x_min",
     "x_max",
     "y_min",
     "y_max",
+    "axis_width",
+    "width_mm",
+    "height_mm",
+    "legend_x",
+    "legend_y",
+    "legend_bg_opacity",
 }
 _TEXT_KEYS = {
     "title",
+    "subtitle",
     "title_font_family",
     "x_label",
     "y_label",
     "y2_label",
     "z_label",
     "label_font_family",
+    "tick_font",
+    "label_font",
+    "title_font",
+    "subtitle_font",
+    "legend_anchor",
 }
-_COLOR_KEYS = {"title_color", "label_color"}
+_COLOR_KEYS = {"title_color", "label_color", "axis_color"}
 
 
 def _as_bool(key: str, value: Any) -> bool:
@@ -960,6 +1163,55 @@ def _coerce(key: str, value: Any) -> Any:
         return _checked(validation.color, value, field=key)
     if key in _TEXT_KEYS:
         return "" if value is None else str(value)
+    if key == "axis_style":
+        from ..model.graph import Layer as _Layer
+
+        probe = _Layer()
+        probe.axis_style = value
+        return probe.axis_style
+    if key == "legend_order":
+        if isinstance(value, str):
+            stripped = value.strip()
+            if not stripped:
+                return []
+            if stripped.startswith("["):
+                try:
+                    value = json.loads(stripped)
+                except ValueError as exc:
+                    raise GraphToolError("legend_order must be a JSON list") from exc
+            else:
+                value = [part.strip() for part in stripped.split(",") if part.strip()]
+        return [str(v) for v in (value or [])]
+    if key == "legend_cols":
+        result = _as_int(key, value)
+        if result < 1:
+            raise GraphToolError("legend_cols must be >= 1")
+        return result
+    if key in ("grid_row", "grid_col"):
+        if value is None or (isinstance(value, str) and value.strip() == ""):
+            return None
+        return _as_int(key, value)
+    if key in ("grid_row_span", "grid_col_span", "row_span", "col_span"):
+        result = _as_int(key, value)
+        if result < 1:
+            raise GraphToolError(f"{key} must be >= 1")
+        return result
+    if key == "legend_anchor":
+        anchor = str(value or "auto").strip().lower()
+        if anchor not in (
+            "auto",
+            "tl",
+            "tr",
+            "bl",
+            "br",
+            "tc",
+            "bc",
+            "outside",
+        ):
+            raise GraphToolError(
+                "legend_anchor must be auto, tl, tr, bl, br, tc, bc or outside"
+            )
+        return anchor
     return value
 
 
@@ -974,14 +1226,10 @@ def set_property(
 ) -> dict[str, Any]:
     """Set one property of a graph or of one of its panels.
 
-    Graph properties: ``title``, ``panel_gap_x``, ``panel_gap_y``,
-    ``y_delta``, ``stack_offset``, ``layout_rows``, ``layout_cols``,
-    ``plot_theme``, ``journal_preset``, ``title_font_size``, ``title_color``.
-    Panel properties: ``x_label``, ``y_label``, ``y2_label``, ``z_label``,
-    ``x_scale``, ``y_scale``, ``x_min``, ``x_max``, ``y_min``, ``y_max``,
-    ``show_legend``, ``show_y_axis``, ``y_mode`` (``absolute`` or
-    ``normalized``), ``minor_ticks``, ``tick_direction``,
-    ``label_font_size``, ``label_font_family``, ``label_color``.
+    Graph properties cover titles/subtitles, sizing, typography/theme and grid
+    dimensions; panel properties cover labels, scales, styling, per-panel
+    titles, legend placement and grid placement/spans.  Layout-backed
+    properties are stored in ``Graph.layout`` for the GPUI/exporter.
     """
     graph = _graph(project, graph_name)
     key = key.strip()
@@ -1001,14 +1249,302 @@ def set_property(
             f"panel: {', '.join(PANEL_PROPERTIES)})"
         )
     coerced = _coerce(key, value)
+
+    # --- grid dimensions (validated atomically) ----------------------------
+    if key in ("layout_rows", "layout_cols"):
+        rows = int(coerced) if key == "layout_rows" else int(graph.layout_rows or 1)
+        cols = int(coerced) if key == "layout_cols" else int(graph.layout_cols or 1)
+        if graph.graph_type == GraphType.GRID.value:
+            try:
+                validate_prospective_grid(graph, rows=rows, cols=cols)
+            except GridError as exc:
+                raise GraphToolError(str(exc)) from exc
+        _push(
+            commands,
+            SetAttributesCommand(
+                graph, f"Set {key}", layout_rows=rows, layout_cols=cols
+            ),
+        )
+        return {"graph": graph.name, "property": key, "value": coerced}
+
+    # --- panel grid placement ---------------------------------------------
+    grid_keys = {
+        "grid_row",
+        "grid_col",
+        "grid_row_span",
+        "grid_col_span",
+        "row_span",
+        "col_span",
+    }
+    if key in grid_keys:
+        if graph.graph_type != GraphType.GRID.value:
+            raise GraphToolError(
+                "explicit grid placement requires the grid template; "
+                "convert the graph to grid first"
+            )
+        layer = target
+        index = graph.layers.index(layer)
+
+        def _cur(name: str, fallback: Any) -> Any:
+            return getattr(layer, name, fallback)
+
+        row = _cur("grid_row", None)
+        col = _cur("grid_col", None)
+        rs = int(_cur("grid_row_span", 1) or 1)
+        cs = int(_cur("grid_col_span", 1) or 1)
+        if key == "grid_row":
+            row = coerced
+        elif key == "grid_col":
+            col = coerced
+        elif key in ("grid_row_span", "row_span"):
+            rs = int(coerced)
+        elif key in ("grid_col_span", "col_span"):
+            cs = int(coerced)
+        placement: PanelPlacement | None
+        if row is None and col is None:
+            placement = None
+        elif row is None or col is None:
+            raise GraphToolError("grid_row and grid_col must both be set or cleared")
+        else:
+            placement = PanelPlacement(int(row), int(col), rs, cs)
+        try:
+            validate_prospective_grid(graph, override=(index, placement))
+        except GridError as exc:
+            raise GraphToolError(str(exc)) from exc
+        _push(
+            commands,
+            SetAttributesCommand(
+                layer,
+                f"Set {key}",
+                grid_row=placement.row if placement else None,
+                grid_col=placement.col if placement else None,
+                grid_row_span=placement.row_span if placement else rs,
+                grid_col_span=placement.col_span if placement else cs,
+            ),
+        )
+        return {"graph": graph.name, "property": key, "value": coerced}
+
     if key == "journal_preset":
         _push(commands, ApplyJournalPresetCommand(graph, coerced))
+    elif key in LAYOUT_PROPERTIES:
+        layout = dict(getattr(graph, "layout", {}) or {})
+        layout[key] = coerced
+        if key in ("title_size", "title_font_size"):
+            layout["title_size"] = coerced
+        elif key in ("subtitle_size",):
+            layout["subtitle_size"] = coerced
+        elif key in ("label_size",):
+            layout["label_size"] = coerced
+        elif key in ("tick_size",):
+            layout["tick_size"] = coerced
+        _push(commands, SetAttributesCommand(graph, f"Set {key}", layout=layout))
+    elif key == "title_size":
+        layout = dict(getattr(graph, "layout", {}) or {})
+        layout["title_size"] = coerced
+        _push(commands, SetAttributesCommand(graph, "Set title_size", layout=layout))
     else:
         _push(
             commands,
             SetAttributesCommand(target, f"Set {key}", **{key: coerced}),
         )
     return {"graph": graph.name, "property": key, "value": coerced}
+
+
+def set_axis_ticks(
+    project: Project,
+    commands: CommandStack | None,
+    graph_name: str,
+    *,
+    panel: int = 1,
+    axis: str = "x",
+    positions: Sequence[float] | None = None,
+    labels: Sequence[str] | None = None,
+) -> dict[str, Any]:
+    """Set custom tick positions/labels (categorical axis support)."""
+    graph = _graph(project, graph_name)
+    if panel < 1 or panel > len(graph.layers):
+        raise GraphToolError(f"panel {panel} does not exist on {graph_name!r}")
+    axis_key = str(axis or "x").strip().lower()
+    if axis_key not in ("x", "y"):
+        raise GraphToolError("axis must be 'x' or 'y'")
+    layer = graph.layers[panel - 1]
+    labels_list = [str(v) for v in (labels or [])]
+    positions_list: list[float] = []
+    if positions is not None and len(positions) > 0:
+        try:
+            positions_list = [float(v) for v in positions]
+        except (TypeError, ValueError) as exc:
+            raise GraphToolError("tick positions must be numbers") from exc
+        if not all(math.isfinite(v) for v in positions_list):
+            raise GraphToolError("tick positions must be finite")
+        if labels_list and len(positions_list) != len(labels_list):
+            raise GraphToolError("tick positions and labels must have the same length")
+    if labels_list and not positions_list:
+        positions_list = [float(i + 1) for i in range(len(labels_list))]
+    fields: dict[str, Any] = {
+        f"{axis_key}_tick_labels": labels_list,
+        f"{axis_key}_tick_positions": positions_list,
+    }
+    _push(commands, SetAttributesCommand(layer, f"Set {axis_key} ticks", **fields))
+    return {
+        "graph": graph.name,
+        "panel": panel,
+        "axis": axis_key,
+        "positions": positions_list,
+        "labels": labels_list,
+    }
+
+
+def set_panel_grid(
+    project: Project,
+    commands: CommandStack | None,
+    graph_name: str,
+    *,
+    panel: int = 1,
+    row: int | None = None,
+    col: int | None = None,
+    row_span: int = 1,
+    col_span: int = 1,
+    spots: Sequence[int] | None = None,
+    convert: bool = False,
+) -> dict[str, Any]:
+    """Place a panel using 1-based row/col or row-major spot numbers."""
+    graph = _graph(project, graph_name)
+    if panel < 1 or panel > len(graph.layers):
+        raise GraphToolError(f"panel {panel} does not exist on {graph_name!r}")
+    if graph.graph_type != GraphType.GRID.value:
+        if convert:
+            convert_to_grid(project, commands, graph_name)
+        else:
+            raise GraphToolError(
+                "explicit grid placement requires the grid template; "
+                "convert the graph to grid first"
+            )
+    rows = max(1, int(graph.layout_rows or 1))
+    cols = max(1, int(graph.layout_cols or 1))
+    try:
+        if spots:
+            placement = placement_from_spots(rows, cols, list(spots))
+        else:
+            if row is None or col is None:
+                raise GraphToolError("provide row and col (1-based) or spots")
+            placement = PanelPlacement(
+                int(row) - 1, int(col) - 1, int(row_span or 1), int(col_span or 1)
+            )
+        validate_prospective_grid(graph, override=(panel - 1, placement))
+    except GridError as exc:
+        raise GraphToolError(str(exc)) from exc
+    layer = graph.layers[panel - 1]
+    _push(
+        commands,
+        SetAttributesCommand(
+            layer,
+            "Place panel on grid",
+            grid_row=placement.row,
+            grid_col=placement.col,
+            grid_row_span=placement.row_span,
+            grid_col_span=placement.col_span,
+        ),
+    )
+    return {
+        "graph": graph.name,
+        "panel": panel,
+        "row": placement.row + 1,
+        "col": placement.col + 1,
+        "row_span": placement.row_span,
+        "col_span": placement.col_span,
+        "label": placement_label(placement),
+        "grid": [graph.layout_rows, graph.layout_cols],
+    }
+
+
+def convert_to_grid(
+    project: Project,
+    commands: CommandStack | None,
+    graph_name: str,
+) -> dict[str, Any]:
+    """Convert stack/x-twin panels to pinned positions in a grid graph."""
+    graph = _graph(project, graph_name)
+    gtype = str(graph.graph_type or "simple")
+    if gtype == GraphType.GRID.value:
+        return {"graph": graph.name, "grid": [graph.layout_rows, graph.layout_cols]}
+    rows, cols, placements = resolve_grid(graph)
+    updates = [
+        SetAttributesCommand(
+            graph,
+            "Convert to grid",
+            graph_type=GraphType.GRID.value,
+            layout_rows=max(1, rows),
+            layout_cols=max(1, cols),
+        )
+    ]
+    for layer, placement in zip(graph.layers, placements, strict=False):
+        updates.append(
+            SetAttributesCommand(
+                layer,
+                "Pin grid placement",
+                grid_row=placement.row,
+                grid_col=placement.col,
+                grid_row_span=placement.row_span,
+                grid_col_span=placement.col_span,
+            )
+        )
+    # Apply via a small composite command local to this helper's command stack.
+    from ..commands import MacroCommand
+
+    _push(commands, MacroCommand(updates, label="Convert to grid"))
+    return {
+        "graph": graph.name,
+        "graph_type": graph.graph_type,
+        "grid": [graph.layout_rows, graph.layout_cols],
+    }
+
+
+def trim_empty_grid(
+    project: Project,
+    commands: CommandStack | None,
+    graph_name: str,
+) -> dict[str, Any]:
+    """Remove empty trailing/leading rows and columns from a grid graph."""
+    graph = _graph(project, graph_name)
+    if graph.graph_type != GraphType.GRID.value:
+        raise GraphToolError("trim requires a grid graph")
+    _rows, _cols, placements = resolve_grid(graph)
+    occupied = {cell for placement in placements for cell in placement.cells()}
+    if not occupied:
+        return {"graph": graph.name, "grid": [graph.layout_rows, graph.layout_cols]}
+    min_r = min(r for r, _ in occupied)
+    max_r = max(r for r, _ in occupied)
+    min_c = min(c for _, c in occupied)
+    max_c = max(c for _, c in occupied)
+    new_rows = max_r - min_r + 1
+    new_cols = max_c - min_c + 1
+    updates: list[Command] = [
+        SetAttributesCommand(
+            graph, "Trim grid", layout_rows=new_rows, layout_cols=new_cols
+        )
+    ]
+    for layer, placement in zip(graph.layers, placements, strict=False):
+        if (
+            placement.row < min_r
+            or placement.col < min_c
+            or (placement.row_span > 1 or placement.col_span > 1)
+            or getattr(layer, "grid_row", None) is not None
+        ):
+            updates.append(
+                SetAttributesCommand(
+                    layer,
+                    "Trim grid placement",
+                    grid_row=placement.row - min_r,
+                    grid_col=placement.col - min_c,
+                    grid_row_span=placement.row_span,
+                    grid_col_span=placement.col_span,
+                )
+            )
+    from ..commands import MacroCommand
+
+    _push(commands, MacroCommand(updates, label="Trim empty grid"))
+    return {"graph": graph.name, "grid": [graph.layout_rows, graph.layout_cols]}
 
 
 # ------------------------------------------------------------------ export

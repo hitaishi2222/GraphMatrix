@@ -2522,6 +2522,9 @@ impl GraphMatrixApp {
             axis: axis.to_string(),
             value,
             label: label.to_string(),
+            color: String::new(),
+            width: 1.5,
+            line_style: "dash".into(),
         });
         if !self.mutate(
             "graph.add_refline",

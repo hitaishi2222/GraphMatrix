@@ -824,6 +824,7 @@ pub(crate) fn rpc_method_is_project_mutation(method: &str) -> bool {
             | "graph.remove_refline"
             | "graph.update_refline"
             | "graph.reset_layout"
+            | "graph.trim_grid"
             | "drawing.add"
             | "drawing.update"
             | "drawing.remove"
@@ -5675,6 +5676,10 @@ impl GraphMatrixApp {
             color: "18222F".into(),
             leader_x: 5.0,
             leader_y: 0.5,
+            panel: 0,
+            background: String::new(),
+            wrap: true,
+            align: "left".into(),
         };
         fig
     }
@@ -5946,6 +5951,24 @@ impl GraphMatrixApp {
                     .panels
                     .get(*idx)
                     .map(|p| p.y2_label.clone())
+                    .unwrap_or_default();
+                self.start_edit(target, text, false, false)
+            }
+            EditTarget::PanelTitle(idx) => {
+                let text = self
+                    .active_figure()
+                    .panels
+                    .get(*idx)
+                    .map(|p| p.title.clone())
+                    .unwrap_or_default();
+                self.start_edit(target, text, false, false)
+            }
+            EditTarget::PanelSubtitle(idx) => {
+                let text = self
+                    .active_figure()
+                    .panels
+                    .get(*idx)
+                    .map(|p| p.subtitle.clone())
                     .unwrap_or_default();
                 self.start_edit(target, text, false, false)
             }
@@ -6448,6 +6471,20 @@ impl GraphMatrixApp {
                     fig.y2_label = text;
                 }
             }
+            EditTarget::PanelTitle(idx) => {
+                let fig = self.active_figure_mut();
+                while fig.panels.len() <= idx {
+                    fig.panels.push(gm_bridge::FigurePanel::default());
+                }
+                fig.panels[idx].title = text;
+            }
+            EditTarget::PanelSubtitle(idx) => {
+                let fig = self.active_figure_mut();
+                while fig.panels.len() <= idx {
+                    fig.panels.push(gm_bridge::FigurePanel::default());
+                }
+                fig.panels[idx].subtitle = text;
+            }
             EditTarget::FigureXMin => {
                 if let Ok(v) = text.parse::<f64>() {
                     let fig = self.active_figure_mut();
@@ -6486,44 +6523,12 @@ impl GraphMatrixApp {
             }
             EditTarget::FigureLayoutRows => {
                 if let Ok(v) = text.trim().parse::<u32>() {
-                    let rows = v.clamp(1, 12);
-                    let fig = self.active_figure_mut();
-                    fig.layout_rows = rows;
-                    if fig.graph_type.eq_ignore_ascii_case("grid") {
-                        let cols = fig.layout_cols.max(1);
-                        let needed = (rows * cols) as usize;
-                        while fig.panels.len() < needed {
-                            let panel = gm_bridge::FigurePanel {
-                                x_range: fig.x_range,
-                                y_range: fig.y_range,
-                                y2_range: fig.y_range,
-                                name: format!("Panel {}", fig.panels.len() + 1),
-                                ..Default::default()
-                            };
-                            fig.panels.push(panel);
-                        }
-                    }
+                    self.active_figure_mut().layout_rows = v.clamp(1, 32);
                 }
             }
             EditTarget::FigureLayoutCols => {
                 if let Ok(v) = text.trim().parse::<u32>() {
-                    let cols = v.clamp(1, 12);
-                    let fig = self.active_figure_mut();
-                    fig.layout_cols = cols;
-                    if fig.graph_type.eq_ignore_ascii_case("grid") {
-                        let rows = fig.layout_rows.max(1);
-                        let needed = (rows * cols) as usize;
-                        while fig.panels.len() < needed {
-                            let panel = gm_bridge::FigurePanel {
-                                x_range: fig.x_range,
-                                y_range: fig.y_range,
-                                y2_range: fig.y_range,
-                                name: format!("Panel {}", fig.panels.len() + 1),
-                                ..Default::default()
-                            };
-                            fig.panels.push(panel);
-                        }
-                    }
+                    self.active_figure_mut().layout_cols = v.clamp(1, 32);
                 }
             }
             EditTarget::FigurePanelGapX => {
@@ -6762,6 +6767,24 @@ impl GraphMatrixApp {
                 ) => {
                     return;
                 }
+            EditTarget::PanelTitle(idx)
+                if !self.mutate(
+                    "graph.apply",
+                    json!({"layer": idx, "fields": {"title": edit.text}}),
+                    "Edit panel title",
+                    cx,
+                ) => {
+                    return;
+                }
+            EditTarget::PanelSubtitle(idx)
+                if !self.mutate(
+                    "graph.apply",
+                    json!({"layer": idx, "fields": {"subtitle": edit.text}}),
+                    "Edit panel subtitle",
+                    cx,
+                ) => {
+                    return;
+                }
             EditTarget::FigureXMin | EditTarget::FigureXMax | EditTarget::FigureYMin | EditTarget::FigureYMax => {
                 let fields = match edit.target {
                     EditTarget::FigureXMin => json!({"x_min": edit.text.parse::<f64>().unwrap_or(0.0)}),
@@ -6779,39 +6802,23 @@ impl GraphMatrixApp {
                     if let Ok(original) = edit.original.trim().parse::<u32>() {
                         let fig = self.active_figure_mut();
                         if matches!(edit.target, EditTarget::FigureLayoutRows) {
-                            fig.layout_rows = original.clamp(1, 12);
+                            fig.layout_rows = original.clamp(1, 32);
                         } else {
-                            fig.layout_cols = original.clamp(1, 12);
+                            fig.layout_cols = original.clamp(1, 32);
                         }
                     }
-                    self.notify_error("Grid rows/columns must be a whole number (1–12)", cx);
+                    self.notify_error("Grid rows/columns must be a whole number (1–32)", cx);
                     self.editing = None;
                     return;
                 };
-                let value = raw.clamp(1, 12);
-                {
+                let value = raw.clamp(1, 32);
+                let (rows, cols) = {
                     let fig = self.active_figure_mut();
                     if matches!(edit.target, EditTarget::FigureLayoutRows) {
                         fig.layout_rows = value;
                     } else {
                         fig.layout_cols = value;
                     }
-                    if fig.graph_type.eq_ignore_ascii_case("grid") {
-                        let needed = (fig.layout_rows.max(1) * fig.layout_cols.max(1)) as usize;
-                        while fig.panels.len() < needed {
-                            let panel = gm_bridge::FigurePanel {
-                                x_range: fig.x_range,
-                                y_range: fig.y_range,
-                                y2_range: fig.y_range,
-                                name: format!("Panel {}", fig.panels.len() + 1),
-                                ..Default::default()
-                            };
-                            fig.panels.push(panel);
-                        }
-                    }
-                }
-                let (rows, cols) = {
-                    let fig = self.active_figure();
                     (fig.layout_rows, fig.layout_cols)
                 };
                 if !self.mutate(
@@ -6823,6 +6830,14 @@ impl GraphMatrixApp {
                     "Edit grid layout",
                     cx,
                 ) {
+                    if let Ok(original) = edit.original.trim().parse::<u32>() {
+                        let fig = self.active_figure_mut();
+                        if matches!(edit.target, EditTarget::FigureLayoutRows) {
+                            fig.layout_rows = original.clamp(1, 32);
+                        } else {
+                            fig.layout_cols = original.clamp(1, 32);
+                        }
+                    }
                     return;
                 }
                 self.status_message = Some(format!("Grid layout → {rows} × {cols}"));
