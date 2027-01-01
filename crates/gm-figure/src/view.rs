@@ -9,7 +9,9 @@ use gpui::{
 use gm_bridge::{Figure, Plot};
 use gm_ui::{FONT_MONO, FONT_SANS, Theme};
 
-use crate::layout::{FigureLayout, PanelLayout, Rect, figure_font_name, figure_style, uses_panels};
+use crate::layout::{
+    FigureLayout, PanelLayout, Rect, figure_font_name, figure_style, legend_metrics, uses_panels,
+};
 use crate::marker::{MarkerShape, marker_is_solid, marker_polygon, marker_segments, marker_shape};
 use crate::marks::{Mark, build_panel_marks, cmap_color, panel_is_3d};
 use crate::math::render_math;
@@ -960,11 +962,12 @@ pub fn render_paper(fig: &Figure, _theme: Theme, opts: &FigureRenderOptions) -> 
                     600,
                     &y_label_family,
                 );
+                let y_label_center = panel.y_label.x + panel.y_label.w * 0.5;
                 paper = paper.child(
                     svg()
                         .path(y_label_path)
                         .absolute()
-                        .left(px((panel.plot.x - 67.0 * z).max(2.0 * z)))
+                        .left(px(y_label_center - 8.0 * z))
                         .top(px(panel.plot.y + (panel.plot.h - y_label_w) * 0.5))
                         .w(px(16.0 * z))
                         .h(px(y_label_w))
@@ -1050,57 +1053,34 @@ pub fn render_paper(fig: &Figure, _theme: Theme, opts: &FigureRenderOptions) -> 
         }
     }
 
-    // Reference line labels.
+    // Reference line labels (auto-placed by FigureLayout to avoid collisions).
     for (panel_index, panel) in layout.panels.iter().enumerate() {
         let panel_fig = panel_figure(fig, panel_index, multi);
-        for refline in &panel_fig.reflines {
-            if refline.label.is_empty() {
+        for label_layout in &panel.refline_labels {
+            let Some(refline) = panel_fig.reflines.get(label_layout.index) else {
+                continue;
+            };
+            if refline.label.trim().is_empty() {
                 continue;
             }
-            if refline.axis == "h"
-                && refline.value >= panel.y_range[0]
-                && refline.value <= panel.y_range[1]
-            {
-                let y = panel.map_y(refline.value);
-                paper = paper.child(
-                    div()
-                        .absolute()
-                        .left(px(panel.plot.right() - 118.0 * z))
-                        .top(px(y - 15.0 * z))
-                        .w(px(110.0 * z))
-                        .flex()
-                        .justify_end()
-                        .font_family(FONT_MONO)
-                        .text_size(px(9.5 * z))
-                        .font_weight(FontWeight(400.0))
-                        .line_height(px(12.0 * z))
-                        .text_color(rgb(style.ink_secondary))
-                        .whitespace_nowrap()
-                        .child(render_math(&refline.label)),
-                );
-            } else if refline.axis != "h"
-                && refline.value >= panel.x_range[0]
-                && refline.value <= panel.x_range[1]
-            {
-                let x = panel.map_x(refline.value);
-                paper = paper.child(
-                    div()
-                        .absolute()
-                        .left(
-                            px((x + 5.0 * z).min(panel.plot.right() - 90.0 * z))
-                                .max(px(panel.plot.x + 2.0 * z)),
-                        )
-                        .top(px(panel.plot.y + 4.0 * z))
-                        .w(px(110.0 * z))
-                        .font_family(FONT_MONO)
-                        .text_size(px(9.5 * z))
-                        .font_weight(FontWeight(400.0))
-                        .line_height(px(12.0 * z))
-                        .text_color(rgb(style.ink_secondary))
-                        .whitespace_nowrap()
-                        .child(render_math(&refline.label)),
-                );
-            }
+            let rect = label_layout.rect;
+            paper = paper.child(
+                div()
+                    .absolute()
+                    .left(px(rect.x))
+                    .top(px(rect.y))
+                    .w(px(rect.w))
+                    .h(px(rect.h))
+                    .flex()
+                    .items_center()
+                    .font_family(FONT_MONO)
+                    .text_size(px(9.5 * z))
+                    .font_weight(FontWeight(400.0))
+                    .line_height(px(12.0 * z))
+                    .text_color(rgb(style.ink_secondary))
+                    .whitespace_nowrap()
+                    .child(render_math(&refline.label)),
+            );
         }
     }
 
@@ -1114,26 +1094,13 @@ pub fn render_paper(fig: &Figure, _theme: Theme, opts: &FigureRenderOptions) -> 
         if entries.is_empty() {
             continue;
         }
-        let row_h = (style.legend_pt * 1.75).max(12.0) * z;
-        let legend = if multi {
-            let max_chars = entries
-                .iter()
-                .map(|e| render_math(&e.name).chars().count() as f32)
-                .fold(0.0_f32, f32::max)
-                .max(4.0);
-            let w = (max_chars * style.legend_pt * 0.62 + 48.0).max(92.0) * z;
-            let h = (entries.len() as f32 * row_h + 12.0 * z).max(34.0 * z);
-            Rect::new(
-                panel.plot.right() - w - 8.0 * z,
-                panel.plot.y + 8.0 * z,
-                w,
-                h,
-            )
-        } else {
-            let mut rect = layout.legend;
-            rect.h = (entries.len() as f32 * row_h + 12.0 * z).max(34.0 * z);
-            rect
-        };
+        let max_chars = entries
+            .iter()
+            .map(|e| render_math(&e.name).chars().count() as f32)
+            .fold(0.0_f32, f32::max);
+        let (_, _, row_h) = legend_metrics(&style, entries.len(), max_chars, multi);
+        let row_h = row_h * z;
+        let legend = panel.legend;
         let legend_alpha = (fig.legend_bg_opacity.clamp(0.0, 1.0) * 255.0).round() as u8;
         let mut legend_el = div()
             .absolute()
@@ -1145,8 +1112,8 @@ pub fn render_paper(fig: &Figure, _theme: Theme, opts: &FigureRenderOptions) -> 
             .rounded(px(2.0 * z))
             .flex()
             .flex_col()
-            .px(px(10.0 * z))
-            .pt(px(6.0 * z));
+            .px(px((if multi { 6.0 } else { 10.0 }) * z))
+            .pt(px((if multi { 3.0 } else { 6.0 }) * z));
         if fig.legend_border {
             legend_el = legend_el
                 .border(px((1.0 * z).max(0.5)))
@@ -1177,7 +1144,7 @@ pub fn render_paper(fig: &Figure, _theme: Theme, opts: &FigureRenderOptions) -> 
                 .flex()
                 .flex_row()
                 .items_center()
-                .gap(px(8.0 * z));
+                .gap(px((if multi { 5.0 } else { 8.0 }) * z));
             let glyph = canvas(
                 |_bounds, _window, _cx| (),
                 move |bounds, _state, window, _cx| {
@@ -1228,7 +1195,7 @@ pub fn render_paper(fig: &Figure, _theme: Theme, opts: &FigureRenderOptions) -> 
                     }
                 },
             )
-            .w(px(20.0 * z))
+            .w(px((if multi { 16.0 } else { 20.0 }) * z))
             .h(px(row_h));
             row = row.child(glyph);
             row = row.child(

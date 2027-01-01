@@ -181,6 +181,11 @@ pub fn palette_items() -> Vec<PaletteItem> {
             act: Act::ZoomFit,
         },
         PaletteItem {
+            label: "Maximize figure (Zen)",
+            hint: "F11",
+            act: Act::ToggleZen,
+        },
+        PaletteItem {
             label: "Run analysis",
             hint: "Analysis",
             act: Act::AnalysisRun,
@@ -339,6 +344,7 @@ pub(crate) fn shortcut_defaults() -> Vec<(&'static str, Vec<String>)> {
         ("tools.palette", vec!["Ctrl+K".into()]),
         ("tools.preferences", vec!["Ctrl+,".into()]),
         ("export.graph", vec!["Ctrl+E".into()]),
+        ("view.zen", vec!["F11".into(), "Ctrl+Shift+M".into()]),
     ]
 }
 
@@ -712,6 +718,14 @@ pub(crate) fn load_preferences() -> crate::Preferences {
     if prefs.plot_theme.trim().is_empty() {
         prefs.plot_theme = "Precision Instrument".into();
     }
+    prefs.canvas_theme = match prefs.canvas_theme.trim().to_ascii_lowercase().as_str() {
+        "classic-light" | "light" => "classic-light".into(),
+        _ => "classic-dark".into(),
+    };
+    if !prefs.axis_label_gap.is_finite() {
+        prefs.axis_label_gap = gm_figure::DEFAULT_AXIS_LABEL_GAP as f64;
+    }
+    prefs.axis_label_gap = prefs.axis_label_gap.clamp(0.0, 40.0);
     if !matches!(prefs.ui_refresh_rate_hz, 0 | 30 | 60 | 90) {
         prefs.ui_refresh_rate_hz = 0;
     }
@@ -1649,6 +1663,7 @@ impl GraphMatrixApp {
             "tools.palette" => Act::ShowCommandPalette,
             "tools.preferences" => Act::ShowPreferences,
             "export.graph" => Act::OpenExport,
+            "view.zen" => Act::ToggleZen,
             _ => return false,
         };
         self.apply_act(act, cx);
@@ -4358,6 +4373,39 @@ impl GraphMatrixApp {
             values.len(),
             expr
         ));
+        cx.notify();
+    }
+
+    pub(crate) fn open_sidebar_graph_context(
+        &mut self,
+        index: usize,
+        x: f32,
+        y: f32,
+        cx: &mut Context<Self>,
+    ) {
+        if index >= self.snapshot.project.graphs.len() {
+            return;
+        }
+        let label = self.graph_sidebar_label(index);
+        self.context_menu = Some(ContextMenu {
+            x,
+            y,
+            title: format!("GRAPH · {label}"),
+            items: vec![
+                ContextMenuItem {
+                    label: "Rename".into(),
+                    action: Some(format!("graph.rename:{index}")),
+                    shortcut: None,
+                    danger: false,
+                },
+                ContextMenuItem {
+                    label: "Delete".into(),
+                    action: Some(format!("graph.delete:{index}")),
+                    shortcut: None,
+                    danger: true,
+                },
+            ],
+        });
         cx.notify();
     }
 

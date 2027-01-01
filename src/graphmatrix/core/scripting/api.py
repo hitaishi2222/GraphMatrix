@@ -514,21 +514,36 @@ class GraphMatrixAPI:
         self._push(DeleteRowsCommand(sheet, int(index), int(count)))
         return {"index": int(index), "count": int(count)}
 
+    def _plot_at(self, graph_name: str, panel: int, index: int):
+        from .graphs import GraphToolError
+
+        graph = self.graph(graph_name)
+        panel_index = int(panel) - 1
+        if panel_index < 0 or panel_index >= len(graph.layers):
+            raise GraphToolError(
+                f"panel {panel} does not exist on {graph_name!r} "
+                f"({len(graph.layers)} panels)"
+            )
+        layer = graph.layers[panel_index]
+        plot_index = int(index)
+        if plot_index < 0 or plot_index >= len(layer.plots):
+            raise GraphToolError(
+                f"plot index {index} out of range on {graph_name!r} panel {panel} "
+                f"({len(layer.plots)} plots)"
+            )
+        return graph, layer, layer.plots[plot_index]
+
     def update_plot(
         self, graph_name: str, panel: int, index: int, **fields: Any
     ) -> PlotSpec:
-        graph = self.graph(graph_name)
-        layer = graph.layers[max(0, min(int(panel) - 1, len(graph.layers) - 1))]
-        spec = layer.plots[int(index)]
+        _graph, _layer, spec = self._plot_at(graph_name, panel, index)
         label = str(fields.pop("_label", "Edit Plot"))
         if fields:
             self._push(SetAttributesCommand(spec, label, **fields))
         return spec
 
     def remove_plot(self, graph_name: str, panel: int, index: int) -> dict[str, Any]:
-        graph = self.graph(graph_name)
-        layer = graph.layers[max(0, min(int(panel) - 1, len(graph.layers) - 1))]
-        spec = layer.plots[int(index)]
+        graph, layer, spec = self._plot_at(graph_name, panel, index)
         self._push(RemovePlotCommand(graph, layer, spec))
         return {"removed": int(index)}
 

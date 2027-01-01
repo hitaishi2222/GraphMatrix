@@ -123,6 +123,18 @@ def _graph(project: Project, name: str) -> Graph:
     return graph
 
 
+def _canonical_source(
+    project: Project, source: str, *, strict: bool
+) -> tuple[str, Worksheet | None]:
+    try:
+        _book, sheet = _sheet(project, source)
+    except GraphToolError:
+        if strict:
+            raise
+        return source, None
+    return project.source_for(sheet), sheet
+
+
 def _sheet(project: Project, source: str) -> tuple[Workbook, Worksheet]:
     """Resolve ``"Book/Sheet"`` (or a unique sheet name) to a worksheet."""
     if "/" in source:
@@ -345,8 +357,13 @@ def create_graph(
             layer.y_mode = "normalized"
 
     if source and x and y:
+        resolved_source, resolved_sheet = _canonical_source(
+            project, source, strict=strict
+        )
         if strict:
-            _book, sheet = _sheet(project, source)
+            sheet = resolved_sheet
+            if sheet is None:
+                raise GraphToolError(f"no worksheet {source!r}")
             if sheet.column(x) is None:
                 raise GraphToolError(f"no column {x!r} in {source!r}")
             if sheet.column(y) is None:
@@ -354,7 +371,9 @@ def create_graph(
         yerr_name = yerr.strip() or None
         xerr_name = xerr.strip() or None
         if strict and plot_style is PlotStyle.ERRORBAR:
-            _book, sheet = _sheet(project, source)
+            sheet = resolved_sheet
+            if sheet is None:
+                raise GraphToolError(f"no worksheet {source!r}")
             from ..model import ColumnType
 
             if yerr_name is None:
@@ -372,7 +391,7 @@ def create_graph(
             if xerr_name is not None and sheet.column(xerr_name) is None:
                 raise GraphToolError(f"no error column {xerr_name!r} in {source!r}")
         spec = PlotSpec(
-            source=source,
+            source=resolved_source,
             x=x,
             y=y,
             yerr=yerr_name,
@@ -440,10 +459,13 @@ def add_plot(
     line_width = _positive_float(line_width, "line_width")
     yerr_name = yerr.strip() or None
     xerr_name = xerr.strip() or None
+    resolved_source, resolved_sheet = _canonical_source(project, source, strict=strict)
     # Validate every source column before mutating panels or replacing plots,
     # so a failed call leaves the graph and undo history untouched.
     if strict:
-        _book, sheet = _sheet(project, source)
+        sheet = resolved_sheet
+        if sheet is None:
+            raise GraphToolError(f"no worksheet {source!r}")
         if sheet.column(x) is None:
             raise GraphToolError(f"no column {x!r} in {source!r}")
         if sheet.column(y) is None:
@@ -478,7 +500,7 @@ def add_plot(
             _push(commands, RemovePlotCommand(graph, layer, existing))
 
     spec = PlotSpec(
-        source=source,
+        source=resolved_source,
         x=x,
         y=y,
         yerr=yerr_name,
@@ -689,6 +711,8 @@ def digitize_into_project(
 
     if graph:
         _graph(project, graph)  # fail before adding any columns (atomicity)
+        if int(panel) < 1:
+            raise GraphToolError(f"panel must be >= 1 (1-based), got {panel}")
     result = digitize_curve(
         image_path,
         x_anchors=_anchor_pair(x_anchors, "x_anchors"),
@@ -1007,6 +1031,11 @@ def _resolve_graphs(project: Project, selection: Sequence[str] | None) -> list[s
         chunk = chunk.strip()
         if not chunk:
             continue
+        # Literal graph names win over position/range syntax (e.g. a graph
+        # named "1" or "2-4").
+        if project.graph(chunk) is not None:
+            names.append(chunk)
+            continue
         if "-" in chunk and all(part.strip().isdigit() for part in chunk.split("-", 1)):
             low, high = (int(p) for p in chunk.split("-", 1))
             low, high = min(low, high), max(low, high)
@@ -1016,8 +1045,9 @@ def _resolve_graphs(project: Project, selection: Sequence[str] | None) -> list[s
         if chunk.isdigit():
             names.append(_graph_at(project, int(chunk)))
             continue
-        names.append(chunk)
-    return names
+        _graph(project, chunk)
+    # De-duplicate while preserving the requested order.
+    return list(dict.fromkeys(names))
 
 
 def _graph_at(project: Project, position: int) -> str:
@@ -1036,8 +1066,8 @@ def export_graphs(
     out_dir: str = ".",
     format: str = "pdf",
     dpi: int = 300,
-    width_mm: float = 100.0,
-    height_mm: float = 75.0,
+    width_mm: float | None = None,
+    height_mm: float | None = None,
     transparent: bool = False,
     theme: str = "",
     aspect: float | None = None,
@@ -1059,18 +1089,29 @@ def export_graphs(
     targets = _resolve_graphs(project, graphs)
     if not targets:
         raise GraphToolError("project has no graphs to export")
+    # Resolve every graph and output path before writing anything, so a
+    # missing graph or filename collision cannot leave a partial export.
+    jobs: list[tuple[Graph, Path]] = []
+    used_stems: set[str] = set()
     out_path = Path(out_dir)
-    out_path.mkdir(parents=True, exist_ok=True)
-    written: list[str] = []
     for name in targets:
         graph = _graph(project, name)
-        safe = (
+        base = (
             "".join(c if c.isalnum() or c in "-_." else "_" for c in graph.name).strip(
                 "_"
             )
             or "graph"
         )
-        target = out_path / f"{safe}.{format.lower()}"
+        stem = base
+        suffix = 2
+        while stem.lower() in used_stems:
+            stem = f"{base}_{suffix}"
+            suffix += 1
+        used_stems.add(stem.lower())
+        jobs.append((graph, out_path / f"{stem}.{format.lower()}"))
+    out_path.mkdir(parents=True, exist_ok=True)
+    written: list[str] = []
+    for graph, target in jobs:
         export_graph(
             graph,
             project,

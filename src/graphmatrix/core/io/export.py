@@ -32,7 +32,7 @@ from ..plot_themes import (
     resolve_theme,
     series_color,
 )
-from ..plotting import auto_axis_labels, grid_xyz, resolve_layer
+from ..plotting import auto_axis_labels, grid_xyz, resolve_layer_plots
 
 log = get_logger(__name__)
 
@@ -116,6 +116,15 @@ def export_graph(
     path.parent.mkdir(parents=True, exist_ok=True)
 
     preset_name = preset if preset is not None else getattr(graph, "journal_preset", "")
+    raw_layout = getattr(graph, "layout", None)
+    if not isinstance(raw_layout, dict):
+        raw_layout = {}
+    if width_mm is None and raw_layout.get("width_mm") is not None:
+        with contextlib.suppress(TypeError, ValueError):
+            width_mm = float(raw_layout["width_mm"])
+    if height_mm is None and raw_layout.get("height_mm") is not None:
+        with contextlib.suppress(TypeError, ValueError):
+            height_mm = float(raw_layout["height_mm"])
     if preset_name:
         p_width, p_height = figure_size(preset_name)
         if width_mm is None:
@@ -198,6 +207,7 @@ def export_graph(
             grid_alpha,
             getattr(graph, "show_grid", False) if show_grid is None else show_grid,
         )
+        _layout_export_labels(fig, axes, graph, scale)
         fmt = path.suffix.lower().lstrip(".") if path.suffix else "pdf"
         if fmt == "tiff":
             fmt = "tif"
@@ -350,7 +360,7 @@ def _render_figure(
             fig_width_in, fig_height_in = 6.4, 4.8
 
     # A stacked-line figure draws every layer as a band of the one panel.
-    resolved_layers = [resolve_layer(project, layer) for layer in graph.layers]
+    resolved_layers = [resolve_layer_plots(project, layer) for layer in graph.layers]
     layer_transform: dict[int, object] = {}
     layer_err_factor: dict[int, float] = {}
     band_base: dict[int, float] = {}
@@ -359,7 +369,10 @@ def _render_figure(
         for index, layer in enumerate(graph.layers):
             values = (
                 np.concatenate(
-                    [np.asarray(d.y, dtype=float) for d in resolved_layers[index]]
+                    [
+                        np.asarray(data.y, dtype=float)
+                        for _, _, data in resolved_layers[index]
+                    ]
                 )
                 if resolved_layers[index]
                 else np.array([], dtype=float)
@@ -383,7 +396,10 @@ def _render_figure(
                 continue
             values = (
                 np.concatenate(
-                    [np.asarray(d.y, dtype=float) for d in resolved_layers[index]]
+                    [
+                        np.asarray(data.y, dtype=float)
+                        for _, _, data in resolved_layers[index]
+                    ]
                 )
                 if resolved_layers[index]
                 else np.array([], dtype=float)
@@ -410,10 +426,7 @@ def _render_figure(
 
         transform = layer_transform.get(panel_index)
         err_factor = layer_err_factor.get(panel_index, 1.0)
-        series = resolved_layers[panel_index]
-        for plot_index, (spec, data) in enumerate(
-            zip(layer.plots, series, strict=False)
-        ):
+        for plot_index, spec, data in resolved_layers[panel_index]:
             if getattr(spec, "hidden", False):
                 continue
             # Every band of a stacked-line figure is another curve, so the
@@ -602,21 +615,25 @@ def _render_figure(
                     )
                 continue
             if ref.orientation == "v":
-                line = ax_left.axvline(
+                ax_left.axvline(
                     position,
                     color=ref.color,
                     linewidth=ref.width * factor,
                     linestyle=style,
                 )
             else:
-                line = ax_left.axhline(
+                ax_left.axhline(
                     position,
                     color=ref.color,
                     linewidth=ref.width * factor,
                     linestyle=style,
                 )
             if ref.label:
-                _label_reference_line(ax_left, ref, line)
+                pending = getattr(ax_left, "_gm_ref_labels", None)
+                if pending is None:
+                    pending = []
+                    ax_left._gm_ref_labels = pending
+                pending.append((ref, float(position)))
 
         if getattr(layer, "show_legend", True) and not stack_line:
             handles, labels = ax_left.get_legend_handles_labels()
@@ -696,9 +713,11 @@ def _render_figure(
         if leader and lx is None:
             leader = False
         if hasattr(axes[0], "get_proj"):
-            axes[0].text2D(annotation.x, annotation.y, annotation.text, **common)
+            artist = axes[0].text2D(
+                annotation.x, annotation.y, annotation.text, **common
+            )
         elif leader:
-            axes[0].annotate(
+            artist = axes[0].annotate(
                 annotation.text,
                 xy=(float(lx), float(ly if ly is not None else annotation.y)),
                 xytext=(annotation.x, annotation.y),
@@ -708,7 +727,12 @@ def _render_figure(
                 **common,
             )
         else:
-            axes[0].text(annotation.x, annotation.y, annotation.text, **common)
+            artist = axes[0].text(annotation.x, annotation.y, annotation.text, **common)
+        tracked = getattr(fig, "_gm_annotation_artists", None)
+        if tracked is None:
+            tracked = []
+            fig._gm_annotation_artists = tracked
+        tracked.append((axes[0], artist, float(annotation.x), float(annotation.y)))
 
     layout = getattr(graph, "layout", None)
     layout = layout if isinstance(layout, dict) else {}
@@ -759,6 +783,253 @@ def _render_figure(
     # gaps, so the preview and the file agree.
     if len(axes) > 1:
         _share_y_for_twins(fig, axes, graph)
+
+
+def _axes_frac_for(ax, orientation: str, position: float) -> float:
+    try:
+        inv = ax.transAxes.inverted()
+        if orientation == "h":
+            x_lo = ax.get_xlim()[0]
+            disp = ax.transData.transform((x_lo, position))
+            return float(inv.transform(disp)[1])
+        y_lo = ax.get_ylim()[0]
+        disp = ax.transData.transform((position, y_lo))
+        return float(inv.transform(disp)[0])
+    except Exception:  # noqa: BLE001
+        return 0.5
+
+
+def _bbox_overlap(a, b) -> bool:
+    try:
+        return bool(a.overlaps(b))
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _bbox_score(bbox, axes_bbox, occupied, points) -> int:
+    if (
+        bbox.x0 < axes_bbox.x0 - 1.0
+        or bbox.x1 > axes_bbox.x1 + 1.0
+        or bbox.y0 < axes_bbox.y0 - 1.0
+        or bbox.y1 > axes_bbox.y1 + 1.0
+    ):
+        return 10_000_000
+    score = 0
+    for other in occupied:
+        if _bbox_overlap(bbox, other):
+            score += 1_000_000
+    if points:
+        x0, x1 = bbox.x0 - 2.0, bbox.x1 + 2.0
+        y0, y1 = bbox.y0 - 2.0, bbox.y1 + 2.0
+        for px, py in points:
+            if x0 <= px <= x1 and y0 <= py <= y1:
+                score += 100
+    return score
+
+
+def _layout_export_labels(fig, axes, graph: Graph, factor: float = 1.0) -> None:
+    """Place reference-line labels and annotations without collisions.
+
+    Runs after matplotlib's constrained layout has positioned the panels, so
+    labels are measured in real pixels against each panel, its legend, the
+    curve samples and each other.
+    """
+    if not axes:
+        return
+    try:
+        fig.canvas.draw()
+        renderer = fig.canvas.get_renderer()
+    except Exception as exc:  # noqa: BLE001 - keep the legacy placement
+        log.debug("label layout pass skipped: %s", exc)
+        return
+    from matplotlib.transforms import Bbox
+
+    occupied: dict[int, list[Any]] = {}
+    data_points: dict[int, list[tuple[float, float]]] = {}
+    for ax in axes:
+        if hasattr(ax, "get_proj"):
+            continue
+        key = id(ax)
+        boxes: list[Any] = []
+        legend = ax.get_legend()
+        if legend is not None:
+            with contextlib.suppress(Exception):
+                boxes.append(legend.get_window_extent(renderer))
+        ax_bbox = ax.get_window_extent(renderer)
+        for ref, position in getattr(ax, "_gm_ref_labels", []):
+            try:
+                if ref.orientation == "h":
+                    y_disp = ax.transData.transform((ax.get_xlim()[0], position))[1]
+                    boxes.append(
+                        Bbox.from_extents(
+                            ax_bbox.x0, y_disp - 2.0, ax_bbox.x1, y_disp + 2.0
+                        )
+                    )
+                else:
+                    x_disp = ax.transData.transform((position, ax.get_ylim()[0]))[0]
+                    boxes.append(
+                        Bbox.from_extents(
+                            x_disp - 2.0, ax_bbox.y0, x_disp + 2.0, ax_bbox.y1
+                        )
+                    )
+            except Exception as exc:  # noqa: BLE001
+                log.debug("skipped reference-line band: %s", exc)
+                continue
+        occupied[key] = boxes
+        pts: list[tuple[float, float]] = []
+        for line in ax.lines:
+            try:
+                xy = line.get_xydata()
+                if len(xy) < 4:
+                    continue
+                step = max(1, len(xy) // 300)
+                disp = ax.transData.transform(xy[::step, :2])
+                pts.extend((float(px), float(py)) for px, py in disp)
+            except Exception as exc:  # noqa: BLE001
+                log.debug("skipped line samples for label layout: %s", exc)
+                continue
+        for coll in ax.collections:
+            try:
+                offsets = coll.get_offsets()
+                if len(offsets) == 0:
+                    continue
+                step = max(1, len(offsets) // 300)
+                disp = ax.transData.transform(offsets[::step])
+                pts.extend((float(px), float(py)) for px, py in disp)
+            except Exception as exc:  # noqa: BLE001
+                log.debug("skipped collection samples for label layout: %s", exc)
+                continue
+        data_points[key] = pts
+    for ax in axes:
+        pending = getattr(ax, "_gm_ref_labels", None)
+        if not pending or hasattr(ax, "get_proj"):
+            continue
+        key = id(ax)
+        ax_bbox = ax.get_window_extent(renderer)
+        for ref, position in pending:
+            frac = _axes_frac_for(ax, ref.orientation, position)
+            frac = max(0.04, min(0.96, frac))
+            if ref.orientation == "h":
+                up = min(0.97, frac + 0.018)
+                down = max(0.03, frac - 0.018)
+                candidates = [
+                    (0.985, up, "right", "bottom"),
+                    (0.985, down, "right", "top"),
+                    (0.015, up, "left", "bottom"),
+                    (0.015, down, "left", "top"),
+                    (0.5, up, "center", "bottom"),
+                    (0.5, down, "center", "top"),
+                ]
+            else:
+                right = min(0.97, frac + 0.012)
+                left = max(0.03, frac - 0.012)
+                candidates = [
+                    (right, 0.985, "left", "top"),
+                    (left, 0.985, "right", "top"),
+                    (right, 0.80, "left", "top"),
+                    (left, 0.80, "right", "top"),
+                    (right, 0.015, "left", "bottom"),
+                    (left, 0.015, "right", "bottom"),
+                    (right, 0.5, "left", "center"),
+                    (left, 0.5, "right", "center"),
+                ]
+            first = candidates[0]
+            text = ax.text(
+                first[0],
+                first[1],
+                ref.label,
+                transform=ax.transAxes,
+                color=ref.color,
+                fontsize=8.0 * max(0.05, factor),
+                ha=first[2],
+                va=first[3],
+            )
+            best_bbox = None
+            best_pos = first
+            best_score = None
+            for cand in candidates:
+                text.set_position((cand[0], cand[1]))
+                text.set_ha(cand[2])
+                text.set_va(cand[3])
+                try:
+                    bbox = text.get_window_extent(renderer)
+                except Exception as exc:  # noqa: BLE001
+                    log.debug("skipped label candidate bbox: %s", exc)
+                    continue
+                score = _bbox_score(
+                    bbox, ax_bbox, occupied[key], data_points.get(key, [])
+                )
+                if best_score is None or score < best_score:
+                    best_score = score
+                    best_bbox = bbox
+                    best_pos = cand
+                    if score == 0:
+                        break
+            text.set_position((best_pos[0], best_pos[1]))
+            text.set_ha(best_pos[2])
+            text.set_va(best_pos[3])
+            if best_bbox is not None:
+                occupied[key].append(best_bbox)
+    for ax, artist, base_x, base_y in getattr(fig, "_gm_annotation_artists", []):
+        if hasattr(ax, "get_proj"):
+            continue
+        key = id(ax)
+        ax_bbox = ax.get_window_extent(renderer)
+        try:
+            base_bbox = artist.get_window_extent(renderer)
+        except Exception as exc:  # noqa: BLE001
+            log.debug("skipped annotation bbox: %s", exc)
+            continue
+        if (
+            _bbox_score(base_bbox, ax_bbox, occupied[key], data_points.get(key, []))
+            == 0
+        ):
+            occupied[key].append(base_bbox)
+            continue
+        wfrac = base_bbox.width / max(1.0, ax_bbox.width)
+        hfrac = base_bbox.height / max(1.0, ax_bbox.height)
+        step_x = wfrac * 0.8 + 0.02
+        step_y = hfrac + 0.025
+        offsets = [(0.0, 0.0)]
+        for ix in (0, -1, 1, -2, 2):
+            for iy in (0, -1, 1, -2):
+                if ix == 0 and iy == 0:
+                    continue
+                offsets.append((ix * step_x, iy * step_y))
+        best_pos = (base_x, base_y)
+        best_bbox = base_bbox
+        best_score = _bbox_score(
+            base_bbox, ax_bbox, occupied[key], data_points.get(key, [])
+        )
+        for dx, dy in offsets:
+            nx = max(0.01, min(0.99 - wfrac, base_x + dx))
+            ny = min(0.99, max(hfrac + 0.01, base_y + dy))
+            try:
+                if hasattr(artist, "xyann"):
+                    old_ann = artist.xyann
+                    artist.xyann = (nx, ny)
+                    bbox = artist.get_window_extent(renderer)
+                    artist.xyann = old_ann
+                else:
+                    old_pos = artist.get_position()
+                    artist.set_position((nx, ny))
+                    bbox = artist.get_window_extent(renderer)
+                    artist.set_position(old_pos)
+            except Exception as exc:  # noqa: BLE001
+                log.debug("skipped annotation candidate bbox: %s", exc)
+                continue
+            score = _bbox_score(bbox, ax_bbox, occupied[key], data_points.get(key, []))
+            if score < best_score:
+                best_score = score
+                best_pos = (nx, ny)
+                best_bbox = bbox
+                if score == 0:
+                    break
+        if hasattr(artist, "xyann"):
+            artist.xyann = best_pos
+        else:
+            artist.set_position(best_pos)
+        occupied[key].append(best_bbox)
 
 
 def _draw_layout_drawings(ax, graph: Graph, factor: float = 1.0) -> None:

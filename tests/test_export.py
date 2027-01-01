@@ -218,6 +218,50 @@ def test_export_keeps_the_screen_aspect_ratio(tmp_path):
     assert width / height == pytest.approx(2.0, rel=0.05)
 
 
+def test_export_uses_graph_paper_size_when_dimensions_are_omitted(tmp_path):
+    from PIL import Image
+
+    project, graph = _project_with_graph()
+    graph.layout = {"width_mm": 240.0, "height_mm": 120.0}
+    out = export_graph(graph, project, tmp_path / "custom_paper.png", dpi=60)
+    with Image.open(out) as im:
+        width, height = im.size
+    assert width / height == pytest.approx(2.0, rel=0.04)
+
+
+def test_export_reference_labels_avoid_each_other_and_legends(tmp_path):
+    import matplotlib.pyplot as plt
+
+    from graphmatrix.core.io.export import (
+        _layout_export_labels,
+        _render_figure,
+    )
+    from graphmatrix.core.model import Layer, ReferenceLine
+
+    project, graph = _project_with_graph()
+    graph.graph_type = "grid"
+    graph.layout_rows, graph.layout_cols = 2, 2
+    second = Layer("Layer 2")
+    second.plots.append(PlotSpec("Book1/Sheet1", "X1", "Y1", legend="cos"))
+    second.ref_lines.append(ReferenceLine("h", 0.5, label="peak 2"))
+    second.ref_lines.append(ReferenceLine("v", 3.0, label="center"))
+    graph.layers.append(second)
+    graph.sync_layout()
+    graph.layout = {"width_mm": 240.0, "height_mm": 120.0}
+    fig = plt.figure(figsize=(240 / 25.4, 120 / 25.4), dpi=80)
+    fig.set_layout_engine("constrained")
+    grid = fig.subplots(1, 2, squeeze=False)
+    axes = [ax for row in grid for ax in row]
+    _render_figure(fig, axes, graph, project, ("#FCFCF8", "#18222F", 0.12))
+    _layout_export_labels(fig, axes, graph, 1.0)
+    renderer = fig.canvas.get_renderer()
+    labels = [t for t in axes[1].texts if t.get_text() in ("peak 2", "center")]
+    assert len(labels) == 2
+    boxes = [t.get_window_extent(renderer) for t in labels]
+    assert not boxes[0].overlaps(boxes[1])
+    plt.close(fig)
+
+
 def test_scaled_rcparams_shrink_the_typography():
     from graphmatrix.core.io.export import _scaled_rcparams
 
@@ -261,3 +305,130 @@ def test_a_scaled_export_draws_smaller_type(tmp_path):
     )
     # The title is drawn smaller, so the band that holds it carries less ink.
     assert title_ink(small) < title_ink(big) * 0.6
+
+
+def _issue12_project(*, hide_y1: bool = False):
+    from graphmatrix.core.scripting.api import GraphMatrixAPI
+
+    api = GraphMatrixAPI(Project("Demo"))
+    api.add_workbook("Data")
+    api.add_worksheet("Data", "S")
+    api.add_column("Data/S", "X", "X", data=[0, 1, 2])
+    api.add_column("Data/S", "Y1", "Y", data=[0, 2, 1])
+    api.add_column("Data/S", "Y2", "Y", data=[1, 0, 2])
+    api.create_graph("G")
+    for y, color in [("Y1", "#ff0000"), ("Y2", "#0000ff")]:
+        api.add_plot("G", "Data/S", "X", y, style="scatter", color=color, strict=True)
+    if hide_y1:
+        api.update_plot("G", 1, 0, hidden=True)
+    api.remove_column("Data/S", "Y1")
+    return api
+
+
+@pytest.mark.parametrize("hide_y1", [False, True])
+def test_export_after_removed_column_keeps_surviving_series(tmp_path, hide_y1):
+    api = _issue12_project(hide_y1=hide_y1)
+    graph = api.project.graph("G")
+    out = export_graph(graph, api.project, tmp_path / "g.svg")
+    svg = out.read_text(encoding="utf-8")
+    assert "0000ff" in svg
+    assert "ff0000" not in svg
+
+
+def test_add_plot_canonicalizes_unique_bare_sheet_source():
+    from graphmatrix.core.plotting import resolve_plot
+    from graphmatrix.core.scripting.api import GraphMatrixAPI
+
+    api = GraphMatrixAPI(Project("Demo"))
+    api.add_workbook("Data")
+    api.add_worksheet("Data", "S")
+    api.add_column("Data/S", "X", "X", data=[0, 1, 2])
+    api.add_column("Data/S", "Y", "Y", data=[3, 4, 5])
+    api.create_graph("G")
+    spec = api.add_plot("G", "S", "X", "Y", strict=True)
+    assert spec.source == "Data/S"
+    resolved = resolve_plot(api.project, spec)
+    assert resolved is not None and list(resolved.y) == [3.0, 4.0, 5.0]
+
+
+def test_plot_edit_and_remove_reject_bad_panel_or_index():
+    from graphmatrix.core.scripting.api import GraphMatrixAPI
+    from graphmatrix.core.scripting.graphs import GraphToolError
+
+    api = GraphMatrixAPI(Project("Demo"))
+    api.add_workbook("Data")
+    api.add_worksheet("Data", "S")
+    api.add_column("Data/S", "X", "X", data=[0, 1])
+    api.add_column("Data/S", "Y", "Y", data=[0, 1])
+    api.create_graph("G")
+    api.add_plot("G", "Data/S", "X", "Y")
+    with pytest.raises(GraphToolError, match="panel 99"):
+        api.update_plot("G", 99, 0, legend="nope")
+    with pytest.raises(GraphToolError, match="panel 99"):
+        api.remove_plot("G", 99, 0)
+    with pytest.raises(GraphToolError, match="plot index 5"):
+        api.remove_plot("G", 1, 5)
+    layer = api.project.graph("G").first_layer
+    assert len(layer.plots) == 1
+    assert layer.plots[0].legend != "nope"
+
+
+def test_export_preflights_missing_graphs_and_key_names_and_collisions(tmp_path):
+    from pathlib import Path
+
+    from graphmatrix.core.scripting.api import GraphMatrixAPI
+    from graphmatrix.core.scripting.graphs import GraphToolError, export_graphs
+
+    api = GraphMatrixAPI(Project("Demo"))
+    api.add_workbook("Data")
+    api.add_worksheet("Data", "S")
+    api.add_column("Data/S", "X", "X", data=[0, 1])
+    api.add_column("Data/S", "Y", "Y", data=[0, 1])
+    for name in ("A B", "A_B", "1"):
+        api.create_graph(name)
+        api.add_plot(name, "Data/S", "X", "Y")
+
+    out = tmp_path / "out"
+    result = export_graphs(api.project, None, None, out_dir=str(out), format="svg")
+    names = sorted(Path(p).name for p in result["files"])
+    assert names == ["1.svg", "A_B.svg", "A_B_2.svg"]
+
+    literal = export_graphs(api.project, None, ["1"], out_dir=str(out), format="svg")
+    assert [Path(p).name for p in literal["files"]] == ["1.svg"]
+
+    missing_dir = tmp_path / "missing"
+    with pytest.raises(GraphToolError, match="no graph named"):
+        export_graphs(
+            api.project,
+            None,
+            ["A B", "does-not-exist"],
+            out_dir=str(missing_dir),
+            format="svg",
+        )
+    assert not missing_dir.exists()
+
+
+def test_digitize_invalid_panel_fails_before_creating_columns():
+    from graphmatrix.core.commands import CommandStack
+    from graphmatrix.core.scripting.api import GraphMatrixAPI
+    from graphmatrix.core.scripting.graphs import GraphToolError, digitize_into_project
+
+    api = GraphMatrixAPI(Project("Demo"), CommandStack())
+    api.add_workbook("Data")
+    api.add_worksheet("Data", "S")
+    api.add_column("Data/S", "X", "X", data=[0, 1])
+    api.add_column("Data/S", "Y", "Y", data=[0, 1])
+    api.create_graph("G")
+    api.add_plot("G", "Data/S", "X", "Y")
+    before = [b.name for b in api.project.workbooks]
+    with pytest.raises(GraphToolError, match="panel must be >= 1"):
+        digitize_into_project(
+            api.project,
+            api.commands,
+            image_path="missing.png",
+            x_anchors=[[0, 0], [10, 1]],
+            y_anchors=[[0, 0], [10, 1]],
+            graph="G",
+            panel=0,
+        )
+    assert [b.name for b in api.project.workbooks] == before

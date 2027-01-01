@@ -1,6 +1,32 @@
 //! Deterministic figure geometry shared by rendering, hit-testing and tests.
 
 use gm_bridge::{Figure, Plot};
+use std::collections::HashSet;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+/// Default gap (in paper pixels) between tick numbers and the axis label.
+pub const DEFAULT_AXIS_LABEL_GAP: f32 = 8.0;
+/// Stored in tenths of a pixel so the setter is lock-free.
+static AXIS_LABEL_GAP_TENTHS: AtomicU32 = AtomicU32::new(80);
+
+pub fn axis_label_gap() -> f32 {
+    AXIS_LABEL_GAP_TENTHS.load(Ordering::Relaxed) as f32 / 10.0
+}
+
+pub fn set_axis_label_gap(gap: f32) {
+    let value = if gap.is_finite() {
+        gap
+    } else {
+        DEFAULT_AXIS_LABEL_GAP
+    };
+    let tenths = (value.clamp(0.0, 40.0) * 10.0).round() as u32;
+    AXIS_LABEL_GAP_TENTHS.store(tenths, Ordering::Relaxed);
+}
+
+fn tick_label_width(label: &str, tick_pt: f32) -> f32 {
+    let text = crate::math::render_math(label);
+    text.chars().filter(|c| !c.is_whitespace()).count() as f32 * tick_pt * 0.6
+}
 
 /// Resolve a stored font setting to a CSS / GPUI family name.
 pub fn figure_font_name(font: &str) -> String {
@@ -74,6 +100,13 @@ impl Rect {
 
     pub fn contains(&self, x: f32, y: f32) -> bool {
         x >= self.x && y >= self.y && x <= self.right() && y <= self.bottom()
+    }
+
+    pub fn intersects(&self, other: &Rect) -> bool {
+        self.x < other.right()
+            && self.right() > other.x
+            && self.y < other.bottom()
+            && self.bottom() > other.y
     }
 }
 
@@ -199,6 +232,13 @@ pub fn paper_size(fig: &Figure) -> (f32, f32) {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct ReflineLabelLayout {
+    /// Index into the effective reference-line list for the panel.
+    pub index: usize,
+    pub rect: Rect,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct PanelLayout {
     pub plot: Rect,
     pub x_label: Rect,
@@ -222,6 +262,7 @@ pub struct PanelLayout {
     pub colorbar_label: String,
     pub show_x_axis: bool,
     pub show_y_axis: bool,
+    pub refline_labels: Vec<ReflineLabelLayout>,
 }
 
 impl PanelLayout {
@@ -234,6 +275,14 @@ impl PanelLayout {
         out.y2_label = r(self.y2_label);
         out.legend = r(self.legend);
         out.colorbar = r(self.colorbar);
+        out.refline_labels = self
+            .refline_labels
+            .iter()
+            .map(|label| ReflineLabelLayout {
+                index: label.index,
+                rect: r(label.rect),
+            })
+            .collect();
         out
     }
 
@@ -339,6 +388,31 @@ pub struct FigureLayout {
     pub panels: Vec<PanelLayout>,
 }
 
+/// Shared legend box metrics for the on-screen renderer, SVG export and
+/// collision-aware placement. Multi-panel legends are compact so they fit in
+/// tight grid/stack tiles without covering curves.
+pub fn legend_metrics(
+    style: &FigureStyle,
+    entry_count: usize,
+    max_chars: f32,
+    multi: bool,
+) -> (f32, f32, f32) {
+    let entries = entry_count.max(1) as f32;
+    if multi {
+        let row_h = (style.legend_pt * 1.45).max(10.5);
+        let max_chars = max_chars.max(4.0);
+        let w = (max_chars * style.legend_pt * 0.62 + 34.0).max(72.0);
+        let h = (entries * row_h + 6.0).max(18.0);
+        (w, h, row_h)
+    } else {
+        let row_h = (style.legend_pt * 1.75).max(12.0);
+        let max_chars = max_chars.max(6.0);
+        let w = (max_chars * style.legend_pt * 0.62 + 48.0).max(118.0);
+        let h = (entries * row_h + 12.0).max(34.0);
+        (w, h, row_h)
+    }
+}
+
 pub fn annotation_box_size(fig: &Figure) -> (f32, f32) {
     let chars = crate::math::render_math(&fig.annotation.text)
         .chars()
@@ -362,6 +436,254 @@ fn axis_t(value: f64, min: f64, max: f64, log: bool) -> f64 {
     } else {
         (value - min) / (max - min)
     }
+}
+
+fn sample_panel_points(
+    plots: &[&Plot],
+    plot: &Rect,
+    x_range: [f64; 2],
+    y_range: [f64; 2],
+    x_log: bool,
+    y_log: bool,
+) -> Vec<(f32, f32)> {
+    let mut points = Vec::new();
+    for plot_spec in plots {
+        if plot_spec.points.is_empty() || plot_spec.style_kind.starts_with("3d ") {
+            continue;
+        }
+        let step = (plot_spec.points.len() / 320).max(1);
+        for pt in plot_spec.points.iter().step_by(step) {
+            if !pt[0].is_finite() || !pt[1].is_finite() {
+                continue;
+            }
+            if x_log && pt[0] <= 0.0 {
+                continue;
+            }
+            if y_log && pt[1] <= 0.0 {
+                continue;
+            }
+            if pt[0] < x_range[0] || pt[0] > x_range[1] {
+                continue;
+            }
+            if pt[1] < y_range[0] || pt[1] > y_range[1] {
+                continue;
+            }
+            let x = plot.x + axis_t(pt[0], x_range[0], x_range[1], x_log) as f32 * plot.w;
+            let y = plot.bottom() - axis_t(pt[1], y_range[0], y_range[1], y_log) as f32 * plot.h;
+            if plot.contains(x, y) {
+                points.push((x, y));
+            }
+        }
+    }
+    points
+}
+
+fn rect_point_overlap(rect: &Rect, points: &[(f32, f32)]) -> usize {
+    points
+        .iter()
+        .filter(|(x, y)| {
+            *x >= rect.x - 2.0
+                && *x <= rect.right() + 2.0
+                && *y >= rect.y - 2.0
+                && *y <= rect.bottom() + 2.0
+        })
+        .count()
+}
+
+fn expand_rect(rect: &Rect, pad: f32) -> Rect {
+    Rect::new(
+        rect.x - pad,
+        rect.y - pad,
+        rect.w + pad * 2.0,
+        rect.h + pad * 2.0,
+    )
+}
+
+fn clamp_rect_into(rect: Rect, outer: &Rect) -> Rect {
+    let max_x = (outer.right() - rect.w).max(outer.x);
+    let max_y = (outer.bottom() - rect.h).max(outer.y);
+    Rect::new(
+        rect.x.clamp(outer.x, max_x),
+        rect.y.clamp(outer.y, max_y),
+        rect.w,
+        rect.h,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn place_legend(
+    fig: &Figure,
+    plot: &Rect,
+    multi: bool,
+    size: (f32, f32),
+    points: &[(f32, f32)],
+    sx: f32,
+    sy: f32,
+    outside: &[Rect],
+    blockers: &[Rect],
+) -> Rect {
+    let (w, h) = size;
+    let pad_x = 6.0 * sx;
+    let pad_y = 6.0 * sy;
+    let corners = [
+        Rect::new(plot.right() - w - pad_x, plot.y + pad_y, w, h),
+        Rect::new(plot.x + pad_x, plot.y + pad_y, w, h),
+        Rect::new(plot.right() - w - pad_x, plot.bottom() - h - pad_y, w, h),
+        Rect::new(plot.x + pad_x, plot.bottom() - h - pad_y, w, h),
+        Rect::new(plot.x + (plot.w - w) * 0.5, plot.y + pad_y, w, h),
+        Rect::new(plot.x + (plot.w - w) * 0.5, plot.bottom() - h - pad_y, w, h),
+    ];
+    if !multi {
+        let desired = Rect::new(
+            (fig.legend_x as f32 * sx).max(0.0),
+            (fig.legend_y as f32 * sy).max(0.0),
+            w,
+            h,
+        );
+        let inside = desired.x >= plot.x - 0.01
+            && desired.right() <= plot.right() + 0.01
+            && desired.y >= plot.y - 0.01
+            && desired.bottom() <= plot.bottom() + 0.01;
+        let clamped = clamp_rect_into(desired, plot);
+        if inside && rect_point_overlap(&clamped, points) <= 2 {
+            return clamped;
+        }
+        let score_of = |rect: &Rect| {
+            rect_point_overlap(rect, points) * 100
+                + blockers.iter().filter(|b| rect.intersects(b)).count() * 1000
+        };
+        let mut best = clamp_rect_into(corners[0], plot);
+        let mut best_score = score_of(&best);
+        for candidate in corners.iter().skip(1) {
+            let candidate = clamp_rect_into(*candidate, plot);
+            let score = score_of(&candidate);
+            if score < best_score {
+                best = candidate;
+                best_score = score;
+            }
+        }
+        if score_of(&clamped) < best_score {
+            return clamped;
+        }
+        return best;
+    }
+    let score_of = |rect: &Rect| {
+        rect_point_overlap(rect, points) * 100
+            + blockers.iter().filter(|b| rect.intersects(b)).count() * 1000
+    };
+    let mut best = clamp_rect_into(corners[0], plot);
+    let mut best_score = score_of(&best);
+    for candidate in corners.iter().skip(1) {
+        let candidate = clamp_rect_into(*candidate, plot);
+        let score = score_of(&candidate);
+        if score < best_score {
+            best = candidate;
+            best_score = score;
+        }
+    }
+    if best_score == 0 {
+        return best;
+    }
+    outside.first().copied().unwrap_or(best)
+}
+
+fn place_refline_label(
+    plot: &Rect,
+    line: (f32, bool),
+    size: (f32, f32),
+    occupied: &[Rect],
+    points: &[(f32, f32)],
+) -> Rect {
+    let (line_pos, horizontal) = line;
+    let (w, h) = size;
+    let min_x = plot.x + 2.0;
+    let max_x = (plot.right() - w - 2.0).max(min_x);
+    let min_y = plot.y + 2.0;
+    let max_y = (plot.bottom() - h - 2.0).max(min_y);
+    let mut candidates: Vec<Rect> = Vec::new();
+    if horizontal {
+        let xs = [
+            plot.right() - w - 4.0,
+            plot.x + 4.0,
+            plot.x + (plot.w - w) * 0.5,
+            plot.x + plot.w * 0.25 - w * 0.5,
+            plot.x + plot.w * 0.75 - w * 0.5,
+        ];
+        let ys = [line_pos - h - 2.0, line_pos + 2.0];
+        for x in xs {
+            for y in ys {
+                candidates.push(Rect::new(
+                    x.clamp(min_x, max_x),
+                    y.clamp(min_y, max_y),
+                    w,
+                    h,
+                ));
+            }
+        }
+    } else {
+        let ys = [
+            plot.y + 4.0,
+            plot.bottom() - h - 4.0,
+            plot.y + (plot.h - h) * 0.5,
+            plot.y + plot.h * 0.25 - h * 0.5,
+            plot.y + plot.h * 0.75 - h * 0.5,
+        ];
+        let xs = [line_pos + 4.0, line_pos - w - 4.0];
+        for x in xs {
+            for y in ys {
+                candidates.push(Rect::new(
+                    x.clamp(min_x, max_x),
+                    y.clamp(min_y, max_y),
+                    w,
+                    h,
+                ));
+            }
+        }
+    }
+    let mut best = candidates[0];
+    let mut best_score = usize::MAX;
+    for candidate in &candidates {
+        let collisions = occupied
+            .iter()
+            .filter(|r| candidate.intersects(&expand_rect(r, 12.0)))
+            .count();
+        let overlap = rect_point_overlap(candidate, points);
+        let score = collisions * 100_000 + overlap * 100;
+        if score < best_score {
+            best = *candidate;
+            best_score = score;
+            if score == 0 {
+                break;
+            }
+        }
+    }
+    best
+}
+
+fn place_annotation(base: Rect, plot: &Rect, occupied: &[Rect], points: &[(f32, f32)]) -> Rect {
+    let (w, h) = (base.w, base.h);
+    let step_x = w * 0.75 + 4.0;
+    let step_y = h + 6.0;
+    let mut best = clamp_rect_into(base, plot);
+    let mut best_score = usize::MAX;
+    for ix in [0.0_f32, -1.0, 1.0, -2.0, 2.0, -3.0, 3.0] {
+        for iy in [0.0_f32, -1.0, 1.0, -2.0, 2.0] {
+            let candidate = Rect::new(base.x + ix * step_x, base.y + iy * step_y, w, h);
+            let clamped = clamp_rect_into(candidate, plot);
+            let collisions = occupied.iter().filter(|r| clamped.intersects(r)).count();
+            let overlap = rect_point_overlap(&clamped, points);
+            let distance = (ix.abs() + iy.abs()) as usize;
+            let score = collisions * 1_000_000 + overlap * 1000 + distance;
+            if score < best_score {
+                best = clamped;
+                best_score = score;
+                if score == 0 {
+                    return best;
+                }
+            }
+        }
+    }
+    best
 }
 
 impl FigureLayout {
@@ -439,29 +761,57 @@ impl FigureLayout {
         } else {
             0.0
         };
-        // Reserve a per-cell left gutter for Y tick labels/label when there is
-        // more than one column, and a bottom gutter for X tick labels/label
-        // when rows share the page. Export uses constrained layout for the
-        // same reason: labels must never bleed into a neighbouring panel.
-        let inner_left = if cols > 1 { 58.0 * sx } else { 0.0 };
-        let inner_bottom = if rows > 1 { 42.0 * sy } else { 0.0 };
-        let cell_w = if cols > 1 {
-            let usable = (area.w - gap_x * (cols as f32 - 1.0)).max(40.0);
-            (usable / cols as f32 - inner_left).max(24.0)
+        // Reserve a gutter only *between* tiles for the neighbouring panel's
+        // Y ticks/label (columns > 0) and X ticks/label (rows > 0). The outer
+        // paper margins already hold the first column/row labels, so applying
+        // the gutter to every tile wasted a large fraction of small grids.
+        let inner_left = if cols > 1 { 68.0 * sx } else { 0.0 };
+        let inner_bottom = if rows > 1 { 40.0 * sy } else { 0.0 };
+        let small_row_gap = if rows > 1 { 18.0 * sy } else { 0.0 };
+        let row_has_x_axis: Vec<bool> = (0..rows)
+            .map(|row| {
+                (0..cols).any(|col| {
+                    let idx = row * cols + col;
+                    if idx >= panel_count {
+                        return false;
+                    }
+                    fig.panels
+                        .get(idx)
+                        .map(|p| p.show_x_axis)
+                        .unwrap_or(fig.show_x_axis)
+                })
+            })
+            .collect();
+        let row_gutters: Vec<f32> = (0..rows.saturating_sub(1))
+            .map(|row| {
+                if row_has_x_axis.get(row).copied().unwrap_or(true) {
+                    inner_bottom
+                } else {
+                    small_row_gap
+                }
+            })
+            .collect();
+        let total_row_gutters: f32 = row_gutters.iter().sum();
+        let plot_w = if cols > 1 {
+            let usable =
+                (area.w - gap_x * (cols as f32 - 1.0) - inner_left * (cols as f32 - 1.0)).max(60.0);
+            (usable / cols as f32).max(24.0)
         } else {
             area.w
         };
-        let slot_w = if cols > 1 {
-            cell_w + inner_left
-        } else {
-            area.w
-        };
-        let cell_h = if rows > 1 {
-            let usable = (area.h - gap_y * (rows as f32 - 1.0)).max(28.0);
-            (usable / rows as f32).max(28.0)
+        let plot_h = if rows > 1 {
+            let usable = (area.h - gap_y * (rows as f32 - 1.0) - total_row_gutters).max(60.0);
+            (usable / rows as f32).max(24.0)
         } else {
             area.h
         };
+        let mut row_tops: Vec<f32> = Vec::with_capacity(rows);
+        let mut next_row_top = area.y;
+        for row in 0..rows {
+            row_tops.push(next_row_top);
+            let gutter = row_gutters.get(row).copied().unwrap_or(0.0);
+            next_row_top += plot_h + gutter + gap_y;
+        }
         let mut panels: Vec<PanelLayout> = Vec::with_capacity(panel_count);
         for index in 0..panel_count {
             let meta = fig.panels.get(index);
@@ -524,10 +874,10 @@ impl FigureLayout {
             };
             let mut plot = if multi {
                 Rect::new(
-                    area.x + col as f32 * (slot_w + gap_x) + inner_left,
-                    area.y + row as f32 * (cell_h + gap_y),
-                    cell_w,
-                    (cell_h - inner_bottom).max(18.0),
+                    area.x + col as f32 * (plot_w + inner_left + gap_x),
+                    row_tops.get(row).copied().unwrap_or(area.y),
+                    plot_w,
+                    plot_h,
                 )
             } else {
                 area
@@ -594,22 +944,28 @@ impl FigureLayout {
             } else {
                 nice_ticks(y2_range[0], y2_range[1], y_target)
             };
+            // Place both axis labels a consistent gap beyond the tick-label
+            // boxes. The Y label tracks the widest Y tick so extra digits or
+            // precision never eat into that gap.
+            let gap = axis_label_gap();
+            let x_label_top = plot.bottom() + 9.0 + style.tick_pt * 1.2 + gap;
             let x_label = if multi {
-                Rect::new(plot.x, plot.bottom() + 22.0 * sy, plot.w, 16.0 * sy)
+                Rect::new(plot.x, x_label_top, plot.w, 16.0 * sy)
             } else {
-                Rect::new(plot.x, ph - 36.0 * sy, plot.w, 18.0 * sy)
+                Rect::new(plot.x, x_label_top, plot.w, 18.0 * sy)
             };
+            let max_y_tick_w = y_ticks
+                .iter()
+                .map(|(_, label)| tick_label_width(label, style.tick_pt))
+                .fold(0.0_f32, f32::max);
+            let y_label_center = plot.x - 12.0 - max_y_tick_w - gap - style.label_pt * 0.6;
+            let y_label_x = y_label_center - 9.0 * sx;
             let y_label = if multi {
                 let yh = (plot.h * 0.55).max(16.0);
-                Rect::new(
-                    (plot.x - 67.0 * sx).max(2.0 * sx),
-                    plot.y + (plot.h - yh) * 0.5,
-                    18.0 * sx,
-                    yh,
-                )
+                Rect::new(y_label_x, plot.y + (plot.h - yh) * 0.5, 18.0 * sx, yh)
             } else {
                 Rect::new(
-                    8.0 * sx,
+                    y_label_x,
                     plot.y + 62.0 * sy,
                     18.0 * sx,
                     (plot.h - 124.0 * sy).max(20.0),
@@ -621,12 +977,170 @@ impl FigureLayout {
                 18.0 * sx,
                 (plot.h * 0.55).max(16.0),
             );
-            let legend = Rect::new(
-                plot.right() - 126.0 * sx,
-                plot.y + 10.0 * sy,
-                116.0 * sx,
-                44.0 * sy,
+            let panel_plots: Vec<&Plot> = fig
+                .plots
+                .iter()
+                .filter(|p| !p.hidden && (!multi || p.panel as usize == index))
+                .collect();
+            let mut seen = HashSet::new();
+            let mut legend_names: Vec<String> = Vec::new();
+            for plot_spec in &panel_plots {
+                let name = if plot_spec.legend.trim().is_empty() {
+                    plot_spec.name.clone()
+                } else {
+                    plot_spec.legend.clone()
+                };
+                if !name.trim().is_empty() && seen.insert(name.clone()) {
+                    legend_names.push(name);
+                }
+            }
+            let panel_show_legend = if multi {
+                meta.map(|p| p.show_legend).unwrap_or(fig.show_legend)
+            } else {
+                fig.show_legend
+            };
+            let legend_max_chars = legend_names
+                .iter()
+                .map(|name| crate::math::render_math(name).chars().count() as f32)
+                .fold(0.0_f32, f32::max);
+            let (legend_w, legend_h, _) =
+                legend_metrics(&style, legend_names.len(), legend_max_chars, multi);
+            let data_points =
+                sample_panel_points(&panel_plots, &plot, x_range, y_range, x_log, y_log);
+            let effective_reflines = if multi {
+                meta.map(|p| p.reflines.as_slice())
+                    .unwrap_or(fig.reflines.as_slice())
+            } else {
+                fig.reflines.as_slice()
+            };
+            let mut ref_obstacles: Vec<Rect> = Vec::new();
+            for refline in effective_reflines {
+                if refline.axis == "h" && refline.value >= y_range[0] && refline.value <= y_range[1]
+                {
+                    let y = plot.bottom()
+                        - axis_t(refline.value, y_range[0], y_range[1], y_log) as f32 * plot.h;
+                    ref_obstacles.push(Rect::new(plot.x, y - 2.0, plot.w, 4.0));
+                } else if refline.axis != "h"
+                    && refline.value >= x_range[0]
+                    && refline.value <= x_range[1]
+                {
+                    let x = plot.x
+                        + axis_t(refline.value, x_range[0], x_range[1], x_log) as f32 * plot.w;
+                    ref_obstacles.push(Rect::new(x - 2.0, plot.y, 4.0, plot.h));
+                }
+            }
+            let mut outside_candidates: Vec<Rect> = Vec::new();
+            if multi {
+                let size = (legend_w * sx, legend_h * sy);
+                if !show_x_axis {
+                    let y = plot.bottom() + 4.0 * sy;
+                    if y + size.1 <= ph - 2.0 {
+                        outside_candidates.push(Rect::new(
+                            (plot.right() - size.0 - 2.0).max(plot.x),
+                            y,
+                            size.0,
+                            size.1,
+                        ));
+                        outside_candidates.push(Rect::new(plot.x + 2.0, y, size.0, size.1));
+                    }
+                } else if row > 0 {
+                    let prev_idx = index.saturating_sub(cols);
+                    let prev_x_label = panels.get(prev_idx).and_then(|p| {
+                        if !p.show_x_axis {
+                            return None;
+                        }
+                        let chars = fig
+                            .panels
+                            .get(prev_idx)
+                            .map(|meta| {
+                                crate::math::render_math(&meta.x_label).chars().count() as f32
+                            })
+                            .unwrap_or(4.0)
+                            .max(1.0);
+                        let w = (chars * style.label_pt * 0.62 + 6.0).min(p.x_label.w);
+                        Some(Rect::new(
+                            p.x_label.x + (p.x_label.w - w) * 0.5,
+                            p.x_label.y,
+                            w,
+                            p.x_label.h,
+                        ))
+                    });
+                    let prev_legend = panels.get(prev_idx).map(|p| p.legend);
+                    let y = plot.y - size.1 - 3.0;
+                    for x in [(plot.right() - size.0 - 2.0).max(plot.x), plot.x + 2.0] {
+                        let candidate = Rect::new(x, y, size.0, size.1);
+                        if candidate.x >= 0.0
+                            && candidate.right() <= pw
+                            && candidate.y >= 0.0
+                            && !prev_x_label.is_some_and(|r| candidate.intersects(&r))
+                            && !prev_legend.is_some_and(|r| candidate.intersects(&r))
+                        {
+                            outside_candidates.push(candidate);
+                            break;
+                        }
+                    }
+                }
+            }
+            let legend = place_legend(
+                fig,
+                &plot,
+                multi,
+                (legend_w * sx, legend_h * sy),
+                &data_points,
+                sx,
+                sy,
+                &outside_candidates,
+                &ref_obstacles,
             );
+            let mut occupied: Vec<Rect> = Vec::new();
+            if panel_show_legend && !legend_names.is_empty() {
+                occupied.push(legend);
+            }
+            if has_colorbar {
+                occupied.push(colorbar);
+            }
+            let mut refline_labels: Vec<ReflineLabelLayout> = Vec::new();
+            for (ref_index, refline) in effective_reflines.iter().enumerate() {
+                if refline.label.trim().is_empty() {
+                    continue;
+                }
+                let label = crate::math::render_math(&refline.label);
+                let chars = label.chars().count() as f32;
+                let label_w = (chars * 5.7 + 8.0).max(24.0);
+                let label_h = 12.0;
+                let rect = if refline.axis == "h" {
+                    if refline.value < y_range[0] || refline.value > y_range[1] {
+                        continue;
+                    }
+                    let line_y = plot.bottom()
+                        - axis_t(refline.value, y_range[0], y_range[1], y_log) as f32 * plot.h;
+                    place_refline_label(
+                        &plot,
+                        (line_y, true),
+                        (label_w, label_h),
+                        &occupied,
+                        &data_points,
+                    )
+                } else {
+                    if refline.value < x_range[0] || refline.value > x_range[1] {
+                        continue;
+                    }
+                    let line_x = plot.x
+                        + axis_t(refline.value, x_range[0], x_range[1], x_log) as f32 * plot.w;
+                    place_refline_label(
+                        &plot,
+                        (line_x, false),
+                        (label_w, label_h),
+                        &occupied,
+                        &data_points,
+                    )
+                };
+                occupied.push(rect);
+                refline_labels.push(ReflineLabelLayout {
+                    index: ref_index,
+                    rect,
+                });
+            }
             panels.push(PanelLayout {
                 plot,
                 x_label,
@@ -650,6 +1164,7 @@ impl FigureLayout {
                 colorbar_label,
                 show_x_axis,
                 show_y_axis,
+                refline_labels,
             });
         }
         let first = panels[0].clone();
@@ -671,26 +1186,48 @@ impl FigureLayout {
         let colorbar_label = first.colorbar_label.clone();
         let (aw, ah) = annotation_box_size(fig);
         let (ax, ay) = map_data(fig, &plot, fig.annotation.x, fig.annotation.y);
-        let annotation = Rect::new(ax - aw * 0.5, ay - ah * 0.5, aw, ah);
-        let (hx, hy) = map_data(fig, &plot, fig.hover.x, fig.hover.y);
-        let legend_entries = fig.legend.len().max(1) as f32;
-        let max_chars = fig
-            .legend
+        let base_annotation = Rect::new(ax - aw * 0.5, ay - ah * 0.5, aw, ah);
+        let first_show_legend = if multi {
+            fig.panels
+                .first()
+                .map(|p| p.show_legend)
+                .unwrap_or(fig.show_legend)
+        } else {
+            fig.show_legend
+        };
+        let first_plots: Vec<&Plot> = fig
+            .plots
             .iter()
-            .map(|e| crate::math::render_math(&e.name).chars().count() as f32)
-            .fold(0.0_f32, f32::max)
-            .max(6.0);
-        let legend_row_h = (style.legend_pt * 1.8).max(13.0);
-        let legend_w = (max_chars * style.legend_pt * 0.62 + 48.0).max(118.0);
-        let legend_h = (legend_entries * legend_row_h + 18.0).max(46.0);
-        let legend_x = (fig.legend_x as f32).clamp(0.0, (PAPER_W - legend_w).max(0.0)) * sx;
-        let legend_y = (fig.legend_y as f32).clamp(0.0, (PAPER_H - legend_h).max(0.0)) * sy;
+            .filter(|p| !p.hidden && (!multi || p.panel == 0))
+            .collect();
+        let first_points = sample_panel_points(
+            &first_plots,
+            &first.plot,
+            first.x_range,
+            first.y_range,
+            first.x_log,
+            first.y_log,
+        );
+        let mut ann_occupied: Vec<Rect> = Vec::new();
+        if first_show_legend {
+            ann_occupied.push(first.legend);
+        }
+        if first.has_colorbar {
+            ann_occupied.push(first.colorbar);
+        }
+        for label in &first.refline_labels {
+            ann_occupied.push(label.rect);
+        }
+        let annotation =
+            place_annotation(base_annotation, &first.plot, &ann_occupied, &first_points);
+        let legend = first.legend;
+        let (hx, hy) = map_data(fig, &plot, fig.hover.x, fig.hover.y);
         Self {
             paper: Rect::new(0.0, 0.0, pw, ph),
             plot,
             title: Rect::new(0.0, title_y * sy, pw, 22.0 * sy),
             subtitle: Rect::new(0.0, subtitle_y * sy, pw, 14.0 * sy),
-            legend: Rect::new(legend_x, legend_y, legend_w * sx, legend_h * sy),
+            legend,
             annotation,
             hover_point: (hx, hy),
             hover_x_badge: Rect::new(
@@ -1042,7 +1579,7 @@ mod tests {
         let snap = gm_bridge::demo_snapshot();
         let layout = FigureLayout::compute(&snap.figure);
         assert_eq!(layout.plot, Rect::new(76.0, 71.0, 538.0, 308.0));
-        assert_eq!(layout.legend, Rect::new(486.0, 88.0, 118.0, 46.0));
+        assert_eq!(layout.legend, Rect::new(486.0, 88.0, 118.0, 36.5));
         assert_eq!(layout.paper, Rect::new(0.0, 0.0, 660.0, 440.0));
         // Design tick targets from ui_plan.fig.
         let (x0, y1) = layout.map(0.0, 1.0);
@@ -1244,6 +1781,242 @@ mod tests {
     }
 
     #[test]
+    fn tight_grid_places_legends_and_refline_labels_without_collisions() {
+        let mut fig = gm_bridge::demo_snapshot().figure;
+        fig.graph_type = "grid".into();
+        fig.layout_rows = 2;
+        fig.layout_cols = 2;
+        fig.panels = (0..4)
+            .map(|index| gm_bridge::FigurePanel {
+                name: format!("P{}", index + 1),
+                x_label: "X (mm)".into(),
+                y_label: "Signal".into(),
+                x_range: [0.0, 10.0],
+                y_range: [0.0, 10.0],
+                show_x_axis: true,
+                show_y_axis: true,
+                show_legend: true,
+                ..Default::default()
+            })
+            .collect();
+        for (index, panel) in fig.panels.iter_mut().enumerate() {
+            panel.reflines = vec![
+                gm_bridge::RefLine {
+                    axis: "h".into(),
+                    value: 8.5,
+                    label: format!("peak {}", index + 1),
+                },
+                gm_bridge::RefLine {
+                    axis: "v".into(),
+                    value: 8.8,
+                    label: format!("cutoff {}", index + 1),
+                },
+            ];
+        }
+        fig.plots = (0..4)
+            .map(|index| gm_bridge::Plot {
+                panel: index,
+                legend: format!("series {}", index + 1),
+                points: vec![[0.0, 0.0], [5.0, 9.5], [10.0, 10.0]],
+                ..gm_bridge::Plot::default()
+            })
+            .collect();
+        fig.legend.clear();
+        let layout = FigureLayout::compute(&fig);
+        assert_eq!(layout.panels.len(), 4);
+        for panel in &layout.panels {
+            let inside = panel.plot.x <= panel.legend.x
+                && panel.legend.right() <= panel.plot.right()
+                && panel.plot.y <= panel.legend.y
+                && panel.legend.bottom() <= panel.plot.bottom();
+            let outside = !panel.legend.intersects(&panel.plot);
+            assert!(
+                inside || outside,
+                "legend must be cleanly inside or outside its panel plot: {:?} vs {:?}",
+                panel.legend,
+                panel.plot
+            );
+            assert!(
+                panel.legend.x >= 0.0
+                    && panel.legend.right() <= layout.paper.w
+                    && panel.legend.y >= 0.0
+                    && panel.legend.bottom() <= layout.paper.h,
+                "legend must stay on the paper: {:?}",
+                panel.legend
+            );
+            assert_eq!(panel.refline_labels.len(), 2);
+            for (i, label) in panel.refline_labels.iter().enumerate() {
+                assert!(
+                    panel.plot.contains(label.rect.x, label.rect.y)
+                        && label.rect.right() <= panel.plot.right()
+                        && label.rect.bottom() <= panel.plot.bottom(),
+                    "refline label must stay inside plot: {:?}",
+                    label.rect
+                );
+                assert!(
+                    !label.rect.intersects(&panel.legend),
+                    "refline label overlaps legend: {:?} / {:?}",
+                    label.rect,
+                    panel.legend
+                );
+                for other in panel.refline_labels.iter().skip(i + 1) {
+                    assert!(
+                        !label.rect.intersects(&other.rect),
+                        "refline labels overlap: {:?} / {:?}",
+                        label.rect,
+                        other.rect
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn multi_panel_grid_uses_paper_space_instead_of_wasting_gutters() {
+        let mut fig = gm_bridge::demo_snapshot().figure;
+        fig.graph_type = "grid".into();
+        fig.layout_rows = 2;
+        fig.layout_cols = 2;
+        fig.panels = (0..4)
+            .map(|index| gm_bridge::FigurePanel {
+                name: format!("P{}", index + 1),
+                x_range: [0.0, 10.0],
+                y_range: [0.0, 1.0],
+                show_x_axis: true,
+                show_y_axis: true,
+                show_legend: false,
+                ..Default::default()
+            })
+            .collect();
+        fig.plots = (0..4)
+            .map(|index| gm_bridge::Plot {
+                panel: index,
+                points: vec![[0.0, 0.0], [10.0, 1.0]],
+                ..gm_bridge::Plot::default()
+            })
+            .collect();
+        let layout = FigureLayout::compute(&fig);
+        let top_left = &layout.panels[0];
+        let bottom_right = &layout.panels[3];
+        // The bottom row fills down to the plot-area baseline, leaving only
+        // the paper's normal label margin instead of an empty per-cell band.
+        assert!(bottom_right.plot.bottom() >= 378.0);
+        assert!(bottom_right.plot.bottom() <= layout.paper.h - 50.0);
+        // First column starts at the paper plot origin without an extra gutter.
+        assert!((top_left.plot.x - PLOT_X).abs() < 0.01);
+        assert!(top_left.plot.w > 215.0);
+        assert!(top_left.plot.h > 120.0);
+        assert_eq!(top_left.plot.w, bottom_right.plot.w);
+        assert!(bottom_right.plot.right() <= layout.paper.w - 30.0);
+        assert!(bottom_right.plot.bottom() <= layout.paper.h - 50.0);
+    }
+
+    #[test]
+    fn stack_legends_are_compact_and_stay_off_the_curves() {
+        let mut fig = gm_bridge::demo_snapshot().figure;
+        fig.graph_type = "stack".into();
+        fig.layout_rows = 3;
+        fig.layout_cols = 1;
+        fig.panels = (0..3)
+            .map(|index| gm_bridge::FigurePanel {
+                name: format!("P{}", index + 1),
+                x_range: [0.0, 10.0],
+                y_range: [-0.7, 0.7],
+                show_x_axis: index == 2,
+                show_y_axis: true,
+                show_legend: true,
+                ..Default::default()
+            })
+            .collect();
+        let points: Vec<[f64; 2]> = (0..161)
+            .map(|i| {
+                let x = i as f64 * 10.0 / 160.0;
+                [x, 0.9 * (-0.22 * x).exp() * (2.1 * x + 0.3).sin()]
+            })
+            .collect();
+        fig.plots = (0..3)
+            .map(|index| gm_bridge::Plot {
+                panel: index,
+                legend: "Signal".into(),
+                points: points.clone(),
+                ..gm_bridge::Plot::default()
+            })
+            .collect();
+        let layout = FigureLayout::compute(&fig);
+        for (index, panel) in layout.panels.iter().enumerate() {
+            assert!(
+                panel.legend.h <= 22.0 && panel.legend.w <= 80.0,
+                "stack legend should be compact: {:?}",
+                panel.legend
+            );
+            let hits = fig.plots[index]
+                .points
+                .iter()
+                .filter(|p| {
+                    let (x, y) = panel.map(p[0], p[1]);
+                    x >= panel.legend.x - 1.0
+                        && x <= panel.legend.right() + 1.0
+                        && y >= panel.legend.y - 1.0
+                        && y <= panel.legend.bottom() + 1.0
+                })
+                .count();
+            assert_eq!(hits, 0, "legend overlaps data in panel {index}");
+        }
+    }
+
+    #[test]
+    fn double_y_legend_stays_clear_of_secondary_axis_ticks() {
+        let mut fig = gm_bridge::demo_snapshot().figure;
+        fig.graph_type = "double-y".into();
+        fig.x_range = [0.0, 10.0];
+        fig.y_range = [-1.0, 1.0];
+        fig.legend_x = 486.0;
+        fig.legend_y = 88.0;
+        let meta = gm_bridge::FigurePanel {
+            x_range: fig.x_range,
+            y_range: fig.y_range,
+            has_y2: true,
+            y2_range: [0.0, 100.0],
+            y2_label: "Counts".into(),
+            ..Default::default()
+        };
+        fig.panels = vec![meta];
+        fig.plots = vec![
+            gm_bridge::Plot {
+                legend: "Left".into(),
+                points: vec![[0.0, 0.0], [10.0, 1.0]],
+                ..gm_bridge::Plot::default()
+            },
+            gm_bridge::Plot {
+                legend: "Right".into(),
+                y_axis: "right".into(),
+                points: vec![[0.0, 0.0], [10.0, 100.0]],
+                ..gm_bridge::Plot::default()
+            },
+        ];
+        fig.legend = vec![
+            gm_bridge::LegendEntry {
+                name: "Left".into(),
+                color: "0C8C93".into(),
+                symbol: false,
+            },
+            gm_bridge::LegendEntry {
+                name: "Right".into(),
+                color: "D8524F".into(),
+                symbol: false,
+            },
+        ];
+        let layout = FigureLayout::compute(&fig);
+        assert!(layout.has_y2);
+        assert!(layout.legend.right() <= layout.plot.right());
+        assert!(layout.legend.x >= layout.plot.x);
+        assert!(layout.y2_ticks.iter().all(|(value, _)| {
+            let y = layout.map_y2(*value);
+            !layout.legend.contains(layout.plot.right() + 14.0, y)
+        }));
+    }
+
+    #[test]
     fn line_style_presets_have_visual_dash_patterns() {
         assert_eq!(LINE_STYLE_OPTIONS.len(), 6);
         assert_eq!(line_style_dashes("solid"), None);
@@ -1279,5 +2052,54 @@ mod explicit_tick_tests {
             assert_eq!(layout.x_ticks.first().unwrap().0, 7.92);
             assert_eq!(layout.x_ticks.last().unwrap().0, 12.082);
         }
+    }
+    #[test]
+    fn axis_labels_keep_configured_gap_from_tick_numbers() {
+        let old_gap = crate::layout::axis_label_gap();
+        crate::layout::set_axis_label_gap(crate::layout::DEFAULT_AXIS_LABEL_GAP);
+        for label_size in [0.0, 24.0] {
+            let mut fig = gm_bridge::demo_snapshot().figure;
+            fig.label_size = label_size;
+            let layout = FigureLayout::compute(&fig);
+            let style = crate::layout::figure_style(&fig);
+            let panel = &layout.panels[0];
+            assert!(
+                ((panel.plot.bottom() + 9.0 + style.tick_pt * 1.2 + 8.0) - panel.x_label.y).abs()
+                    < 0.01
+            );
+            assert!(((panel.plot.x - 48.0) - panel.y_label.x).abs() > 0.0);
+        }
+        // Wider tick numbers push the Y label left without changing the gap.
+        let mut narrow = gm_bridge::demo_snapshot().figure;
+        narrow.y_range = [0.0, 6.0];
+        let mut wide = narrow.clone();
+        wide.y_range = [0.0, 0.000123456];
+        let narrow_layout = FigureLayout::compute(&narrow);
+        let wide_layout = FigureLayout::compute(&wide);
+        let style = crate::layout::figure_style(&narrow);
+        let gap_for = |layout: &FigureLayout| {
+            let panel = &layout.panels[0];
+            let max_w = panel
+                .y_ticks
+                .iter()
+                .map(|(_, label)| {
+                    crate::math::render_math(label)
+                        .chars()
+                        .filter(|c| !c.is_whitespace())
+                        .count() as f32
+                        * style.tick_pt
+                        * 0.6
+                })
+                .fold(0.0_f32, f32::max);
+            let label_right = panel.y_label.x + panel.y_label.w * 0.5 + style.label_pt * 0.6;
+            let tick_left = panel.plot.x - 12.0 - max_w;
+            tick_left - label_right
+        };
+        let g1 = gap_for(&narrow_layout);
+        let g2 = gap_for(&wide_layout);
+        assert!((g1 - 8.0).abs() < 0.01, "narrow gap {g1}");
+        assert!((g2 - 8.0).abs() < 0.01, "wide gap {g2}");
+        assert!(wide_layout.panels[0].y_label.x < narrow_layout.panels[0].y_label.x);
+        crate::layout::set_axis_label_gap(old_gap);
     }
 }

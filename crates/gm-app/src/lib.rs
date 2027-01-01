@@ -23,6 +23,66 @@ use gm_bridge::{AppSnapshot, BridgeClient, Figure, Worksheet, demo_snapshot};
 use gm_ui::{FONT_SANS, Theme, tokens::NAV};
 use serde::{Deserialize, Serialize};
 
+const ZEN_PAD_TOP: f32 = 40.0;
+const ZEN_PAD_SIDE: f32 = 12.0;
+const ZEN_PAD_BOTTOM: f32 = 12.0;
+
+fn zen_available(canvas_width: f32, canvas_height: f32) -> (f32, f32) {
+    (
+        (canvas_width - 2.0 * ZEN_PAD_SIDE).max(100.0),
+        (canvas_height - ZEN_PAD_TOP - ZEN_PAD_BOTTOM).max(100.0),
+    )
+}
+
+fn fit_page_scale(
+    canvas_width: f32,
+    canvas_height: f32,
+    paper_w: f32,
+    paper_h: f32,
+    zen: bool,
+) -> f32 {
+    let paper_w = paper_w.max(1.0);
+    let paper_h = paper_h.max(1.0);
+    if zen {
+        let (avail_w, avail_h) = zen_available(canvas_width, canvas_height);
+        (avail_w / paper_w).min(avail_h / paper_h).max(0.05)
+    } else {
+        let fit_w = canvas_width * 0.70 / paper_w;
+        let fit_h = canvas_height * 0.80 / paper_h;
+        fit_w.min(fit_h).max(0.05)
+    }
+}
+
+/// Page frame for a given viewport, paper size, effective page scale and pan.
+fn page_frame(
+    canvas_width: f32,
+    canvas_height: f32,
+    paper_w: f32,
+    paper_h: f32,
+    page_scale: f32,
+    pan: (f32, f32),
+    zen: bool,
+) -> (f32, f32, f32, f32) {
+    let page_w = paper_w * page_scale;
+    let page_h = paper_h * page_scale;
+    if zen {
+        let (avail_w, avail_h) = zen_available(canvas_width, canvas_height);
+        (
+            page_w,
+            page_h,
+            ZEN_PAD_SIDE + (avail_w - page_w) * 0.5 + pan.0,
+            ZEN_PAD_TOP + (avail_h - page_h) * 0.5 + pan.1,
+        )
+    } else {
+        (
+            page_w,
+            page_h,
+            (canvas_width - page_w) * 0.5 + pan.0,
+            (canvas_height - page_h) * 0.5 + pan.1,
+        )
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Workspace {
     Figure,
@@ -139,6 +199,7 @@ pub enum Act {
     ToggleReadout,
     TogglePlotGrid,
     ToggleBackgroundGrid,
+    ToggleZen,
     ToggleTheme,
     SetTheme(bool),
     SelectTab(usize),
@@ -626,6 +687,21 @@ pub enum FormAction {
     AxisWidth,
 }
 
+pub(crate) fn is_default_graph_name(name: &str) -> bool {
+    name.trim()
+        .strip_prefix("Graph")
+        .map(|rest| rest.trim())
+        .is_some_and(|rest| !rest.is_empty() && rest.chars().all(|ch| ch.is_ascii_digit()))
+}
+
+pub(crate) fn canvas_theme_light(value: &str, fallback_light: bool) -> bool {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "classic-light" | "light" | "modern-light" | "shadcn-light" => true,
+        "classic-dark" | "dark" | "modern-dark" | "shadcn-dark" => false,
+        _ => fallback_light,
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum ConfirmAction {
     DeleteObject,
@@ -648,7 +724,9 @@ pub struct Preferences {
     pub canvas_theme: String,
     pub plot_theme: String,
     pub show_readout: bool,
+    pub show_live_feed: bool,
     pub legend_bg_opacity: f64,
+    pub axis_label_gap: f64,
     pub ui_refresh_rate_hz: u32,
     pub color_slots: Vec<String>,
     pub high_contrast: bool,
@@ -668,7 +746,9 @@ impl Default for Preferences {
             canvas_theme: "classic-dark".into(),
             plot_theme: "Precision Instrument".into(),
             show_readout: false,
+            show_live_feed: true,
             legend_bg_opacity: 0.8,
+            axis_label_gap: 8.0,
             // 0 follows the display's native refresh rate.
             ui_refresh_rate_hz: 0,
             color_slots: vec![String::new(); 10],
@@ -694,6 +774,8 @@ pub struct AppOptions {
     pub pan: Option<(f32, f32)>,
     pub page_zoom: Option<f32>,
     pub page_pan: Option<(f32, f32)>,
+    /// Start in the maximized/zen figure view (`--zen`).
+    pub zen: bool,
     /// Explicit `--demo` / screenshot mode. Demo data is never substituted
     /// silently for a failed project open or sidecar failure.
     pub demo: bool,
@@ -742,6 +824,17 @@ fn anchored_page_zoom(
     );
     let anchor = (old_center.0 - old_pan.0, old_center.1 - old_pan.1);
     (new_center.0 - anchor.0, new_center.1 - anchor.1)
+}
+
+/// View state saved when entering Maximize / Zen mode and restored on exit.
+#[derive(Clone, Copy, Debug)]
+pub struct ZenRestore {
+    pub inspector_open: bool,
+    pub selected_annotation: bool,
+    pub zoom: u32,
+    pub pan: (f32, f32),
+    pub page_zoom: f32,
+    pub page_pan: (f32, f32),
 }
 
 #[derive(Clone)]
@@ -800,6 +893,8 @@ pub struct GraphMatrixApp {
     pub inspector_open: bool,
     pub show_readout: bool,
     pub show_bg_grid: bool,
+    pub zen_mode: bool,
+    pub zen_restore: Option<ZenRestore>,
     pub selected_annotation: bool,
     pub annotation_editing: Option<String>,
     pub active_tool: Tool,
@@ -1072,8 +1167,11 @@ impl GraphMatrixApp {
                 _ if show_welcome => Workspace::Worksheet,
                 _ => Workspace::Figure,
             });
+        let zen_mode =
+            options.zen && workspace == Workspace::Figure && !show_welcome && !figures.is_empty();
         let export_format = options.format.unwrap_or(0).min(5);
         let prefs = crate::actions::load_preferences();
+        gm_figure::set_axis_label_gap(prefs.axis_label_gap as f32);
         gm_ui::set_high_contrast(prefs.high_contrast);
         gm_ui::set_reduced_motion(prefs.reduced_motion);
         gpui::set_target_frame_rate(prefs.ui_refresh_rate_hz);
@@ -1127,6 +1225,8 @@ impl GraphMatrixApp {
             inspector_open: !options.inspector_collapsed,
             show_readout: options.show_readout.unwrap_or(default_show_readout),
             show_bg_grid: true,
+            zen_mode,
+            zen_restore: None,
             selected_annotation: true,
             annotation_editing: None,
             active_tool: Tool::Select,
@@ -1233,6 +1333,27 @@ impl GraphMatrixApp {
 
     pub fn theme(&self) -> Theme {
         Theme::new(self.light)
+    }
+
+    /// Theme for the figure workspace canvas backdrop and grid. Independent of
+    /// the chrome theme so the canvas can stay dark on a light UI (or vice versa).
+    pub(crate) fn graph_sidebar_label(&self, index: usize) -> String {
+        let Some(graph) = self.snapshot.project.graphs.get(index) else {
+            return String::new();
+        };
+        if is_default_graph_name(&graph.name)
+            && let Some(fig) = self.figures.get(index)
+        {
+            let title = fig.title.trim();
+            if !title.is_empty() {
+                return title.to_string();
+            }
+        }
+        graph.name.clone()
+    }
+
+    pub fn canvas_theme(&self) -> Theme {
+        Theme::new(canvas_theme_light(&self.prefs.canvas_theme, self.light))
     }
 
     pub fn has_graph(&self) -> bool {
@@ -1389,13 +1510,93 @@ impl GraphMatrixApp {
         self.ws_scroll_x = self.ws_scroll_x.clamp(0.0, max_x);
     }
 
-    /// Scale that fits the paper to roughly 70% of the canvas width and 80%
-    /// of its height, so tall paper (A4/Letter) still opens fully visible.
+    /// Scale that fits the paper to the available canvas: 70% × 80% in the
+    /// normal workspace, and nearly the whole viewport in Maximize / Zen mode
+    /// (keeping a slim top strip for the exit control).
     fn page_fit_scale(&self) -> f32 {
         let (paper_w, paper_h) = gm_figure::paper_size(self.active_figure());
-        let fit_w = self.canvas_width * 0.70 / paper_w.max(1.0);
-        let fit_h = self.canvas_height * 0.80 / paper_h.max(1.0);
-        fit_w.min(fit_h).max(0.05)
+        fit_page_scale(
+            self.canvas_width,
+            self.canvas_height,
+            paper_w,
+            paper_h,
+            self.zen_mode,
+        )
+    }
+
+    /// Page rectangle relative to the workspace canvas: (width, height, left, top).
+    pub(crate) fn page_frame(&self) -> (f32, f32, f32, f32) {
+        let (paper_w, paper_h) = gm_figure::paper_size(self.active_figure());
+        page_frame(
+            self.canvas_width,
+            self.canvas_height,
+            paper_w,
+            paper_h,
+            self.page_scale(),
+            self.page_pan,
+            self.zen_mode,
+        )
+    }
+
+    /// Enter or leave Maximize / Zen figure view.
+    pub(crate) fn toggle_zen(&mut self, cx: &mut Context<Self>) {
+        if self.zen_mode {
+            self.exit_zen();
+        } else if self.workspace == Workspace::Figure
+            && !self.show_welcome
+            && !self.figures.is_empty()
+        {
+            self.zen_restore = Some(ZenRestore {
+                inspector_open: self.inspector_open,
+                selected_annotation: self.selected_annotation,
+                zoom: self.zoom,
+                pan: self.pan,
+                page_zoom: self.page_zoom,
+                page_pan: self.page_pan,
+            });
+            self.zen_mode = true;
+            self.open_menu = None;
+            self.export_open = false;
+            self.modal = None;
+            self.context_menu = None;
+            self.quick_settings = None;
+            self.color_picker = None;
+            self.marker_picker = None;
+            self.font_picker = None;
+            self.dragging = None;
+            self.drag3d = None;
+            self.pan_drag = None;
+            self.page_pan_drag = None;
+            self.legend_drag = None;
+            self.zoom = 100;
+            self.pan = (0.0, 0.0);
+            self.page_zoom = 1.0;
+            self.page_pan = (0.0, 0.0);
+            self.status_message = Some("Zen figure — F11 or Esc to exit".into());
+        } else {
+            self.status_message = Some("Open a figure to use Maximize / Zen view".into());
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn exit_zen(&mut self) {
+        if !self.zen_mode {
+            return;
+        }
+        self.zen_mode = false;
+        self.pan_drag = None;
+        self.page_pan_drag = None;
+        self.dragging = None;
+        self.legend_drag = None;
+        if let Some(saved) = self.zen_restore.take() {
+            self.inspector_open = saved.inspector_open;
+            self.selected_annotation = saved.selected_annotation;
+            self.zoom = saved.zoom;
+            self.pan = saved.pan;
+            self.page_zoom = saved.page_zoom;
+            self.page_pan = saved.page_pan;
+        }
+        self.status_message = Some("Exited Zen figure view".into());
     }
 
     /// Effective on-screen page scale: auto-fit × user page zoom.
@@ -1551,6 +1752,11 @@ impl GraphMatrixApp {
             }
         }
         if key == "escape" {
+            if self.zen_mode && !self.export_open && self.modal.is_none() {
+                self.exit_zen();
+                cx.notify();
+                return;
+            }
             if self.workspace == Workspace::Analysis {
                 self.cancel_pending_analysis(cx);
             }
@@ -1719,6 +1925,10 @@ impl GraphMatrixApp {
         }
         if key == "f1" {
             self.apply_act(Act::ShowShortcuts, cx);
+            return;
+        }
+        if key == "f11" && !mods.control && !mods.alt && !mods.platform {
+            self.apply_act(Act::ToggleZen, cx);
             return;
         }
         if key == "f2" && !mods.control && !mods.alt {
@@ -2427,7 +2637,9 @@ impl Render for GraphMatrixApp {
         gm_ui::sync_component_theme(th, cx);
         self.sync_text_input(window, cx);
         let vp = window.viewport_size();
-        let inspector_w = if self.show_welcome {
+        let zen = self.zen_mode;
+        let nav_w = if zen { 0.0 } else { NAV };
+        let inspector_w = if self.show_welcome || zen {
             0.0
         } else if matches!(self.workspace, Workspace::Figure | Workspace::Worksheet)
             && !self.inspector_open
@@ -2436,7 +2648,7 @@ impl Render for GraphMatrixApp {
         } else {
             gm_ui::tokens::INSPECTOR
         };
-        let workspace_w = vp.width.to_f64() as f32 / scale - NAV - inspector_w;
+        let workspace_w = vp.width.to_f64() as f32 / scale - nav_w - inspector_w;
         self.canvas_width = workspace_w;
         let banner_h = if self.connection_error.is_some() {
             36.0
@@ -2446,27 +2658,22 @@ impl Render for GraphMatrixApp {
             0.0
         };
         let vh = vp.height.to_f64() as f32 / scale;
-        self.canvas_height = (vh
-            - banner_h
-            - gm_ui::tokens::MENU_BAR
-            - gm_ui::tokens::TOOLBAR
-            - gm_ui::tokens::CANVAS_TAB_BAR
-            - gm_ui::tokens::STATUS_BAR)
-            .max(80.0);
-        let (paper_w_base, paper_h_base) = gm_figure::paper_size(self.active_figure());
-        let page_scale = self.page_scale();
-        let page_w = paper_w_base * page_scale;
-        let page_h = paper_h_base * page_scale;
-        let page_left = (workspace_w - page_w) * 0.5 + self.page_pan.0;
-        let page_top = (self.canvas_height - page_h) * 0.5 + self.page_pan.1;
-        self.paper_origin = (
-            NAV + page_left,
-            banner_h
-                + gm_ui::tokens::MENU_BAR
+        let chrome_h = if zen {
+            0.0
+        } else {
+            gm_ui::tokens::MENU_BAR
                 + gm_ui::tokens::TOOLBAR
                 + gm_ui::tokens::CANVAS_TAB_BAR
-                + page_top,
-        );
+                + gm_ui::tokens::STATUS_BAR
+        };
+        self.canvas_height = (vh - banner_h - chrome_h).max(80.0);
+        let (_page_w, _page_h, page_left, page_top) = self.page_frame();
+        let top_chrome = if zen {
+            0.0
+        } else {
+            gm_ui::tokens::MENU_BAR + gm_ui::tokens::TOOLBAR + gm_ui::tokens::CANVAS_TAB_BAR
+        };
+        self.paper_origin = (nav_w + page_left, banner_h + top_chrome + page_top);
 
         let mut root = div()
             .id("gm-app-root")
@@ -2486,17 +2693,22 @@ impl Render for GraphMatrixApp {
                     this.opacity_drag = false;
                     this.fill_opacity_drag = false;
                 }),
-            )
-            .child(self.render_menu_bar(cx));
+            );
+        if !zen {
+            root = root.child(self.render_menu_bar(cx));
+        }
         if self.connection_error.is_some() {
             root = root.child(self.render_connection_banner(cx));
         } else if self.demo_mode && self.bridge.is_none() {
             root = root.child(self.render_demo_banner());
         }
-        root = root
-            .child(self.render_toolbar(cx))
-            .child(self.render_workspace(window, cx))
-            .child(self.render_status_bar());
+        if !zen {
+            root = root.child(self.render_toolbar(cx));
+        }
+        root = root.child(self.render_workspace(window, cx));
+        if !zen {
+            root = root.child(self.render_status_bar());
+        }
 
         if self.open_menu.is_some() {
             root = root.child(self.render_menu_overlay(cx));
@@ -2609,10 +2821,70 @@ mod tests {
     }
 
     #[test]
+    fn zen_page_fills_1500x950_and_1600x970_without_distortion() {
+        let (paper_w, paper_h) = (660.0_f32, 440.0_f32);
+        for (canvas_w, canvas_h) in [(1500.0_f32, 950.0_f32), (1600.0_f32, 970.0_f32)] {
+            let z = fit_page_scale(canvas_w, canvas_h, paper_w, paper_h, true);
+            let (page_w, page_h, left, top) =
+                page_frame(canvas_w, canvas_h, paper_w, paper_h, z, (0.0, 0.0), true);
+            assert!((page_w / page_h - paper_w / paper_h).abs() < 1e-4);
+            assert!(page_w <= canvas_w && page_h <= canvas_h);
+            let fill_w = page_w / canvas_w;
+            let fill_h = page_h / canvas_h;
+            assert!(
+                fill_w.max(fill_h) > 0.94,
+                "paper too small: {fill_w} / {fill_h}"
+            );
+            assert!(top >= 36.0, "paper must stay clear of the exit control");
+            assert!(left >= 0.0 && top >= 0.0);
+        }
+        // 200% UI zoom halves the design-space viewport; the paper still fits.
+        let z = fit_page_scale(750.0, 475.0, paper_w, paper_h, true);
+        let (page_w, page_h, _, _) =
+            page_frame(750.0, 475.0, paper_w, paper_h, z, (0.0, 0.0), true);
+        assert!(page_w <= 750.0 && page_h <= 475.0);
+        assert!((page_w / page_h - paper_w / paper_h).abs() < 1e-4);
+        assert!(page_h / (475.0 - 52.0) > 0.99);
+    }
+
+    #[test]
+    fn zen_shortcut_is_registered_and_parseable() {
+        assert!(
+            crate::actions::shortcut_defaults()
+                .iter()
+                .any(|(id, keys)| {
+                    *id == "view.zen"
+                        && keys.iter().any(|k| k == "F11")
+                        && keys.iter().any(|k| k == "Ctrl+Shift+M")
+                })
+        );
+        assert!(matches!(
+            crate::actions_ui::parse_act_name("toggle_zen", &serde_json::json!({})),
+            Some(Act::ToggleZen)
+        ));
+    }
+
+    #[test]
     fn combined_zoom_percent_multiplies_page_and_data_view() {
         // Mirrors display_zoom_percent without constructing a window context.
         let zoom = 200u32;
         let page = 1.5f32;
         assert_eq!(((zoom as f32 / 100.0) * page * 100.0).round() as u32, 300);
+    }
+    #[test]
+    fn canvas_theme_is_independent_of_chrome_theme() {
+        assert!(!canvas_theme_light("classic-dark", true));
+        assert!(canvas_theme_light("classic-light", false));
+        assert!(canvas_theme_light("classic-light", false));
+        assert!(canvas_theme_light("", true));
+        assert!(!canvas_theme_light("", false));
+    }
+    #[test]
+    fn default_graph_names_are_detected() {
+        assert!(is_default_graph_name("Graph 2"));
+        assert!(is_default_graph_name("Graph2"));
+        assert!(!is_default_graph_name("Haze spectrum"));
+        assert!(!is_default_graph_name("Graph 2b"));
+        assert!(!is_default_graph_name("Graph"));
     }
 }

@@ -104,7 +104,12 @@ owns the scientific/project model in `graphmatrix.core`. See [GPUI](GPUI.md).
 - **Interactive figure canvas:** hit testing, select/drag/resize annotations and
   axes, inline text editing, arrow-key nudge, delete, zoom/pan/fit, hover
   crosshair/readout, grid toggle, linked-brushing rings, M4 pixel-column
-  decimation, and plot style picker.
+  decimation, and plot style picker. **Maximize / Zen view** (`F11`,
+  `Ctrl+Shift+M`, toolbar/View menu/palette) hides chrome and canvas grid, fits
+  the paper to the window without distortion, and restores panels/zoom/pan.
+  Tight multi-panel grids and stacks auto-place legends, annotations and
+  reference-line labels clear of curves and secondary ticks (native canvas,
+  SVG export, and matplotlib export).
 - **Templates and presets:** graph style templates save/apply via
   `graphmatrix.core.templates`; journal presets (Default, Nature, Science, APS,
   IEEE) set figure dimensions and typography for export. Plot themes follow the

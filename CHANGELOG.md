@@ -3,6 +3,44 @@
 All notable changes to GraphMatrix are documented here. Versions follow
 semantic versioning; pre-1.0 releases are alpha/beta.
 
+## [0.1.1] — 2027-01-01
+
+### Added
+- **Maximize / Zen figure view**: `F11` / `Ctrl+Shift+M` (also toolbar, View
+  menu, command palette, and `--zen`) hides the sidebar, inspector, tabs,
+  toolbars, canvas grid and paper-frame labels, fits the paper to the window
+  without distortion, and restores panels/zoom/pan on exit (`Esc` / exit
+  control). Added a maximized grid screenshot and regression coverage.
+- **Collision-aware figure layout**: multi-panel grids/stacks expand plots into
+  previously wasted gutters and reserve gutters only between tiles; legends,
+  annotations and reference-line labels are compactly auto-placed clear of
+  curves, secondary ticks, legends and each other. The same rules apply to the
+  native SVG renderer and the matplotlib exporter, which now honours each
+  graph's custom paper width/height when export dimensions are omitted.
+- **Preferences**: show/hide the Live feed card in the sidebar, a working
+  workspace Canvas theme (classic dark/light), and a configurable Axis label
+  gap with its own reset button plus Reset defaults.
+- **Sidebar graphs**: default-named graphs (`Graph 1`, `Graph 2`, …) display
+  their figure title; right-click opens Rename and Delete actions.
+
+### Fixed
+- **Issue #12 — export after removing a column**: surviving series keep their
+  own data, style, colour and visibility when another column is missing or
+  removed; export skips only the unresolved plot instead of shifting the
+  series-to-spec pairing.
+- **Issue #12 related cases**: bare unique worksheet names are canonicalised
+  when creating plots; plot edit/remove validates panel and plot bounds instead
+  of clamping to another panel; graph export resolves literal names before
+  position/range syntax, preflights all graphs before writing, and disambiguates
+  colliding output filenames; digitize validates its target panel before
+  creating columns.
+- **Origin `.opju` import**: loose datasets without a worksheet window recover
+  X-column designations from graph curve references instead of importing every
+  column as Y.
+- **Figure labels**: X and Y axis labels are equally spaced from their ticks;
+  the spacing tracks the widest Y tick label so extra digits or precision do
+  not change the gap.
+
 ## [0.1.0] — 2026-12-31
 
 ### Added

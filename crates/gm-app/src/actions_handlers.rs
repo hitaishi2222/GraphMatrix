@@ -753,9 +753,9 @@ impl GraphMatrixApp {
                 && let Some(Modal::Preferences(p)) = self.modal.as_mut()
                 && let Some(field) = p.fields.get_mut(idx)
             {
-                let options: [&str; 4] = match field.label.as_str() {
-                    "UI refresh rate (Hz)" => ["Native", "30", "60", "90"],
-                    _ => ["classic-dark", "classic-light", "dark", "light"],
+                let options: &[&str] = match field.label.as_str() {
+                    "UI refresh rate (Hz)" => &["Native", "30", "60", "90"],
+                    _ => &["classic-dark", "classic-light"],
                 };
                 let cur = options.iter().position(|o| *o == field.value).unwrap_or(0);
                 field.value = options[(cur + 1) % options.len()].to_string();
@@ -780,6 +780,27 @@ impl GraphMatrixApp {
         }
         match id {
             "modal.cancel" => self.modal = None,
+            "prefs.reset_gap" => {
+                if let Some(Modal::Preferences(p)) = self.modal.as_mut()
+                    && let Some(field) = p
+                        .fields
+                        .iter_mut()
+                        .find(|field| field.label == "Axis label gap (px)")
+                {
+                    field.value = format!("{:.1}", gm_figure::DEFAULT_AXIS_LABEL_GAP);
+                }
+            }
+            "prefs.reset" => {
+                self.prefs = crate::Preferences::default();
+                self.light = false;
+                self.show_readout = self.prefs.show_readout;
+                gm_ui::set_ui_zoom_percent(self.prefs.ui_zoom);
+                gm_ui::set_high_contrast(self.prefs.high_contrast);
+                gm_ui::set_reduced_motion(self.prefs.reduced_motion);
+                gpui::set_target_frame_rate(self.prefs.ui_refresh_rate_hz);
+                gm_figure::set_axis_label_gap(self.prefs.axis_label_gap as f32);
+                self.open_preferences_modal();
+            }
             "modal.submit" => self.submit_current_modal(cx),
             "modal.confirm" => {
                 if let Some(Modal::Confirm(c)) = self.modal.clone() {
@@ -1549,6 +1570,7 @@ impl GraphMatrixApp {
                                     5 => self.prefs.high_contrast,
                                     6 => self.prefs.reduced_motion,
                                     7 => self.prefs.color_vision_safe,
+                                    8 => self.prefs.show_live_feed,
                                     _ => *value,
                                 };
                             }
@@ -1951,6 +1973,10 @@ impl GraphMatrixApp {
             return;
         }
         self.context_menu = None;
+        if matches!(id, "fig.zen" | "zen.exit" | "fig-zen" | "zen-exit") {
+            self.apply_act(Act::ToggleZen, cx);
+            return;
+        }
         if !self.mutations_enabled() && ui_click_requires_sidecar(id) {
             self.notify_error(
                 "This edit is disabled while the Python sidecar is disconnected. Use Reconnect in the banner to continue.",
@@ -3255,6 +3281,28 @@ impl GraphMatrixApp {
             }
             return;
         }
+        if let Some(rest) = id.strip_prefix("graph.rename:") {
+            if let Ok(index) = rest.parse::<usize>()
+                && let Some(graph) = self.snapshot.project.graphs.get(index).cloned()
+            {
+                self.explorer_selected_kind = "graph".into();
+                self.explorer_selected_name = graph.name;
+                self.open_rename_modal();
+                cx.notify();
+            }
+            return;
+        }
+        if let Some(rest) = id.strip_prefix("graph.delete:") {
+            if let Ok(index) = rest.parse::<usize>()
+                && let Some(graph) = self.snapshot.project.graphs.get(index).cloned()
+            {
+                self.explorer_selected_kind = "graph".into();
+                self.explorer_selected_name = graph.name;
+                self.open_delete_confirm();
+                cx.notify();
+            }
+            return;
+        }
         if let Some(rest) = id.strip_prefix("exp.context:") {
             let parts: Vec<&str> = rest.split(':').collect();
             if parts.len() >= 4 {
@@ -4158,6 +4206,8 @@ fn ui_click_requires_sidecar(id: &str) -> bool {
         || id.starts_with("ws.field:")
         || id.starts_with("exp.action:")
         || id.starts_with("exp.context:")
+        || id.starts_with("graph.rename:")
+        || id.starts_with("graph.delete:")
         || id.starts_with("exp.field:")
         || id.starts_with("exp.plot_col:")
 }

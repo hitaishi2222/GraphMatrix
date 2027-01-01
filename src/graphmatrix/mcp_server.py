@@ -595,8 +595,8 @@ def live_export(
     out_dir: str = ".",
     format: str = "pdf",
     dpi: int = 300,
-    width_mm: float = 100.0,
-    height_mm: float = 75.0,
+    width_mm: float | None = None,
+    height_mm: float | None = None,
     transparent: bool = False,
     match_screen: bool = True,
     white_background: bool = False,
@@ -605,27 +605,28 @@ def live_export(
 
     ``graphs`` is a selection like ``"1,3-4"`` (1-based positions in the live
     project) or ``""`` for every graph. The export follows the theme of the
-    running window and, with ``match_screen``, keeps the on-screen proportions
-    of the graph, so the file looks like the preview. With
+    running window and, with ``match_screen``, keeps the on-screen paper
+    proportions of the graph, so the file looks like the preview. With
     ``white_background`` the figure is drawn on white paper with black ink
-    (print-safe) whatever the window's theme is.
+    (print-safe) whatever the window's theme is. Pass ``width_mm``/``height_mm``
+    to override the graph's paper size explicitly.
     """
     names = None
     if graphs:
         names = [n.strip() for n in str(graphs).split(",") if n.strip()]
+    payload = {
+        "graphs": names,
+        "out_dir": out_dir,
+        "format": format,
+        "dpi": dpi,
+        "width_mm": width_mm,
+        "height_mm": height_mm,
+        "transparent": transparent,
+        "match_screen": bool(match_screen),
+        "white_background": bool(white_background),
+    }
     try:
-        return _gui(
-            "export",
-            graphs=names,
-            out_dir=out_dir,
-            format=format,
-            dpi=dpi,
-            width_mm=width_mm,
-            height_mm=height_mm,
-            transparent=transparent,
-            match_screen=bool(match_screen),
-            white_background=bool(white_background),
-        )
+        return _gui("export", **payload)
     except UnsupportedOp:
         return _live_call(
             "export_graphs",

@@ -1301,6 +1301,18 @@ def _build_workbooks_and_graphs(
         workbooks.append(book)
 
     by_name = {book.name.lower(): book for book in workbooks}
+    # Loose datasets (no worksheet window) carry no designation; recover X
+    # columns from the graph curves that reference them.
+    x_datasets = {
+        x_id
+        for window, window_name in zip(parsed.windows, window_names, strict=False)
+        if window_name.lower() not in books
+        for layer in window.layers
+        for curve in layer.curves
+        if len(curve.header) > 0x24
+        for x_id in (_u16(curve.header, 0x23) - 1,)
+        if 0 <= x_id < len(parsed.datasets)
+    }
     for dataset_id, dataset in enumerate(parsed.datasets):
         if dataset_id in used_datasets:
             continue
@@ -1331,7 +1343,7 @@ def _build_workbooks_and_graphs(
             long_name=long_name,
             units=units,
             comments=comments,
-            designation=0,
+            designation=3 if dataset_id in x_datasets else 0,
             values=values,
             fallback_index=len(sheet.columns),
         )

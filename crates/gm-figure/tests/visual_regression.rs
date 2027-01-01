@@ -561,6 +561,95 @@ fn grid_layout_places_four_panels_in_two_by_two() {
 }
 
 #[test]
+fn tight_multi_panel_labels_stay_inside_plot_and_clear_of_legends() {
+    let mut fig = base_figure();
+    fig.graph_type = "grid".into();
+    fig.layout_rows = 2;
+    fig.layout_cols = 2;
+    fig.show_legend = true;
+    fig.panels = (0..4)
+        .map(|index| {
+            let mut p = panel("Time (s)", "Signal (V)");
+            p.show_legend = true;
+            p.reflines = vec![RefLine {
+                axis: "h".into(),
+                value: 8.5,
+                label: format!("peak {}", index + 1),
+            }];
+            p
+        })
+        .collect();
+    fig.reflines = vec![RefLine {
+        axis: "h".into(),
+        value: 5.5,
+        label: "threshold".into(),
+    }];
+    fig.plots = (0..4)
+        .map(|index| Plot {
+            panel: index,
+            legend: format!("series {}", index + 1),
+            points: vec![[0.0, 1.0], [5.0, 9.5], [10.0, 9.8]],
+            ..plot(
+                "line",
+                [SVG_DARK, SVG_LIGHT, "778899", "AABBCC"][index as usize],
+                Vec::new(),
+            )
+        })
+        .collect();
+    fig.annotation = Annotation {
+        text: "peak".into(),
+        x: 8.0,
+        y: 8.5,
+        size: 11.0,
+        bold: false,
+        leader: false,
+        color: "18222F".into(),
+        leader_x: 8.0,
+        leader_y: 8.5,
+    };
+    let layout = FigureLayout::compute(&fig);
+    assert_eq!(layout.panels.len(), 4);
+    let svg = svg(&fig);
+    for (index, panel_layout) in layout.panels.iter().enumerate() {
+        let inside = panel_layout.legend.x >= panel_layout.plot.x
+            && panel_layout.legend.right() <= panel_layout.plot.right()
+            && panel_layout.legend.y >= panel_layout.plot.y
+            && panel_layout.legend.bottom() <= panel_layout.plot.bottom();
+        let outside = !panel_layout.legend.intersects(&panel_layout.plot);
+        assert!(
+            inside || outside,
+            "panel {index} legend must be inside or outside the plot, not straddling it"
+        );
+        assert!(
+            panel_layout.legend.x >= 0.0
+                && panel_layout.legend.right() <= layout.paper.w
+                && panel_layout.legend.y >= 0.0
+                && panel_layout.legend.bottom() <= layout.paper.h,
+            "panel {index} legend escapes the paper"
+        );
+        let label = panel_layout.refline_labels.first().expect("refline label");
+        assert!(
+            panel_layout.plot.contains(label.rect.x, label.rect.y)
+                && label.rect.right() <= panel_layout.plot.right()
+                && label.rect.bottom() <= panel_layout.plot.bottom(),
+            "panel {index} refline label escapes plot"
+        );
+        assert!(
+            !label.rect.intersects(&panel_layout.legend),
+            "panel {index} refline label overlaps legend"
+        );
+        assert!(svg.contains(&format!(">peak {}</text>", index + 1)));
+    }
+    assert!(
+        layout.annotation.x >= layout.plot.x
+            && layout.annotation.right() <= layout.plot.right()
+            && layout.annotation.y >= layout.plot.y
+            && layout.annotation.bottom() <= layout.plot.bottom()
+    );
+    assert!(!layout.annotation.intersects(&layout.legend));
+}
+
+#[test]
 fn classic_dark_and_light_plot_themes_swap_svg_colors() {
     let mut fig = base_figure();
     fig.show_grid = true;

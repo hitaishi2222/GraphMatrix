@@ -43,6 +43,28 @@ fn menu_heading(text: &str, th: Theme) -> Div {
         .child(micro_small(text, th.text_tertiary()))
 }
 
+fn prefs_reset_button(
+    id: String,
+    action: String,
+    th: Theme,
+    cx: &mut gpui::Context<GraphMatrixApp>,
+) -> Stateful<Div> {
+    div()
+        .id(SharedString::from(id))
+        .size(px(28.0))
+        .rounded(px(6.0))
+        .border_1()
+        .border_color(th.border_subtle())
+        .bg(th.bg_input())
+        .cursor_pointer()
+        .hover(move |s| s.bg(th.bg_hover()))
+        .on_click(on_ui(cx, action))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(icon("rotate-ccw", 14.0, th.text_secondary()))
+}
+
 fn menu_separator(th: Theme) -> Div {
     div()
         .h(px(9.0))
@@ -838,6 +860,12 @@ impl GraphMatrixApp {
                     Some("layout-grid"),
                     None,
                     Act::ToggleBackgroundGrid,
+                ),
+                (
+                    "Maximize figure (Zen)",
+                    Some("maximize"),
+                    Some("F11"),
+                    Act::ToggleZen,
                 ),
                 ("Welcome", Some("sparkles"), None, Act::ShowWelcome),
             ],
@@ -2322,6 +2350,51 @@ impl GraphMatrixApp {
                                         )),
                                 ),
                         );
+                    } else if label == "Axis label gap (px)" {
+                        fields = fields.child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(4.0))
+                                .child(
+                                    div()
+                                        .font_family(FONT_SANS)
+                                        .text_size(px(10.5))
+                                        .text_color(th.text_secondary())
+                                        .child(label),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap(px(6.0))
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .id(SharedString::from(format!("prefs-field-{i}")))
+                                                .cursor_pointer()
+                                                .on_click(on_ui(cx, format!("prefs.field:{i}")))
+                                                .child(gm_ui::input_box_with_state(
+                                                    field.value.clone(),
+                                                    th,
+                                                    active,
+                                                    field.mono,
+                                                    if active {
+                                                        Some(&self.text_input)
+                                                    } else {
+                                                        None
+                                                    },
+                                                )),
+                                        )
+                                        .child(prefs_reset_button(
+                                            "prefs-reset-axis-gap".into(),
+                                            "prefs.reset_gap".into(),
+                                            th,
+                                            cx,
+                                        )),
+                                ),
+                        );
                     } else {
                         fields = fields.child(
                             div()
@@ -2389,7 +2462,7 @@ impl GraphMatrixApp {
                             .font_family(FONT_SANS)
                             .text_size(px(9.5))
                             .text_color(th.text_tertiary())
-                            .child("Click a switch to toggle · click the theme to cycle · UI zoom 50–200% · Enter saves · Esc cancels"),
+                            .child("Click a switch to toggle · click the theme to cycle · UI zoom 50–200% · Axis gap 0–40 px · Enter saves · Esc cancels"),
                     )
                     .into_any_element();
                 let footer = div()
@@ -2398,6 +2471,16 @@ impl GraphMatrixApp {
                     .items_center()
                     .justify_end()
                     .gap(px(8.0))
+                    .child(
+                        button(
+                            "prefs-reset",
+                            "Reset defaults",
+                            None,
+                            ButtonKind::Outline,
+                            th,
+                        )
+                        .on_click(on_ui(cx, "prefs.reset")),
+                    )
                     .child(
                         button("prefs-cancel", "Cancel", None, ButtonKind::Outline, th)
                             .on_click(on_ui(cx, "modal.cancel")),

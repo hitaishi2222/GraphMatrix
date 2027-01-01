@@ -613,6 +613,8 @@ class SidecarIpc:
         graphs = req.get("graphs")
         if isinstance(graphs, str):
             graphs = [n.strip() for n in graphs.split(",") if n.strip()]
+        width_mm = req.get("width_mm")
+        height_mm = req.get("height_mm")
         with self._lock:
             result = export_graphs(
                 self.runtime.state.project,
@@ -621,8 +623,8 @@ class SidecarIpc:
                 out_dir=str(req.get("out_dir", ".")),
                 format=str(req.get("format", "pdf")),
                 dpi=int(req.get("dpi", 300)),
-                width_mm=float(req.get("width_mm", 100.0)),
-                height_mm=float(req.get("height_mm", 75.0)),
+                width_mm=float(width_mm) if width_mm is not None else None,
+                height_mm=float(height_mm) if height_mm is not None else None,
                 transparent=bool(req.get("transparent", False)),
                 white_background=bool(req.get("white_background", False)),
             )
@@ -683,6 +685,12 @@ class SidecarIpc:
                 "label": "Export figure",
                 "menu": "Export",
                 "defaults": ["Ctrl+E"],
+            },
+            {
+                "action_id": "view.zen",
+                "label": "Maximize figure (Zen)",
+                "menu": "View",
+                "defaults": ["F11", "Ctrl+Shift+M"],
             },
         ]
 

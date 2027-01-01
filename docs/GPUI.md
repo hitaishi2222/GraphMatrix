@@ -89,6 +89,7 @@ Full environment setup and system libraries are in
 | `--export` / `--export-dialog`, `--format N` | Open the export dialog with a format index. |
 | `--tab N` | Select graph tab N. |
 | `--no-readout`, `--zoom N`, `--pan X,Y`, `--page-zoom N`, `--page-pan X,Y` | View/readout overrides for screenshots and layout tests. |
+| `--zen` | Start a figure in Maximize / Zen view (`F11` / `Ctrl+Shift+M` toggles it; `Esc` exits). |
 
 `GRAPHMATRIX_NO_BRIDGE=1` disables the sidecar for UI development; mutations
 are then unavailable and the window shows the disconnected state unless
@@ -123,7 +124,12 @@ preferences.
   selection/drag/resize of annotations/reference lines/axes, inline text edit,
   zoom/pan/fit, grid/readout toggles, legend and plot properties, graph type and
   plot style pickers, journal presets, drawings, linked brushing rings, and
-  interactive 3D rotation/pan/zoom.
+  interactive 3D rotation/pan/zoom. Maximize / Zen view (`F11` /
+  `Ctrl+Shift+M` / toolbar / View menu / command palette) hides chrome and grid,
+  fits the paper to the window, and restores panels, zoom and pan on exit.
+  Multi-panel layouts reserve label gutters only between tiles and auto-place
+  legends, annotations and reference-line labels clear of data and secondary
+  ticks; the SVG export uses the same layout.
 - **Worksheet** — virtualized grid with inline editing, arrow/Tab/Enter
   navigation, range selection and clipboard (`Ctrl+C/X/V`, Delete), formula bar,
   sheet tabs, column metadata/formula/fill/type controls, row/column operations,

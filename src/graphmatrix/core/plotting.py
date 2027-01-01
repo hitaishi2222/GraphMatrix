@@ -85,6 +85,23 @@ def resolve_layer(project: Project, layer: Layer) -> list[ResolvedSeries]:
     return series
 
 
+def resolve_layer_plots(
+    project: Project, layer: Layer
+) -> list[tuple[int, PlotSpec, ResolvedSeries]]:
+    """Resolved series bound to their original plot index and spec.
+
+    Keeping the original index/spec lets renderers skip a series whose source
+    disappeared without pairing the next plot's style or colour with another
+    series' data.
+    """
+    out: list[tuple[int, PlotSpec, ResolvedSeries]] = []
+    for index, spec in enumerate(layer.plots):
+        resolved = resolve_plot(project, spec)
+        if resolved is not None:
+            out.append((index, spec, resolved))
+    return out
+
+
 def auto_axis_labels(project: Project, layer: Layer) -> tuple[str, str]:
     """Axis labels: explicit override, else derived from the first plot."""
     x_label, y_label = layer.x_label, layer.y_label

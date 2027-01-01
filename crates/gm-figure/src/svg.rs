@@ -2,7 +2,7 @@
 
 use gm_bridge::Figure;
 
-use crate::layout::{FigureLayout, PanelLayout, Rect, figure_style, uses_panels};
+use crate::layout::{FigureLayout, PanelLayout, Rect, figure_style, legend_metrics, uses_panels};
 use crate::marker::{marker_is_solid, marker_polygon, marker_segments, marker_shape};
 use crate::marks::{Mark, build_panel_marks, panel_is_3d};
 use crate::math::render_math;
@@ -602,7 +602,7 @@ fn write_panel_svg(
         }
         if fig.show_y_axis && !fig.y_label.trim().is_empty() {
             let y_label = render_math(&fig.y_label);
-            let cx = plot.x - 59.0;
+            let cx = layout.y_label.x + layout.y_label.w * 0.5;
             let cy = plot.y + plot.h * 0.5;
             out.push_str(&format!(
             r##"<text x="{cx:.2}" y="{cy:.2}" dy="0.35em" transform="rotate(-90 {cx:.2} {cy:.2})" font-family="{label_family}" font-size="{:.2}" font-weight="600" fill="{}" text-anchor="middle">{}</text>"##,
@@ -623,42 +623,25 @@ fn write_panel_svg(
         ));
         }
 
-        for refline in &fig.reflines {
-            if refline.label.is_empty() {
+        for label_layout in &panel.refline_labels {
+            let Some(refline) = fig.reflines.get(label_layout.index) else {
+                continue;
+            };
+            if refline.label.trim().is_empty() {
                 continue;
             }
             let label = render_math(&refline.label);
-            if refline.axis == "h"
-                && refline.value >= fig.y_range[0]
-                && refline.value <= fig.y_range[1]
-            {
-                let y = layout.map_y(refline.value);
-                out.push_str(&text_el(
-                    plot.right() - 8.0,
-                    y - 15.0 + 9.5 * 0.9,
-                    &label,
-                    9.5,
-                    400,
-                    style.ink_secondary,
-                    "JetBrains Mono",
-                    "end",
-                ));
-            } else if refline.axis != "h"
-                && refline.value >= fig.x_range[0]
-                && refline.value <= fig.x_range[1]
-            {
-                let x = layout.map_x(refline.value);
-                out.push_str(&text_el(
-                    x + 5.0,
-                    plot.y + 4.0 + 9.5 * 0.9,
-                    &label,
-                    9.5,
-                    400,
-                    style.ink_secondary,
-                    "JetBrains Mono",
-                    "start",
-                ));
-            }
+            let rect = label_layout.rect;
+            out.push_str(&text_el(
+                rect.x + 2.0,
+                rect.y + rect.h * 0.78,
+                &label,
+                9.5,
+                400,
+                style.ink_secondary,
+                "JetBrains Mono",
+                "start",
+            ));
         }
     }
 }
@@ -768,21 +751,12 @@ pub fn figure_svg(fig: &Figure, options: &SvgOptions) -> String {
                 .find(|p| !p.hidden && (p.legend == entry.name || p.name == entry.name))
                 .map(|p| p.style_kind.trim().to_ascii_lowercase())
         };
-        let row_h = (style.legend_pt * 1.75).max(12.0);
-        let legend = if multi {
-            let max_chars = entries
-                .iter()
-                .map(|e| render_math(&e.name).chars().count() as f32)
-                .fold(0.0_f32, f32::max)
-                .max(4.0);
-            let w = (max_chars * style.legend_pt * 0.62 + 48.0).max(92.0);
-            let h = (entries.len() as f32 * row_h + 12.0).max(34.0);
-            Rect::new(panel.plot.right() - w - 8.0, panel.plot.y + 8.0, w, h)
-        } else {
-            let mut rect = layout.legend;
-            rect.h = (entries.len() as f32 * row_h + 12.0).max(34.0);
-            rect
-        };
+        let max_chars = entries
+            .iter()
+            .map(|e| render_math(&e.name).chars().count() as f32)
+            .fold(0.0_f32, f32::max);
+        let (_, _, row_h) = legend_metrics(&style, entries.len(), max_chars, multi);
+        let legend = panel.legend;
         let legend_alpha = fig.legend_bg_opacity.clamp(0.0, 1.0) as f32;
         out.push_str(&format!(
             r##"<rect x="{:.2}" y="{:.2}" width="{:.2}" height="{:.2}" rx="2.0" fill="{}" fill-opacity="{legend_alpha:.3}""##,
@@ -802,8 +776,12 @@ pub fn figure_svg(fig: &Figure, options: &SvgOptions) -> String {
         for (row_index, entry) in entries.iter().enumerate() {
             let color =
                 u32::from_str_radix(entry.color.trim_start_matches('#'), 16).unwrap_or(0x0C8C93);
-            let cy = legend.y + 6.0 + row_index as f32 * row_h + row_h * 0.5;
-            let x0 = legend.x + 10.0;
+            let top_pad = if multi { 3.0 } else { 6.0 };
+            let side_pad = if multi { 6.0 } else { 10.0 };
+            let glyph_w = if multi { 16.0 } else { 20.0 };
+            let text_gap = if multi { 5.0 } else { 8.0 };
+            let cy = legend.y + top_pad + row_index as f32 * row_h + row_h * 0.5;
+            let x0 = legend.x + side_pad;
             let kind = style_kind_for(entry).unwrap_or_default();
             let draw_line = !matches!(
                 kind.as_str(),
@@ -812,14 +790,14 @@ pub fn figure_svg(fig: &Figure, options: &SvgOptions) -> String {
             let draw_box = matches!(kind.as_str(), "bar" | "heatmap" | "contour");
             if draw_box {
                 out.push_str(&format!(
-                    r##"<rect x="{x0:.2}" y="{:.2}" width="20.00" height="{:.2}" fill="#{color:06X}" fill-opacity="0.9"/>"##,
+                    r##"<rect x="{x0:.2}" y="{:.2}" width="{glyph_w:.2}" height="{:.2}" fill="#{color:06X}" fill-opacity="0.9"/>"##,
                     cy - row_h * 0.28,
                     row_h * 0.56
                 ));
             } else if draw_line {
                 out.push_str(&format!(
                     r##"<line x1="{x0:.2}" y1="{cy:.2}" x2="{:.2}" y2="{cy:.2}" stroke="#{color:06X}" stroke-width="2.0"/>"##,
-                    x0 + 20.0
+                    x0 + glyph_w
                 ));
             }
             let Some(plot_spec) = panel_fig
@@ -840,11 +818,19 @@ pub fn figure_svg(fig: &Figure, options: &SvgOptions) -> String {
                 } else {
                     plot_spec.symbol.as_str()
                 };
-                marker_svg(&mut out, shape_symbol, x0 + 10.0, cy, 3.2, color, color);
+                marker_svg(
+                    &mut out,
+                    shape_symbol,
+                    x0 + glyph_w * 0.5,
+                    cy,
+                    3.2,
+                    color,
+                    color,
+                );
             }
             let name = render_math(&entry.name);
             out.push_str(&text_el(
-                x0 + 20.0 + 8.0,
+                x0 + glyph_w + text_gap,
                 cy + style.legend_pt * 0.35,
                 &name,
                 style.legend_pt,

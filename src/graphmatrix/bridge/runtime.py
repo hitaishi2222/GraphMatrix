@@ -289,10 +289,12 @@ class BridgeRuntime:
             "discard_warnings": True,
             "export_dir": "",
             "plot_theme": "Precision Instrument",
+            "axis_label_gap": 8.0,
             "ui_refresh_rate_hz": 0,
             "high_contrast": False,
             "reduced_motion": False,
             "color_vision_safe": False,
+            "show_live_feed": True,
         }
         self.last_analysis: dict[str, Any] | None = None
         self.analysis_history: list[dict[str, Any]] = []

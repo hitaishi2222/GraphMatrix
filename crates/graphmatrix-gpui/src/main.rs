@@ -49,6 +49,7 @@ fn parse_args() -> (AppOptions, Option<String>, bool) {
             "--light" => options.light = true,
             "--dark" => options.light = false,
             "--demo" => options.demo = true,
+            "--zen" => options.zen = true,
             "--smoke-test" => smoke_test = true,
             "--collapsed" | "--no-inspector" => inspector_collapsed = true,
             "--menu" => {

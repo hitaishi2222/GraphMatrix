@@ -312,6 +312,7 @@ fn fmt_num(v: f64) -> String {
 impl GraphMatrixApp {
     pub(crate) fn render_figure_workspace(&mut self, cx: &mut gpui::Context<Self>) -> AnyElement {
         let th = self.theme();
+        let canvas_th = self.canvas_theme();
         if self.figures.is_empty() {
             return div()
                 .flex_1()
@@ -381,9 +382,10 @@ impl GraphMatrixApp {
                 .into_any_element();
         }
         let fig = self.display_figure();
+        let zen = self.zen_mode;
         let page_z = self.page_scale();
         let opts = FigureRenderOptions {
-            selected: self.selected_annotation,
+            selected: self.selected_annotation && !zen,
             show_readout: self.show_readout,
             editing: self.annotation_editing.is_some(),
             edit_text: self.annotation_editing.clone(),
@@ -391,11 +393,7 @@ impl GraphMatrixApp {
             page_scale: page_z,
             transparent: false,
         };
-        let (paper_px_w, paper_px_h) = gm_figure::paper_size(&fig);
-        let page_w = paper_px_w * page_z;
-        let page_h = paper_px_h * page_z;
-        let page_left = (self.canvas_width - page_w) * 0.5 + self.page_pan.0;
-        let page_top = (self.canvas_height - page_h) * 0.5 + self.page_pan.1;
+        let (page_w, page_h, page_left, page_top) = self.page_frame();
 
         // Graph tabs.
         let mut tabs = div()
@@ -605,7 +603,7 @@ impl GraphMatrixApp {
             .w_full()
             .relative()
             .overflow_hidden()
-            .bg(th.canvas_bg())
+            .bg(canvas_th.canvas_bg())
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, event, window, cx| {
@@ -649,14 +647,14 @@ impl GraphMatrixApp {
                 this.handle_scroll(event, window, cx);
             }));
 
-        if self.show_bg_grid {
+        if self.show_bg_grid && !zen {
             canvas_area = canvas_area.child(
                 div()
                     .absolute()
                     .left(px(0.0))
                     .top(px(0.0))
                     .size_full()
-                    .child(gm_figure::view::workspace_grid_canvas(th)),
+                    .child(gm_figure::view::workspace_grid_canvas(canvas_th)),
             );
         }
 
@@ -669,27 +667,29 @@ impl GraphMatrixApp {
             .overflow_hidden()
             .child(render_paper(&fig, th, &opts));
 
-        canvas_area = canvas_area.child(
-            div()
-                .absolute()
-                .left(px(page_left))
-                .top(px(page_top - 26.0 * page_z))
-                .w(px(page_w))
-                .flex()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .font_family(FONT_MONO)
-                .text_size(px(9.5 * page_z))
-                .line_height(px(12.0 * page_z))
-                .text_color(th.text_tertiary())
-                .whitespace_nowrap()
-                .child(format!("FIGURE {} · PAPER", self.active_tab + 1))
-                .child(format!(
-                    "{} × {} mm · {} DPI",
-                    fig.width_mm as i32, fig.height_mm as i32, fig.dpi
-                )),
-        );
+        if !zen {
+            canvas_area = canvas_area.child(
+                div()
+                    .absolute()
+                    .left(px(page_left))
+                    .top(px(page_top - 26.0 * page_z))
+                    .w(px(page_w))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .font_family(FONT_MONO)
+                    .text_size(px(9.5 * page_z))
+                    .line_height(px(12.0 * page_z))
+                    .text_color(th.text_tertiary())
+                    .whitespace_nowrap()
+                    .child(format!("FIGURE {} · PAPER", self.active_tab + 1))
+                    .child(format!(
+                        "{} × {} mm · {} DPI",
+                        fig.width_mm as i32, fig.height_mm as i32, fig.dpi
+                    )),
+            );
+        }
         canvas_area = canvas_area.child(paper);
 
         let hints = div()
@@ -720,17 +720,49 @@ impl GraphMatrixApp {
                     .child(kbd("F2", th))
                     .child(one_line("edit label", 9.5, 400.0, th.text_tertiary())),
             );
-        canvas_area = canvas_area.child(hints);
+        if !zen {
+            canvas_area = canvas_area.child(hints);
+        } else {
+            canvas_area = canvas_area.child(
+                div()
+                    .id("zen-exit")
+                    .absolute()
+                    .top(px(8.0))
+                    .right(px(12.0))
+                    .h(px(28.0))
+                    .px(px(9.0))
+                    .rounded(px(7.0))
+                    .border_1()
+                    .border_color(th.border_strong())
+                    .bg(th.bg_popover())
+                    .shadow_lg()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(6.0))
+                    .cursor_pointer()
+                    .on_click(on(cx, Act::ToggleZen))
+                    .child(icon("maximize", 13.0, th.text_secondary()))
+                    .child(one_line("Exit Zen", 11.0, 600.0, th.text_primary()))
+                    .child(kbd("Esc", th)),
+            );
+        }
 
-        let main = div()
+        let mut main = div()
             .flex_1()
             .min_w(px(0.0))
             .h_full()
             .flex()
             .flex_col()
-            .bg(th.bg_workspace())
-            .child(tabs)
-            .child(canvas_area);
+            .bg(th.bg_workspace());
+        if !zen {
+            main = main.child(tabs);
+        }
+        let main = main.child(canvas_area);
+
+        if zen {
+            return main.into_any_element();
+        }
 
         let inspector = if self.inspector_open {
             self.render_figure_inspector(cx)

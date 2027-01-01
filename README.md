@@ -17,7 +17,7 @@ owns the project model, analysis, project I/O, and publication export; the Rust
 application owns rendering, direct-manipulation figure editing, and per-frame
 interaction. There is no Qt/PySide6 frontend.
 
-> **Status:** 0.1.0 beta. Release 0.1.0 is the everyday-beta baseline; interfaces,
+> **Status:** 0.1.1 beta. Release 0.1.1 is the everyday-beta baseline; interfaces,
 > project files, and UI behavior may still change. Back up important projects and
 > report issues with the details requested in the issue templates.
 
@@ -36,6 +36,11 @@ shared-X stacks with hidden Y axes, dual axes, and side-by-side twins.
     <td width="50%"><img src="assets/screenshots/graph-x-twin.png" alt="X-Twin graph"><br><sub><b>X-Twin</b> — signal and residual side by side, sharing Y.</sub></td>
   </tr>
 </table>
+
+<p align="center">
+  <img src="assets/screenshots/graph-grid-maximized.png" alt="Maximized Zen figure view of a 2x2 grid"><br>
+  <sub><b>Maximize / Zen figure</b> — <code>F11</code>, <code>Ctrl+Shift+M</code>, the toolbar <b>Zen</b> button, or <b>View → Maximize figure (Zen)</b> hides chrome and background grid, fits the paper to the window, and auto-places legends, annotations and reference-line labels clear of curves. <code>Esc</code> or the corner control restores panels, zoom and pan.</sub>
+</p>
 
 ## Architecture
 

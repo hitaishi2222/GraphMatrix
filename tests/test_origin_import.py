@@ -8,7 +8,7 @@ import pytest
 
 from graphmatrix.core.io import importer
 from graphmatrix.core.io.origin_io import OriginReadError, read_origin
-from graphmatrix.core.model import Project
+from graphmatrix.core.model import ColumnType, Project
 from graphmatrix.core.plotting import resolve_plot
 from graphmatrix.core.scripting.api import GraphMatrixAPI
 
@@ -19,6 +19,7 @@ SAMPLE = (
     / "fig3_obj19_direct_transmittance_spectra"
     / "fig3_obj19_direct_transmittance_spectra.opju"
 )
+LOOSE_SAMPLE = SAMPLES / "haze_qtz_pva" / "qtz_pva_obj2_haze" / "qtz_pva_obj2_haze.opju"
 
 
 def _skip_if_missing() -> None:
@@ -121,3 +122,17 @@ def test_bridge_import_preview_and_run_origin(tmp_path):
     assert result["workbooks"] == 2
     assert result["graphs"] == 1
     assert len(runtime.state.project.graphs) == 1
+
+
+def test_loose_datasets_infer_x_designation_from_graph_references():
+    if not LOOSE_SAMPLE.is_file():
+        pytest.skip("Origin sample corpus not available")
+    data = read_origin(LOOSE_SAMPLE)
+    for book in data.workbooks:
+        sheet = book.sheets[0]
+        assert sheet.column("A").col_type == ColumnType.X
+        assert all(
+            column.col_type == ColumnType.Y
+            for column in sheet.columns
+            if column.name != "A"
+        )

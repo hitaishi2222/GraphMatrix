@@ -462,6 +462,19 @@ impl GraphMatrixApp {
             )
             .into_any_element(),
         );
+        items.push(vline(20.0, th.border_subtle()).into_any_element());
+        items.push(
+            tool_btn(
+                cx,
+                "fig-zen",
+                "Zen",
+                Some("maximize"),
+                ButtonKind::Ghost,
+                th,
+                Act::ToggleZen,
+            )
+            .into_any_element(),
+        );
         items
     }
 
@@ -1333,6 +1346,7 @@ impl GraphMatrixApp {
         let mut graphs = div().px(px(8.0)).flex().flex_col().gap(px(1.0));
         for (i, g) in project.graphs.iter().enumerate() {
             let active = i == self.active_tab;
+            let display_name = self.graph_sidebar_label(i);
             let mut row = div()
                 .id(SharedString::from(format!("graph-{}", i)))
                 .h(px(30.0))
@@ -1346,6 +1360,16 @@ impl GraphMatrixApp {
                 .cursor_pointer()
                 .hover(move |s| s.bg(th.bg_hover()))
                 .on_click(on(cx, Act::OpenGraph(i)))
+                .on_mouse_down(
+                    gpui::MouseButton::Right,
+                    cx.listener(move |this, event: &gpui::MouseDownEvent, _window, cx| {
+                        let scale = gm_ui::ui_scale();
+                        let x = event.position.x.to_f64() as f32 / scale;
+                        let y = event.position.y.to_f64() as f32 / scale;
+                        this.open_sidebar_graph_context(i, x, y, cx);
+                        cx.stop_propagation();
+                    }),
+                )
                 .child(icon(
                     "chart-spline",
                     14.0,
@@ -1368,7 +1392,7 @@ impl GraphMatrixApp {
                         })
                         .whitespace_nowrap()
                         .overflow_hidden()
-                        .child(g.name.clone()),
+                        .child(display_name),
                 )
                 .child(
                     div()
@@ -1574,7 +1598,7 @@ impl GraphMatrixApp {
                             .child(graphs)
                             .child(sheets_label)
                             .child(sheets)
-                            .child(live_card),
+                            .when(self.prefs.show_live_feed, |el| el.child(live_card)),
                     ),
             )
     }
@@ -1585,7 +1609,12 @@ impl GraphMatrixApp {
         cx: &mut gpui::Context<Self>,
     ) -> AnyElement {
         let th = self.theme();
-        let sidebar = self.render_sidebar(cx);
+        let zen = self.zen_mode;
+        let sidebar = if zen {
+            div().into_any_element()
+        } else {
+            self.render_sidebar(cx).into_any_element()
+        };
         let body: AnyElement = if self.show_welcome {
             self.render_welcome_page(cx).into_any_element()
         } else {
@@ -1659,17 +1688,18 @@ impl GraphMatrixApp {
                 }
             }
         };
-        div()
+        let mut row = div()
             .flex_1()
             .min_h(px(0.0))
             .w_full()
             .flex()
             .flex_row()
             .overflow_hidden()
-            .bg(th.bg_base())
-            .child(sidebar)
-            .child(body)
-            .into_any_element()
+            .bg(th.bg_base());
+        if !zen {
+            row = row.child(sidebar);
+        }
+        row.child(body).into_any_element()
     }
 
     pub(crate) fn render_toast_overlay(

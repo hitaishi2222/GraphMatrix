@@ -222,9 +222,9 @@ def test_010_docs_and_release_metadata_exist():
         assert len(text) > 200, name
     from graphmatrix import __version__
 
-    assert __version__ == "0.1.0"
+    assert __version__ == "0.1.1"
     cargo = (ROOT / "Cargo.toml").read_text(encoding="utf-8")
-    assert 'version = "0.1.0"' in cargo
+    assert 'version = "0.1.1"' in cargo
     release = (ROOT / ".github" / "workflows" / "release.yml").read_text(
         encoding="utf-8"
     )

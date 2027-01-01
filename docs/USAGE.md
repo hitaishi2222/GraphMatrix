@@ -43,7 +43,11 @@ this guide says Ctrl.
 
 - **Figure** — graph tabs, paper canvas, inspector/properties rail, plot style
   and graph type pickers, axes/ticks/legend/labels, annotations, reference
-  lines, drawings, zoom/pan, 3D view controls, and export.
+  lines, drawings, zoom/pan, 3D view controls, and export. **Maximize / Zen
+  figure** (`F11`, `Ctrl+Shift+M`, the Zen toolbar button, the View menu, or
+  the command palette) hides the sidebar, inspector, toolbars, canvas grid and
+  paper-frame labels, scales the paper to the canvas, and restores the previous
+  panels, zoom and pan when you leave with `Esc` or the exit control.
 - **Worksheet** — grid, formula bar, sheet tabs, column inspector, row/column
   operations, and plot-selected-columns.
 - **Explorer** — filterable project tree, object summary/metrics, quick
@@ -131,7 +135,9 @@ this guide says Ctrl.
   exports.
 - **Reference lines:** horizontal/vertical lines with position, colour, width,
   dash style, and optional label; they belong to a layer, are undoable, and
-  export with the figure.
+  export with the figure. In tight multi-panel layouts legends, annotations
+  and reference-line labels are auto-placed to stay clear of curves, panel
+  edges and secondary axis ticks.
 - **Drawings:** trend line, arrow, rectangle, ellipse, and text; data-anchored
   in `Graph.layout["drawings"]`, selectable and included in exports.
 - **Zoom/pan:** Fit, zoom in/out (`Ctrl+0`, `Ctrl+=`, `Ctrl+-`), Space+drag pan,
@@ -215,7 +221,9 @@ history, versions survive save/reopen and are included in project summaries.
 - **Provenance:** commands, imports, and analysis runs are recorded in plain
   language and shown in project history/methods output.
 - **Export → Export Python script…** writes a runnable script rebuilding
-  workbooks and graphs through the console API.
+  workbooks and graphs through the console API. A graph's custom paper size
+  (width/height in mm) is used by the core/CLI/MCP exporter when no explicit
+  export dimensions are supplied.
 - **Export → Export analysis bundle…** writes a `project.py`/project manifest
   archive including `project.json` and a manifest (the core
   `export_analysis_bundle` API additionally writes CSV data, figures,

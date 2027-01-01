@@ -301,6 +301,9 @@ impl GraphMatrixApp {
                 }
             }
             Act::Workspace(ws) => {
+                if self.zen_mode && ws != Workspace::Figure {
+                    self.exit_zen();
+                }
                 self.workspace = ws;
                 self.show_welcome = false;
                 self.context_menu = None;
@@ -352,6 +355,7 @@ impl GraphMatrixApp {
                 self.mark_dirty();
             }
             Act::ToggleBackgroundGrid => self.show_bg_grid = !self.show_bg_grid,
+            Act::ToggleZen => self.toggle_zen(cx),
             Act::ToggleTheme => self.light = !self.light,
             Act::SetTheme(light) => self.light = light,
             Act::SelectTab(tab) => self.switch_graph(tab, cx),
@@ -715,6 +719,7 @@ impl GraphMatrixApp {
                         "⌘0 / ⌘+ / ⌘− · Fit / Zoom in / Zoom out".into(),
                         "Space + drag · Pan figure · Scroll · Zoom".into(),
                         "F2 / Enter · Edit annotation or cell · Esc cancel".into(),
+                        "F11 / ⌘⇧M · Maximize (Zen) figure · Esc exit".into(),
                         "⌘, · Preferences".into(),
                     ],
                 }));
@@ -1178,6 +1183,9 @@ impl GraphMatrixApp {
             Act::ReconnectBridge => self.reconnect_bridge(cx),
             Act::RecoverAutosave => self.recover_autosave(cx),
             Act::ShowWelcome => {
+                if self.zen_mode {
+                    self.exit_zen();
+                }
                 self.show_welcome = true;
                 self.workspace = Workspace::Worksheet;
                 self.modal = None;
@@ -1660,6 +1668,12 @@ impl GraphMatrixApp {
                     mono: false,
                     options: Vec::new(),
                 },
+                FormField {
+                    label: "Axis label gap (px)".into(),
+                    value: format!("{:.1}", self.prefs.axis_label_gap),
+                    mono: true,
+                    options: Vec::new(),
+                },
             ],
             toggles: vec![
                 ("Light chrome".to_string(), self.light),
@@ -1678,6 +1692,10 @@ impl GraphMatrixApp {
                 (
                     "Colour-vision safe plots".to_string(),
                     self.prefs.color_vision_safe,
+                ),
+                (
+                    "Show live feed in side panel".to_string(),
+                    self.prefs.show_live_feed,
                 ),
             ],
             active_toggle: None,
@@ -1704,6 +1722,7 @@ impl GraphMatrixApp {
                     "Precision Instrument".into()
                 };
             }
+            8 => self.prefs.show_live_feed = !self.prefs.show_live_feed,
             _ => {}
         }
         gm_ui::set_high_contrast(self.prefs.high_contrast);
@@ -1719,6 +1738,7 @@ impl GraphMatrixApp {
                     5 => self.prefs.high_contrast,
                     6 => self.prefs.reduced_motion,
                     7 => self.prefs.color_vision_safe,
+                    8 => self.prefs.show_live_feed,
                     _ => *value,
                 };
             }
@@ -1762,6 +1782,13 @@ impl GraphMatrixApp {
             .get(5)
             .map(|f| crate::actions::parse_refresh_rate(&f.value))
             .unwrap_or(self.prefs.ui_refresh_rate_hz);
+        self.prefs.axis_label_gap = p
+            .fields
+            .get(6)
+            .and_then(|f| f.value.trim().parse::<f64>().ok())
+            .unwrap_or(self.prefs.axis_label_gap)
+            .clamp(0.0, 40.0);
+        gm_figure::set_axis_label_gap(self.prefs.axis_label_gap as f32);
         gm_ui::set_ui_zoom_percent(self.prefs.ui_zoom);
         gm_ui::set_high_contrast(self.prefs.high_contrast);
         gm_ui::set_reduced_motion(self.prefs.reduced_motion);
@@ -1778,10 +1805,12 @@ impl GraphMatrixApp {
             "export_dir": self.prefs.export_dir,
             "show_readout": self.prefs.show_readout,
             "legend_bg_opacity": self.prefs.legend_bg_opacity,
+            "axis_label_gap": self.prefs.axis_label_gap,
             "ui_refresh_rate_hz": self.prefs.ui_refresh_rate_hz,
             "high_contrast": self.prefs.high_contrast,
             "reduced_motion": self.prefs.reduced_motion,
             "color_vision_safe": self.prefs.color_vision_safe,
+            "show_live_feed": self.prefs.show_live_feed,
         });
         crate::actions::save_preferences(&self.prefs);
         self.view_sync("prefs.set", payload);
@@ -4864,6 +4893,7 @@ impl GraphMatrixApp {
             "quick_settings": self.quick_settings.as_ref().map(|q| json!({"x": q.x, "y": q.y, "target": format!("{:?}", q.target)})),
             "export_open": self.export_open,
             "inspector_open": self.inspector_open,
+            "zen": self.zen_mode,
             "light": self.light,
             "selected_annotation": self.selected_annotation,
             "selected_plot": self.selected_plot,
@@ -4872,7 +4902,14 @@ impl GraphMatrixApp {
             "status_message": self.status_message,
             "toast": self.toast.as_ref().map(|(m, err)| json!({"message": m, "error": err})),
             "zoom": self.zoom,
+            "pan": [self.pan.0, self.pan.1],
             "page_zoom": self.page_zoom,
+            "page_pan": [self.page_pan.0, self.page_pan.1],
+            "canvas": {
+                "width": self.canvas_width,
+                "height": self.canvas_height,
+            },
+            "paper_origin": [self.paper_origin.0, self.paper_origin.1],
             "prefs": {
                 "wheel_zoom": self.prefs.wheel_zoom,
                 "autosave": self.prefs.autosave,
@@ -4883,17 +4920,19 @@ impl GraphMatrixApp {
                 "plot_theme": self.prefs.plot_theme,
                 "show_readout": self.prefs.show_readout,
                 "legend_bg_opacity": self.prefs.legend_bg_opacity,
+                "axis_label_gap": self.prefs.axis_label_gap,
                 "ui_refresh_rate_hz": self.prefs.ui_refresh_rate_hz,
                 "high_contrast": self.prefs.high_contrast,
                 "reduced_motion": self.prefs.reduced_motion,
                 "color_vision_safe": self.prefs.color_vision_safe,
+                "show_live_feed": self.prefs.show_live_feed,
             },
             "act_names": [
                 "workspace:figure", "workspace:worksheet", "workspace:explorer", "workspace:analysis", "workspace:console", "workspace:timeline",
                 "menu:file", "menu:edit", "menu:data", "menu:graph", "menu:analyze", "menu:export", "menu:view", "menu:tools", "menu:help",
                 "new_graph", "add_sheet", "add_workbook", "add_sample_data", "import_data", "save_project", "new_project", "open_project",
                 "undo", "redo", "delete_selection", "add_annotation", "add_plot", "add_layer", "toggle_legend", "toggle_inspector",
-                "toggle_theme", "open_export", "zoom_in", "zoom_out", "zoom_fit", "show_preferences", "show_command_palette",
+                "toggle_theme", "toggle_zen", "open_export", "zoom_in", "zoom_out", "zoom_fit", "show_preferences", "show_command_palette",
                 "worksheet_add_row", "worksheet_add_column", "worksheet_plot_selected", "worksheet_fill_column", "worksheet_formula_focus",
                 "analysis_run", "analysis_reset", "console_run", "timeline_create_version", "generate_sample_data"
             ],
@@ -5165,7 +5204,7 @@ fn parse_menu_name(name: &str) -> Option<crate::MenuId> {
     }
 }
 
-fn parse_act_name(name: &str, params: &Value) -> Option<Act> {
+pub(crate) fn parse_act_name(name: &str, params: &Value) -> Option<Act> {
     let arg_usize = |key: &str| params.get(key).and_then(Value::as_u64).map(|v| v as usize);
     let arg_u32 = |key: &str| params.get(key).and_then(Value::as_u64).map(|v| v as u32);
     let arg_str = |key: &str| params.get(key).and_then(Value::as_str).unwrap_or("");
@@ -5295,6 +5334,7 @@ fn parse_act_name(name: &str, params: &Value) -> Option<Act> {
         "toggle_readout" => Some(Act::ToggleReadout),
         "toggle_plot_grid" => Some(Act::TogglePlotGrid),
         "toggle_background_grid" => Some(Act::ToggleBackgroundGrid),
+        "toggle_zen" | "zen" | "maximize_figure" => Some(Act::ToggleZen),
         "toggle_theme" => Some(Act::ToggleTheme),
         "new_graph" | "add_graph" => Some(Act::NewGraph),
         "toggle_legend" => Some(Act::ToggleLegend),

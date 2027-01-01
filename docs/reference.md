@@ -207,6 +207,7 @@ projects in `recent.json`; shortcut overrides in `shortcuts.json` (POSIX
 | UI refresh rate | Native (0 = display refresh; 30/60/90 selectable) | Preferences |
 | Autosave | on; interval 5 minutes | Preferences |
 | Legend background opacity | 80% | Preferences |
+| Axis label gap | `8` px (0–40) | Preferences |
 | Light chrome | off (dark) | Preferences / View |
 | Wheel zoom zooms canvas | on | Preferences |
 | Warn before discarding changes | on | Preferences |
