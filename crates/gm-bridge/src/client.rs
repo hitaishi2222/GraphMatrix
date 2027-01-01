@@ -108,7 +108,9 @@ fn bundled_bridge_candidates() -> Vec<PathBuf> {
 /// python that cannot export figures.
 fn pick_python() -> String {
     for candidate in python_candidates() {
-        let test = Command::new(&candidate)
+        let mut cmd = Command::new(&candidate);
+        configure_sidecar_command(&mut cmd);
+        let test = cmd
             .args(["-c", "import numpy, matplotlib"])
             .stdin(Stdio::null())
             .stdout(Stdio::null())

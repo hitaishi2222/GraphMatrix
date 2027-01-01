@@ -280,11 +280,11 @@ pip install -e ".[mcp]"
 ```
 
 The **live tools** edit the project open in a running GraphMatrix window. The
-Python sidecar publishes a same-user Unix-domain socket and endpoint file
-(`~/.local/state/graphmatrix/ipc-<pid>.sock` / `.json` on POSIX) and wraps the
-live operations in the project command stack, so changes are visible and
-undoable. On Windows, the standalone session tools work; the native sidecar
-live socket is currently POSIX-only. See [`docs/mcp.md`](docs/mcp.md).
+Python sidecar publishes a same-user local endpoint and descriptor file
+(a Unix-domain socket + `.sock`/`.json` on POSIX; a token-protected `127.0.0.1`
+loopback port + `.json` on Windows) and wraps live operations in the project
+command stack, so changes are visible and undoable. See
+[`docs/mcp.md`](docs/mcp.md).
 
 MCP tools include standalone session tools (`connect`, `summary`, `run`,
 `digitize`, `export`) and live tools (`live_summary`, `live_describe`,

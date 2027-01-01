@@ -1,7 +1,8 @@
 """Direct IPC bridge between a running GraphMatrix GUI and agents/MCP.
 
-The GUI listens on a Unix-domain socket (one per process, path derived from the
-pid) and answers newline-delimited JSON requests:
+The GUI sidecar listens on a same-user local socket (a Unix-domain socket on
+POSIX, a loopback TCP port with a per-process token on Windows) and answers
+newline-delimited JSON requests:
 
     {"op": "ping"}                                   -> {"ok": true, ...info}
     {"op": "summary"}                                -> {"ok": true, "summary": {...}}
@@ -295,8 +296,11 @@ def request(
                 sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
                 sock.settimeout(timeout)
                 _time.sleep(0.1)
+    message = {"op": op, **payload}
+    if endpoint.get("token"):
+        message["token"] = endpoint["token"]
     try:
-        sock.sendall(json.dumps({"op": op, **payload}).encode("utf-8") + b"\n")
+        sock.sendall(json.dumps(message).encode("utf-8") + b"\n")
         buf = b""
         while b"\n" not in buf:
             chunk = sock.recv(65536)

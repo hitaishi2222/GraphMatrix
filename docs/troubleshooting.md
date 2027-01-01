@@ -24,8 +24,8 @@ variables do not configure it.
   handshake and full snapshot round-trip; use it to verify a source build or
   packaged sidecar.
 - **Help → About GraphMatrix** shows the project and whether the sidecar is
-  connected. The native Help menu has Keyboard shortcuts, Documentation, and
-  About; it does not have a Qt-era log-folder action.
+  connected. The native Help menu has Keyboard shortcuts, Documentation, Check
+  for updates, and About; it does not have a Qt-era log-folder action.
 
 ## Sidecar startup and connection
 
@@ -47,11 +47,11 @@ The app looks for a bundled sidecar first, then a source-checkout Python:
 | Sidecar exited / EOF | Check logs/stderr for a Python traceback (missing dependency, corrupt project, crash), then reconnect/restart. Recovery uses the latest autosave or explicit save; unsaved in-memory edits may be lost. |
 | Mutations disabled in `--demo` or `GRAPHMATRIX_NO_BRIDGE=1` | Those modes are for screenshots/UI development. Start without them for a real project session. |
 
-The sidecar exposes a same-user Unix-domain socket on POSIX when
-`GRAPHMATRIX_SIDECAR_IPC` is not `0`, with an endpoint file
-`ipc-<pid>.json` under the state directory. A stale endpoint/socket from a dead
-process is cleaned up and ignored; Linux/macOS live MCP tools use this socket.
-Windows does not currently start the sidecar live socket.
+The sidecar exposes a same-user local socket when `GRAPHMATRIX_SIDECAR_IPC` is
+not `0` — a Unix-domain socket on POSIX and a `127.0.0.1` loopback TCP port on
+Windows — with an endpoint file `ipc-<pid>.json` under the state directory. A
+stale endpoint/socket from a dead process is cleaned up and ignored; MCP live
+tools use this endpoint on all platforms.
 
 ## Build and display prerequisites
 
@@ -133,9 +133,9 @@ unless overridden). `%USERPROFILE%` is used for home-directory lookups.
   projections, not a full GPU 3D camera. 3D surface fits and full preview/export
   camera parity remain roadmap work. PyVista is not used by the native UI; the
   `plot3d` extra is legacy core/headless only.
-- **Platform features:** live sidecar IPC is POSIX-only. `live_screenshot`
-  currently requires Hyprland (`hyprctl`, `grim`) and focuses the window
-  briefly to capture it. Native file drag-and-drop onto the window is not
+- **Platform features:** `live_screenshot` uses `hyprctl` + `grim` on Hyprland
+  and Win32 GDI capture on Windows; both briefly focus the window and restore
+  the previous focus. Native file drag-and-drop onto the window is not
   implemented; use the import dialog.
 - **Workflow gaps:** no in-app plugin menu, no continuous background live-file
   tailing in the native sidecar, and the in-app shortcuts dialog is read-only

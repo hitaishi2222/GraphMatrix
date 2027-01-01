@@ -10,6 +10,7 @@ mod explorer_ws;
 mod export;
 mod figure_ws;
 mod overlays;
+mod update;
 
 use std::collections::HashMap;
 
@@ -238,6 +239,7 @@ pub enum Act {
     ShowShortcuts,
     ShowDocs,
     ShowAbout,
+    CheckForUpdates,
     ShowCommandPalette,
     ShowExportAll,
     Undo,
@@ -714,6 +716,7 @@ pub enum ConfirmAction {
     NewProject,
     OpenPath(String),
     RemoveLayer(usize),
+    InstallUpdate { url: String, version: String },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

@@ -1,9 +1,10 @@
 """Live control socket for the Rust GPUI window's sidecar process.
 
 The Rust app spawns ``python -m graphmatrix.bridge`` as a stdio sidecar. This
-module adds a same-user Unix socket (the same endpoint format the MCP server
-and ``graphmatrix.core.ipc`` expect) so MCP live tools and agents can inspect
-and edit the open project, and send UI actions to the running Rust window.
+module adds a same-user local socket — a Unix-domain socket on POSIX and a
+loopback TCP port on Windows (the same endpoint format the MCP server and
+``graphmatrix.core.ipc`` expect) so MCP live tools and agents can inspect and
+edit the open project, and send UI actions to the running Rust window.
 
 Frames written to stdout are the existing length-prefixed JSON frames. Events
 sent to the Rust app use ``{"event": ...}`` without an ``id``; Rust's bridge
@@ -18,6 +19,7 @@ import contextlib
 import io
 import json
 import os
+import secrets
 import shutil
 import socket
 import subprocess
@@ -45,6 +47,9 @@ _OPS = (
 )
 
 
+_USE_TCP = os.name == "nt" or not hasattr(socket, "AF_UNIX")
+
+
 def _state_dir() -> Path:
     base = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local" / "state"))
     d = base / "graphmatrix"
@@ -53,15 +58,9 @@ def _state_dir() -> Path:
 
 
 def _process_alive(pid: int) -> bool:
-    if pid <= 0:
-        return False
-    try:
-        os.kill(pid, 0)
-    except PermissionError:
-        return True
-    except OSError:
-        return False
-    return True
+    from graphmatrix.core.instance import process_alive
+
+    return process_alive(pid)
 
 
 def _cleanup_state_dir() -> None:
@@ -197,6 +196,265 @@ def _hypr_json(hyprctl_bin: str, *args: str) -> Any:
     return None
 
 
+def _encode_png(
+    path: Path, width: int, height: int, bgr_bottom_up: bytes, stride: int
+) -> None:
+    """Write 24-bit BGR bottom-up rows as a PNG without extra dependencies."""
+    import struct
+    import zlib
+
+    rows = []
+    for y in range(height):
+        offset = (height - 1 - y) * stride
+        row = bgr_bottom_up[offset : offset + width * 3]
+        rgb = bytearray(width * 3)
+        rgb[0::3] = row[2::3]
+        rgb[1::3] = row[1::3]
+        rgb[2::3] = row[0::3]
+        rows.append(b"\x00" + bytes(rgb))
+    raw = b"".join(rows)
+
+    def chunk(tag: bytes, data: bytes) -> bytes:
+        return (
+            struct.pack(">I", len(data))
+            + tag
+            + data
+            + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+        )
+
+    path.write_bytes(
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
+        + chunk(b"IDAT", zlib.compress(raw, 6))
+        + chunk(b"IEND", b"")
+    )
+
+
+def _screenshot_window_windows(out: Path) -> dict[str, Any]:
+    """Capture only the GraphMatrix window using Win32 GDI."""
+    import ctypes
+    from ctypes import wintypes
+
+    user32 = ctypes.windll.user32
+    gdi32 = ctypes.windll.gdi32
+    try:
+        ctypes.windll.shcore.SetProcessDpiAwareness(2)
+    except Exception:  # noqa: BLE001 - older Windows lacks shcore
+        with contextlib.suppress(Exception):
+            user32.SetProcessDPIAware()
+
+    user32.GetWindowThreadProcessId.argtypes = [
+        wintypes.HWND,
+        ctypes.POINTER(wintypes.DWORD),
+    ]
+    user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+    user32.IsWindowVisible.argtypes = [wintypes.HWND]
+    user32.IsWindowVisible.restype = wintypes.BOOL
+    user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+    user32.GetWindowRect.restype = wintypes.BOOL
+    user32.IsWindow.argtypes = [wintypes.HWND]
+    user32.IsWindow.restype = wintypes.BOOL
+    user32.GetForegroundWindow.restype = wintypes.HWND
+    user32.SetForegroundWindow.argtypes = [wintypes.HWND]
+    user32.SetForegroundWindow.restype = wintypes.BOOL
+    user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+    user32.BringWindowToTop.argtypes = [wintypes.HWND]
+    user32.SetActiveWindow.argtypes = [wintypes.HWND]
+    user32.GetWindowTextLengthW.argtypes = [wintypes.HWND]
+    user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+
+    parent = os.getppid()
+    candidates: list[tuple[int, int, int]] = []
+    enum_type = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+    def enum_proc(hwnd: int, _lparam: int) -> bool:
+        if not user32.IsWindowVisible(hwnd):
+            return True
+        pid = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        length = user32.GetWindowTextLengthW(hwnd)
+        title = ""
+        if 0 < length < 256:
+            buf = ctypes.create_unicode_buffer(length + 1)
+            user32.GetWindowTextW(hwnd, buf, length + 1)
+            title = buf.value
+        if pid.value == parent:
+            priority = 2
+        elif "GraphMatrix" in title:
+            priority = 1
+        else:
+            return True
+        rect = wintypes.RECT()
+        if not user32.GetWindowRect(hwnd, ctypes.byref(rect)):
+            return True
+        area = (rect.right - rect.left) * (rect.bottom - rect.top)
+        if area > 0:
+            candidates.append((priority, area, int(hwnd)))
+        return True
+
+    user32.EnumWindows.argtypes = [enum_type, wintypes.LPARAM]
+    user32.EnumWindows.restype = wintypes.BOOL
+    user32.EnumWindows(enum_type(enum_proc), 0)
+    if not candidates:
+        raise RuntimeError("no running GraphMatrix window found")
+    hwnd = max(candidates)[2]
+
+    rect = wintypes.RECT()
+    dwmapi = ctypes.windll.dwmapi
+    dwmapi.DwmGetWindowAttribute.argtypes = [
+        wintypes.HWND,
+        wintypes.DWORD,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+    ]
+    dwmapi.DwmGetWindowAttribute.restype = ctypes.c_long
+    hr = dwmapi.DwmGetWindowAttribute(
+        hwnd, 9, ctypes.cast(ctypes.byref(rect), ctypes.c_void_p), ctypes.sizeof(rect)
+    )
+    if (
+        hr != 0 or rect.right <= rect.left or rect.bottom <= rect.top
+    ) and not user32.GetWindowRect(hwnd, ctypes.byref(rect)):
+        raise RuntimeError("could not read the GraphMatrix window bounds")
+    left, top, right, bottom = rect.left, rect.top, rect.right, rect.bottom
+    width = right - left
+    height = bottom - top
+    if width <= 0 or height <= 0:
+        raise RuntimeError("GraphMatrix window has no size")
+
+    kernel32 = ctypes.windll.kernel32
+    prev = user32.GetForegroundWindow()
+    attached = False
+    fg_tid = 0
+    try:
+        if prev != hwnd:
+            if prev:
+                fg_tid = user32.GetWindowThreadProcessId(prev, None)
+            cur_tid = kernel32.GetCurrentThreadId()
+            if fg_tid and fg_tid != cur_tid:
+                attached = bool(user32.AttachThreadInput(cur_tid, fg_tid, True))
+            user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+            user32.BringWindowToTop(hwnd)
+            user32.SetForegroundWindow(hwnd)
+            user32.SetActiveWindow(hwnd)
+            time.sleep(0.3)
+
+        user32.GetDC.argtypes = [wintypes.HWND]
+        user32.GetDC.restype = ctypes.c_void_p
+        user32.ReleaseDC.argtypes = [wintypes.HWND, ctypes.c_void_p]
+        gdi32.CreateCompatibleDC.argtypes = [ctypes.c_void_p]
+        gdi32.CreateCompatibleDC.restype = ctypes.c_void_p
+        gdi32.CreateCompatibleBitmap.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_int,
+            ctypes.c_int,
+        ]
+        gdi32.CreateCompatibleBitmap.restype = ctypes.c_void_p
+        gdi32.SelectObject.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+        gdi32.SelectObject.restype = ctypes.c_void_p
+        gdi32.BitBlt.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_void_p,
+            ctypes.c_int,
+            ctypes.c_int,
+            wintypes.DWORD,
+        ]
+        gdi32.BitBlt.restype = wintypes.BOOL
+        gdi32.GetDIBits.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_void_p,
+            wintypes.UINT,
+            wintypes.UINT,
+            ctypes.c_void_p,
+            ctypes.c_void_p,
+            wintypes.UINT,
+        ]
+        gdi32.GetDIBits.restype = ctypes.c_int
+        gdi32.DeleteObject.argtypes = [ctypes.c_void_p]
+        gdi32.DeleteDC.argtypes = [ctypes.c_void_p]
+
+        class BITMAPINFOHEADER(ctypes.Structure):
+            _fields_ = [
+                ("biSize", wintypes.DWORD),
+                ("biWidth", wintypes.LONG),
+                ("biHeight", wintypes.LONG),
+                ("biPlanes", wintypes.WORD),
+                ("biBitCount", wintypes.WORD),
+                ("biCompression", wintypes.DWORD),
+                ("biSizeImage", wintypes.DWORD),
+                ("biXPelsPerMeter", wintypes.LONG),
+                ("biYPelsPerMeter", wintypes.LONG),
+                ("biClrUsed", wintypes.DWORD),
+                ("biClrImportant", wintypes.DWORD),
+            ]
+
+        screen_dc = mem_dc = bitmap = old_bitmap = None
+        try:
+            screen_dc = user32.GetDC(None)
+            mem_dc = gdi32.CreateCompatibleDC(screen_dc)
+            bitmap = gdi32.CreateCompatibleBitmap(screen_dc, width, height)
+            if not screen_dc or not mem_dc or not bitmap:
+                raise RuntimeError("could not create a Windows capture surface")
+            old_bitmap = gdi32.SelectObject(mem_dc, bitmap)
+            if not gdi32.BitBlt(
+                mem_dc,
+                0,
+                0,
+                width,
+                height,
+                screen_dc,
+                left,
+                top,
+                0x00CC0020 | 0x40000000,
+            ):
+                raise RuntimeError(
+                    "BitBlt failed while capturing the GraphMatrix window"
+                )
+            stride = ((width * 3 + 3) // 4) * 4
+            pixels = ctypes.create_string_buffer(stride * height)
+            header = BITMAPINFOHEADER()
+            header.biSize = ctypes.sizeof(BITMAPINFOHEADER)
+            header.biWidth = width
+            header.biHeight = height
+            header.biPlanes = 1
+            header.biBitCount = 24
+            header.biCompression = 0
+            if not gdi32.GetDIBits(
+                mem_dc,
+                bitmap,
+                0,
+                height,
+                ctypes.cast(pixels, ctypes.c_void_p),
+                ctypes.cast(ctypes.byref(header), ctypes.c_void_p),
+                0,
+            ):
+                raise RuntimeError(
+                    "GetDIBits failed while capturing the GraphMatrix window"
+                )
+            _encode_png(out, width, height, pixels.raw, stride)
+        finally:
+            if old_bitmap and mem_dc:
+                gdi32.SelectObject(mem_dc, old_bitmap)
+            if bitmap:
+                gdi32.DeleteObject(bitmap)
+            if mem_dc:
+                gdi32.DeleteDC(mem_dc)
+            if screen_dc:
+                user32.ReleaseDC(None, screen_dc)
+    finally:
+        if prev != hwnd and prev and user32.IsWindow(prev):
+            with contextlib.suppress(Exception):
+                user32.SetForegroundWindow(prev)
+        if attached:
+            with contextlib.suppress(Exception):
+                user32.AttachThreadInput(kernel32.GetCurrentThreadId(), fg_tid, False)
+
+    return {"path": str(out), "width": width, "height": height}
+
+
 def _screenshot_window(path: str) -> dict[str, Any]:
     """Capture only the GraphMatrix window on Hyprland with grim.
 
@@ -207,6 +465,8 @@ def _screenshot_window(path: str) -> dict[str, Any]:
     """
     out = Path(path).expanduser()
     out.parent.mkdir(parents=True, exist_ok=True)
+    if os.name == "nt":
+        return _screenshot_window_windows(out)
     hyprctl_bin = shutil.which("hyprctl")
     grim_bin = shutil.which("grim")
     if not grim_bin or not hyprctl_bin:
@@ -331,6 +591,8 @@ class SidecarIpc:
         self._next_event_id = 1
         self._closed = False
         self._client_threads: list[threading.Thread] = []
+        self._use_tcp = _USE_TCP
+        self._token = secrets.token_hex(32)
         self._path = _state_dir() / f"ipc-{os.getpid()}.sock"
         self._endpoint_file = _state_dir() / f"ipc-{os.getpid()}.json"
         self._socket: socket.socket | None = None
@@ -338,21 +600,36 @@ class SidecarIpc:
 
     # -- lifecycle -----------------------------------------------------------
     def start(self) -> None:
-        with contextlib.suppress(FileNotFoundError):
-            self._path.unlink()
         _cleanup_state_dir()
-        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        sock.bind(str(self._path))
-        with contextlib.suppress(OSError):
-            os.chmod(self._path, 0o600)
-        sock.listen(16)
-        sock.settimeout(0.5)
+        if self._use_tcp:
+            sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            sock.bind(("127.0.0.1", 0))
+            sock.listen(16)
+            sock.settimeout(0.5)
+            host, port = sock.getsockname()[:2]
+            payload = {
+                "pid": os.getpid(),
+                "kind": "tcp",
+                "host": host,
+                "port": port,
+                "token": self._token,
+            }
+        else:
+            with contextlib.suppress(FileNotFoundError):
+                self._path.unlink()
+            sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            sock.bind(str(self._path))
+            with contextlib.suppress(OSError):
+                os.chmod(self._path, 0o600)
+            sock.listen(16)
+            sock.settimeout(0.5)
+            payload = {
+                "pid": os.getpid(),
+                "kind": "unix",
+                "path": str(self._path),
+                "token": self._token,
+            }
         self._socket = sock
-        payload = {
-            "pid": os.getpid(),
-            "kind": "unix",
-            "path": str(self._path),
-        }
         with contextlib.suppress(OSError):
             self._endpoint_file.write_text(json.dumps(payload), encoding="utf-8")
         self._thread = threading.Thread(
@@ -365,8 +642,9 @@ class SidecarIpc:
         with contextlib.suppress(OSError):
             if self._socket is not None:
                 self._socket.close()
-        with contextlib.suppress(OSError):
-            self._path.unlink()
+        if not self._use_tcp:
+            with contextlib.suppress(OSError):
+                self._path.unlink()
         with contextlib.suppress(OSError):
             self._endpoint_file.unlink()
 
@@ -402,6 +680,8 @@ class SidecarIpc:
                         continue
                     try:
                         req = json.loads(line.decode("utf-8"))
+                        if not isinstance(req, dict) or req.get("token") != self._token:
+                            raise PermissionError("unauthorized sidecar IPC request")
                         op = req.get("op")
                         if op not in _OPS:
                             raise ValueError(f"unknown op {op!r} (known: {_OPS})")

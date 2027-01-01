@@ -3,7 +3,7 @@
   #define MyAppVersion "0.1.1"
 #endif
 #define MyAppName "GraphMatrix"
-#define MyAppPublisher "GraphMatrix"
+#define MyAppPublisher "Hitaishi V"
 #define MyAppURL "https://github.com/hitaishi2222/GraphMatrix"
 #define MyAppExeName "graphmatrix-gpui.exe"
 
@@ -13,6 +13,11 @@ AppName={#MyAppName}
 AppVersion={#MyAppVersion}
 AppPublisher={#MyAppPublisher}
 AppPublisherURL={#MyAppURL}
+VersionInfoCompany={#MyAppPublisher}
+VersionInfoDescription={#MyAppName} Windows installer
+VersionInfoProductName={#MyAppName}
+VersionInfoProductTextVersion={#MyAppVersion}
+VersionInfoCopyright=Copyright (c) 2026 {#MyAppPublisher}
 DefaultDirName={localappdata}\Programs\{#MyAppName}
 DefaultGroupName={#MyAppName}
 DisableProgramGroupPage=yes

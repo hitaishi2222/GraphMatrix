@@ -25,7 +25,7 @@ capabilities exposed by the sidecar protocol.
 | MCP `run` / `live_run` | Arbitrary Python in the MCP/sidecar process | Loopback / stdio only |
 | Column formulas | Restricted AST + NumPy allow-list, no arbitrary Python | Local project feature |
 | Plugins (`graphmatrix.plugins`) | Arbitrary Python trusted code | Explicitly loaded by user/environment |
-| Live sidecar IPC | Same-user read/write/UI actions, including `run` | Unix socket mode 0600; set `GRAPHMATRIX_SIDECAR_IPC=0` to disable |
+| Live sidecar IPC | Same-user read/write/UI actions, including `run` | Unix socket mode 0600 on POSIX; token-protected `127.0.0.1` port on Windows; set `GRAPHMATRIX_SIDECAR_IPC=0` to disable |
 | MCP HTTP/SSE | Same tools as stdio, no built-in auth/TLS | Binds `127.0.0.1`; remote exposure requires user-provided access control and consent |
 
 ## Read-only vs mutating protocol capabilities
@@ -36,9 +36,10 @@ capabilities exposed by the sidecar protocol.
 (`snapshot.full`, `snapshot.delta`, `worksheet.rows`, `analysis.tools`,
 `schemas.get`, `task.status`, `task.list`, …) does not alter project state.
 Long-running operations run through the cancellable scheduler and emit
-`task.progress` / `task.completed` events. Clients must treat the live socket
+`task.progress` / `task.completed` events. Clients must treat the live endpoint
 and MCP server as same-user trust boundaries, not as a way to grant less
-privileged access.
+privileged access. On Windows the loopback endpoint requires the per-process
+token published in `ipc-<pid>.json` under the user's state directory.
 
 ## Distribution trust
 

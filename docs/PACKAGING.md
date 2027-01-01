@@ -161,8 +161,9 @@ certificates:
 
 - The portable zip and Inno Setup installer include `graphmatrix-gpui.exe`,
   `graphmatrix-bridge.exe`, and its `_internal/` runtime.
-- The native sidecar's live Unix socket is POSIX-only; standalone MCP session
-  tools work on Windows, while live window tools depend on POSIX IPC support.
+- The native sidecar's live IPC endpoint uses a Unix socket on POSIX and a
+  `127.0.0.1` loopback TCP port on Windows, so live MCP window tools work on
+  Windows too; `live_screenshot` uses Win32 GDI capture there.
 - Code-sign binaries with Authenticode to avoid SmartScreen warnings when
   certificates are available.
 

@@ -197,7 +197,8 @@ owns the scientific/project model in `graphmatrix.core`. See [GPUI](GPUI.md).
 - **MCP server:** standalone session tools (`connect`, `summary`, `run`,
   `digitize`, `export`) and live tools for a running window (data, graphs,
   properties, export, digitizing, UI state/actions, screenshots, shortcuts) over
-  the sidecar's same-user Unix socket on POSIX. See [MCP guide](mcp.md).
+  the sidecar's same-user local socket on POSIX and Windows. See
+  [MCP guide](mcp.md).
 - **Python extension APIs:** custom importers via `register_importer`, plugin
   loader in `graphmatrix.plugins` (headless/core API; the native UI does not
   currently have a plugin menu).

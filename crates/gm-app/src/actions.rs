@@ -225,6 +225,11 @@ pub fn palette_items() -> Vec<PaletteItem> {
             hint: "Help",
             act: Act::ShowAbout,
         },
+        PaletteItem {
+            label: "Check for updates",
+            hint: "Help",
+            act: Act::CheckForUpdates,
+        },
     ]
 }
 

@@ -85,6 +85,7 @@ bound in the native key handler yet (add-at-end row/column keys are bound).
 
 - **Keyboard shortcuts** (`F1`)
 - **Documentation**
+- **Check for updates** (queries GitHub Releases; on Windows can download and launch the installer)
 - **About GraphMatrix**
 
 The Help menu does not include a Qt-era log-folder item or an editable shortcut
@@ -247,7 +248,7 @@ the bridge runtime/session.
 | `GRAPHMATRIX_DEMO` | Set `1`/`true` for explicit demo/screenshot snapshot mode (equivalent to `--demo`). |
 | `GRAPHMATRIX_RSVG` | Explicit path to `rsvg-convert` for native PDF/EPS export. |
 | `GRAPHMATRIX_LOG_LEVEL` | Python logging level, e.g. `DEBUG`; logs to state-dir file and stderr warnings. |
-| `GRAPHMATRIX_SIDECAR_IPC` | Set `0` to disable the sidecar's live Unix socket. |
+| `GRAPHMATRIX_SIDECAR_IPC` | Set `0` to disable the sidecar's live IPC endpoint. |
 | `XDG_STATE_HOME` | POSIX base for `graphmatrix/` logs, autosave recovery, and `ipc-*` socket/endpoint files (default `~/.local/state`). |
 | `XDG_CONFIG_HOME` | POSIX base for `graphmatrix/` preferences, recent projects, shortcuts, and scripts (default `~/.config`). |
 | `CARGO_TARGET_DIR` | Cargo target directory searched by the launcher for `graphmatrix-gpui`. |
@@ -257,7 +258,8 @@ State/config paths:
 
 - POSIX state: `<state>/graphmatrix/` with `graphmatrix.log`, autosave recovery
   files, and `ipc-<pid>.sock` / `ipc-<pid>.json` endpoint files for the sidecar
-  live bridge.
+  live bridge. On Windows the endpoint is `ipc-<pid>.json` describing a
+  token-protected `127.0.0.1` loopback port.
 - POSIX config: `<config>/graphmatrix/` with `preferences.json`, `recent.json`,
   `shortcuts.json`, and `scripts/`.
 - Windows: Rust config uses `%APPDATA%\graphmatrix`; Python state/log paths use
@@ -271,8 +273,8 @@ short: the sidecar includes a cancellable async scheduler and `snapshot.delta`
 for long operations, while the Rust UI still applies full snapshot sections for
 some refreshes; full JSON snapshots have a 64 MiB frame limit; native vs
 matplotlib export differs in typography/features and PDF/EPS require
-`rsvg-convert` from the native UI; 3D uses an orthographic projection; live IPC
-is POSIX-only; no plugin menu, continuous live tailing, CMYK output, or graph
-insets; NumPy-backed columns; and signing/notarization work for installers.
+`rsvg-convert` from the native UI; 3D uses an orthographic projection; live IPC uses a
+Unix socket on POSIX and a token-protected loopback port on Windows; no plugin
+menu, continuous live tailing, CMYK output, or graph insets; NumPy-backed columns; and signing/notarization work for installers.
 Origin `.opj`/`.opju` import and model-subset export are supported (see
 [COMPATIBILITY](COMPATIBILITY.md) and [EXPORT](EXPORT.md)).

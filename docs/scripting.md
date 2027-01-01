@@ -232,7 +232,8 @@ capability-scoped plugin platform for the native app is a later roadmap item
 
 The MCP `run` tool and `GraphMatrixAPI` session tools use the same API in a
 standalone process. Live tools use a running native window's sidecar IPC
-endpoint (same-user Unix socket on POSIX). See the [MCP guide](mcp.md) and
+endpoint (same-user Unix socket on POSIX, token-protected loopback port on
+Windows). See the [MCP guide](mcp.md) and
 [CLI reference](cli.md). Qt/PySide6 and Python `gpui-toolkit` APIs described in
 older docs are retired; see
 [historical/qt-python-host.md](historical/qt-python-host.md).

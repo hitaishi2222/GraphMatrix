@@ -253,9 +253,9 @@ python -c "from graphmatrix.mcp_server import live_summary; print(live_summary()
 
 Expected behavior: the sidecar creates
 `~/.local/state/graphmatrix/ipc-<pid>.sock` (mode 0600) and
-`ipc-<pid>.json`; `ping` returns the sidecar pid and UI parent pid; live tools
-see the open project. On Windows, skip step 3: the native sidecar live socket is
-POSIX-only, and standalone session tools (step 2) are the supported path.
+`ipc-<pid>.json` on POSIX (on Windows, `ipc-<pid>.json` describes a
+token-protected `127.0.0.1` loopback port); `ping` returns the sidecar pid and
+UI parent pid; live tools see the open project.
 `examples/mcp_live_demo.py` demonstrates a longer live workflow if the app is
 running.
 
@@ -315,7 +315,8 @@ smoke on Linux, also confirm the sidecar endpoint appears under
 `~/.local/state/graphmatrix/`.
 
 Windows clean-checkout verification uses the PowerShell manual setup above and
-the same Python/Rust/doc/smoke commands; omit the POSIX live socket check.
+the same Python/Rust/doc/smoke commands; the live endpoint is a
+token-protected `127.0.0.1` TCP port described in `ipc-<pid>.json`.
 
 ## Toolchain and MSRV policy
 

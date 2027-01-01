@@ -1,3 +1,5 @@
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 use gm_app::{AppOptions, MenuId, Workspace};
 use gm_bridge::{AppSnapshot, BridgeClient};
 

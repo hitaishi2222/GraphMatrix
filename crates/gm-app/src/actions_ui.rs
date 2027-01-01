@@ -2,7 +2,7 @@
 //! graph editing.
 
 use gm_bridge::{Column, Plot};
-use gpui::{Context, KeyDownEvent, Keystroke, Modifiers, Window};
+use gpui::{AppContext, Context, KeyDownEvent, Keystroke, Modifiers, Window};
 use serde_json::{Value, json};
 
 use crate::{
@@ -740,11 +740,15 @@ impl GraphMatrixApp {
                     ],
                 }));
             }
+            Act::CheckForUpdates => self.check_for_updates(cx),
             Act::ShowAbout => {
                 self.modal = Some(Modal::Info(InfoModal {
                     title: "About GraphMatrix".into(),
                     lines: vec![
-                        "GraphMatrix 0.0.5 — native Rust GPUI frontend".into(),
+                        format!(
+                            "GraphMatrix {} — native Rust GPUI frontend",
+                            env!("CARGO_PKG_VERSION")
+                        ),
                         "Precision Instrument design system".into(),
                         "Scientific core: Python bridge sidecar".into(),
                         format!("Project: {}", self.snapshot.project.name),
@@ -3013,9 +3017,129 @@ impl GraphMatrixApp {
         }));
     }
 
+    pub(crate) fn check_for_updates(&mut self, cx: &mut Context<Self>) {
+        self.status_message = Some("Checking for updates…".into());
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async {
+                    crate::update::check_latest_release(env!("CARGO_PKG_VERSION"))
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.finish_update_check(result, cx);
+            });
+        })
+        .detach();
+    }
+
+    fn finish_update_check(
+        &mut self,
+        result: Result<Option<crate::update::AvailableUpdate>, String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.status_message = None;
+        match result {
+            Ok(None) => {
+                self.modal = Some(Modal::Info(InfoModal {
+                    title: "Updates".into(),
+                    lines: vec![format!(
+                        "GraphMatrix {} is up to date.",
+                        env!("CARGO_PKG_VERSION")
+                    )],
+                }));
+            }
+            Ok(Some(update)) => {
+                if let Some(url) = update.download_url.clone() {
+                    self.modal = Some(Modal::Confirm(ConfirmModal {
+                        title: "Update available".into(),
+                        message: format!(
+                            "GraphMatrix {} is available (you have {}). Download and install it now? GraphMatrix will close while the installer runs.",
+                            update.version,
+                            env!("CARGO_PKG_VERSION")
+                        ),
+                        action: ConfirmAction::InstallUpdate {
+                            url,
+                            version: update.version,
+                        },
+                    }));
+                } else {
+                    self.modal = Some(Modal::Info(InfoModal {
+                        title: "Update available".into(),
+                        lines: vec![
+                            format!(
+                                "GraphMatrix {} is available (you have {}).",
+                                update.version,
+                                env!("CARGO_PKG_VERSION")
+                            ),
+                            format!("Download it from {}", update.release_url),
+                        ],
+                    }));
+                }
+            }
+            Err(err) => {
+                self.modal = Some(Modal::Info(InfoModal {
+                    title: "Update check failed".into(),
+                    lines: vec![
+                        err,
+                        format!(
+                            "You can check for releases manually at {}",
+                            crate::update::RELEASES_PAGE
+                        ),
+                    ],
+                }));
+            }
+        }
+        cx.notify();
+    }
+
+    fn install_update(&mut self, url: String, version: String, cx: &mut Context<Self>) {
+        self.modal = Some(Modal::Info(InfoModal {
+            title: "Installing update".into(),
+            lines: vec![
+                format!("Downloading GraphMatrix {version}…"),
+                "The installer will start and GraphMatrix will close automatically.".into(),
+            ],
+        }));
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    let destination =
+                        std::env::temp_dir().join("GraphMatrix-windows-x64-setup.exe");
+                    crate::update::download_file(&url, &destination)?;
+                    crate::update::install_update(&destination)?;
+                    Ok::<(), String>(())
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| match result {
+                Ok(()) => {
+                    this.modal = None;
+                    cx.quit();
+                }
+                Err(err) => {
+                    this.modal = Some(Modal::Info(InfoModal {
+                        title: "Update failed".into(),
+                        lines: vec![
+                            err,
+                            format!(
+                                "You can download the installer manually from {}",
+                                crate::update::RELEASES_PAGE
+                            ),
+                        ],
+                    }));
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     pub(crate) fn confirm_action(&mut self, action: ConfirmAction, cx: &mut Context<Self>) {
         match action {
             ConfirmAction::DeleteObject => self.delete_selected_object(cx),
+            ConfirmAction::InstallUpdate { url, version } => {
+                self.install_update(url, version, cx);
+            }
             ConfirmAction::CloseGraph(idx) => self.close_graph(idx, cx),
             ConfirmAction::ClearRecent => {
                 self.push_undo();
@@ -5361,6 +5485,7 @@ pub(crate) fn parse_act_name(name: &str, params: &Value) -> Option<Act> {
         "show_shortcuts" => Some(Act::ShowShortcuts),
         "show_docs" => Some(Act::ShowDocs),
         "show_about" => Some(Act::ShowAbout),
+        "check_for_updates" | "check_updates" => Some(Act::CheckForUpdates),
         "show_command_palette" | "command_palette" => Some(Act::ShowCommandPalette),
         "show_export_all" => Some(Act::ShowExportAll),
         "undo" => Some(Act::Undo),

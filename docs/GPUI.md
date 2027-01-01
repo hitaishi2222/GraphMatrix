@@ -18,7 +18,7 @@ graphmatrix-gpui  ──stdin/stdout framed JSON RPC──►  graphmatrix.bridg
   gm-worksheet · gm-analysis · gm-console · gm-timeline  model, commands,
   gm-bridge DTOs, sidecar supervisor, JSON client        analysis, I/O, export
         ▲                                                      ▲
-        │ snapshot/UI events                            same-user Unix socket
+        │ snapshot/UI events                         same-user local socket
         └────────────────────────────────────────────── MCP live tools / agents
 ```
 
@@ -52,12 +52,12 @@ graphmatrix-gpui  ──stdin/stdout framed JSON RPC──►  graphmatrix.bridg
   Successful responses include the new project revision. Python
   `CommandStack` history is the project-history authority; Rust keeps only
   ephemeral view state and resynchronizes from sidecar snapshots.
-- **Live API:** on POSIX the sidecar publishes a same-user Unix-domain socket
-  (`~/.local/state/graphmatrix/ipc-<pid>.sock`, mode `0600`) and endpoint JSON
-  (`ipc-<pid>.json`) when `GRAPHMATRIX_SIDECAR_IPC` is not `0`. MCP live tools
-  use this endpoint to read or mutate the open project through the GUI command
-  stack and to send UI actions to the Rust window (`live_ui`). Windows live
-  sidecar IPC is not yet available; standalone MCP sessions work cross-platform.
+- **Live API:** the sidecar publishes a same-user local endpoint and descriptor
+  JSON (`ipc-<pid>.json`) when `GRAPHMATRIX_SIDECAR_IPC` is not `0`: a
+  Unix-domain socket (`ipc-<pid>.sock`, mode `0600`) on POSIX and a
+  token-protected `127.0.0.1` loopback TCP port on Windows. MCP live tools use
+  this endpoint to read or mutate the open project through the GUI command
+  stack and to send UI actions to the Rust window (`live_ui`).
 
 ## Build, run, and test
 
@@ -228,9 +228,9 @@ runtime UI.
 - **3D projection:** native 3D is an orthographic Scene2D projection, not a
   full GPU 3D camera; 3D surface fits and full camera parity remain roadmap
   items.
-- **Live IPC on Windows:** the sidecar live socket is POSIX-only; Windows uses
-  standalone MCP sessions only. Hyprland screenshots (`live_screenshot`) also
-  require `hyprctl` and `grim`.
+- **Live screenshots:** `live_screenshot` uses Hyprland (`hyprctl` + `grim`) on
+  Linux and Win32 GDI capture on Windows; both briefly focus the window.
+  Screenshots on other/non-Hyprland compositors are not implemented.
 - **Workflow surfaces:** the native UI does not expose a plugin menu, live
   dynamic recipe-file picker, or continuous background live-file tailing yet.
   The Live data form reads the current file into the sheet and marks session

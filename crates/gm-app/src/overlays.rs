@@ -908,6 +908,7 @@ impl GraphMatrixApp {
                     Act::ShowShortcuts,
                 ),
                 ("Documentation", Some("book-open"), None, Act::ShowDocs),
+                ("Check for updates", Some("download"), None, Act::CheckForUpdates),
                 ("About GraphMatrix", Some("info"), None, Act::ShowAbout),
             ],
             MenuId::Graph => vec![],
@@ -2217,6 +2218,11 @@ impl GraphMatrixApp {
                     )
                     .into_any_element();
                 let variant = matches!(c.action, ConfirmAction::DeleteObject);
+                let confirm_label = match c.action {
+                    ConfirmAction::DeleteObject => "Delete",
+                    ConfirmAction::InstallUpdate { .. } => "Install update",
+                    _ => "Confirm",
+                };
                 let footer = div()
                     .flex()
                     .flex_row()
@@ -2230,7 +2236,7 @@ impl GraphMatrixApp {
                     .child(
                         button(
                             "confirm-ok",
-                            if variant { "Delete" } else { "Confirm" },
+                            confirm_label,
                             Some("check"),
                             if variant {
                                 ButtonKind::Danger

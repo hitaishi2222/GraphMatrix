@@ -164,6 +164,7 @@ graphmatrix-mcp --transport sse --host 127.0.0.1 --port 8765
 `--host` defaults to `127.0.0.1`; `--no-banner` suppresses the FastMCP startup
 banner. The server has no built-in authentication; keep HTTP/SSE bound to
 loopback unless you add access controls. Live tools require a running native
-window whose sidecar exposes its same-user Unix socket (POSIX); standalone
-session tools work without a window. See the [MCP guide](mcp.md) and
+window whose sidecar exposes its same-user local endpoint (Unix socket on POSIX,
+token-protected loopback port on Windows); standalone session tools work
+without a window. See the [MCP guide](mcp.md) and
 [SECURITY](https://github.com/hitaishi2222/GraphMatrix/blob/main/SECURITY.md).

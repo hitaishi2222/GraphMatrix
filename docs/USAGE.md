@@ -278,8 +278,9 @@ Client config:
 { "mcpServers": { "graphmatrix": { "command": "graphmatrix-mcp" } } }
 ```
 
-A running GraphMatrix window's sidecar publishes a same-user Unix socket and
-endpoint file (`~/.local/state/graphmatrix/ipc-<pid>.sock` / `.json` on POSIX).
+A running GraphMatrix window's sidecar publishes a same-user local endpoint and
+its descriptor file (`~/.local/state/graphmatrix/ipc-<pid>.sock` / `.json` on
+POSIX; a `127.0.0.1` loopback port described in `ipc-<pid>.json` on Windows).
 Live tools act on the open project through the GUI command stack, so changes
 appear immediately and are undoable. `live_ui` can inspect/drive UI action ids
 for automation and tests. Start with `live_describe`, use `live_add_data`,
@@ -289,9 +290,9 @@ Shortcut tools (`live_list_shortcuts`, `live_set_shortcut`,
 `live_reset_shortcut`) edit supported menu bindings and persist them to
 `shortcuts.json`; worksheet navigation shortcuts stay fixed.
 
-The sidecar live socket is currently POSIX-only. Standalone session tools
-(`connect`, `summary`, `run`, `digitize`, `export`) work wherever the MCP server
-runs, including Windows. See [MCP guide](mcp.md) and [SECURITY](https://github.com/hitaishi2222/GraphMatrix/blob/main/SECURITY.md).
+Standalone session tools (`connect`, `summary`, `run`, `digitize`, `export`)
+work wherever the MCP server runs, including Windows. See [MCP guide](mcp.md)
+and [SECURITY](https://github.com/hitaishi2222/GraphMatrix/blob/main/SECURITY.md).
 
 ## 10. Preferences and config
 
@@ -332,6 +333,7 @@ supported subset.
 - **Help → Keyboard shortcuts** (`F1`): reference list of current shortcuts.
 - **Help → Documentation**: brief in-app overview; repository docs are the full
   reference.
+- **Help → Check for updates**: compares against the latest GitHub release; on Windows the installer can be downloaded and launched directly.
 - **Help → About GraphMatrix**: app/bridge connection status and project name.
 - **Help → Open Log Folder** is not present in the native Help menu; use the
   state directory path in [Troubleshooting](troubleshooting.md).

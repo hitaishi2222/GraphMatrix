@@ -105,8 +105,9 @@ graphmatrix-gpui --smoke-test             # headless handshake/snapshot check
 - `server.py` speaks `u32` little-endian + UTF-8 JSON frames on stdin/stdout
   (protocol v1, 64 MiB max); logs go to stderr. Console/script runs are
   dispatched asynchronously so `console.interrupt` can stop them.
-- `ipc_server.py` serves the same-user live Unix socket (`ipc-<pid>.sock` and
-  `ipc-<pid>.json`) for MCP live tools and UI action dispatch on POSIX.
+- `ipc_server.py` serves the same-user live endpoint (`ipc-<pid>.sock` and
+  `ipc-<pid>.json` on POSIX; a token-protected `127.0.0.1` TCP port in
+  `ipc-<pid>.json` on Windows) for MCP live tools and UI action dispatch.
 
 Run standalone:
 

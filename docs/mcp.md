@@ -70,14 +70,14 @@ privileges; only connect/run trusted projects and code.
 
 ## Live bridge
 
-A running native GraphMatrix window's Python sidecar publishes a same-user
-Unix-domain socket (`~/.local/state/graphmatrix/ipc-<pid>.sock`, mode `0600`) and
-endpoint JSON (`ipc-<pid>.json`) on POSIX. `GRAPHMATRIX_SIDECAR_IPC=0` disables
-it. Live tools read the endpoint, send operations to the sidecar, and receive
-snapshot events that the Rust window applies. Project edits use the GUI command
-stack, so changes appear immediately and are undoable. The live sidecar socket
-is currently POSIX-only; on Windows the standalone session tools remain
-available.
+A running native GraphMatrix window's Python sidecar publishes a same-user local
+endpoint and descriptor JSON (`ipc-<pid>.json`): a Unix-domain socket
+(`ipc-<pid>.sock`, mode `0600`) on POSIX, and a `127.0.0.1` loopback TCP port on
+Windows; the endpoint file also contains the per-process token that Windows
+clients must send. `GRAPHMATRIX_SIDECAR_IPC=0` disables it. Live tools read the
+endpoint, send operations to the sidecar, and receive snapshot events that the
+Rust window applies. Project edits use the GUI command stack, so changes appear immediately
+and are undoable.
 
 | Tool | Purpose |
 | --- | --- |
@@ -93,7 +93,7 @@ available.
 | `live_digitize` | Digitize a curve into the open project, optionally plotting it on a graph. |
 | `live_run` | Execute Python against the live project. |
 | `live_open` | Open a project file in the running window. |
-| `live_screenshot` | Capture the window (currently Hyprland via `hyprctl` + `grim`; briefly focuses the window). |
+| `live_screenshot` | Capture the window (Hyprland via `hyprctl` + `grim` on Linux, Win32 GDI on Windows; briefly focuses the window). |
 | `live_ui` | Inspect or drive the native window: state, app actions, UI action ids, synthetic keys, workspace/sheet/graph/cell selection, forms, toggles, modals. |
 | `live_list_shortcuts` | List editable menu/toolbar actions and fixed worksheet shortcuts. |
 | `live_set_shortcut` | Rebind one menu/toolbar action; conflicting bindings are refused. |
@@ -160,7 +160,7 @@ recipe, and a YAML pipeline step. Examples and a headless workflow live in
 ## Related files
 
 - `src/graphmatrix/mcp_server.py`: tool definitions and registration.
-- `src/graphmatrix/bridge/ipc_server.py`: sidecar live socket and UI action
+- `src/graphmatrix/bridge/ipc_server.py`: sidecar live endpoint and UI action
   bridge.
 - `src/graphmatrix/core/ipc.py`: endpoint discovery and client helpers.
 - `.agents/skills/graphmatrix-mcp/SKILL.md`: agent workflow instructions.
