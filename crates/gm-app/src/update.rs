@@ -156,21 +156,21 @@ mod tests {
     fn compares_versions() {
         let release = |tag: &str| json!({"tag_name": tag, "html_url": "https://example.test"});
         assert!(
-            parse_latest_release(&release("v0.2.0"), "0.1.1", None)
+            parse_latest_release(&release("v0.2.0"), "0.1.2", None)
                 .unwrap()
                 .is_some()
         );
         assert!(
-            parse_latest_release(&release("v0.1.1"), "0.1.1", None)
+            parse_latest_release(&release("v0.1.2"), "0.1.2", None)
                 .unwrap()
                 .is_none()
         );
         assert!(
-            parse_latest_release(&release("0.1.0"), "0.1.1", None)
+            parse_latest_release(&release("0.1.0"), "0.1.2", None)
                 .unwrap()
                 .is_none()
         );
-        assert!(parse_latest_release(&release("nightly"), "0.1.1", None).is_err());
+        assert!(parse_latest_release(&release("nightly"), "0.1.2", None).is_err());
     }
 
     #[test]
@@ -183,7 +183,7 @@ mod tests {
                 {"name": WINDOWS_INSTALLER_ASSET, "browser_download_url": "https://example.test/win"}
             ]
         });
-        let update = parse_latest_release(&release, "0.1.1", Some(WINDOWS_INSTALLER_ASSET))
+        let update = parse_latest_release(&release, "0.1.2", Some(WINDOWS_INSTALLER_ASSET))
             .unwrap()
             .unwrap();
         assert_eq!(update.version, "0.2.0");
@@ -191,7 +191,7 @@ mod tests {
             update.download_url.as_deref(),
             Some("https://example.test/win")
         );
-        let no_asset = parse_latest_release(&release, "0.1.1", Some("missing.exe"))
+        let no_asset = parse_latest_release(&release, "0.1.2", Some("missing.exe"))
             .unwrap()
             .unwrap();
         assert_eq!(no_asset.download_url, None);

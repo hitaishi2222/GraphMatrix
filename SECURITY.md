@@ -8,7 +8,7 @@ unsupported.
 
 | Version | Supported |
 | --- | --- |
-| 0.1.1 (latest beta) | Yes — security fixes on a best-effort basis |
+| 0.1.2 (latest beta) | Yes — security fixes on a best-effort basis |
 | Older 0.0.x / 0.1.x releases | No |
 | Unreleased branches / development builds | No |
 

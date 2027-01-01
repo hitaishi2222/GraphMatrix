@@ -3,6 +3,44 @@
 All notable changes to GraphMatrix are documented here. Versions follow
 semantic versioning; pre-1.0 releases are alpha/beta.
 
+## [0.1.2] — 2027-01-01
+
+### Added
+- **Span grid layout**: panels can start at any grid cell and span multiple
+  rows/columns; empty cells are allowed, rows/columns can be added or trimmed,
+  and the Properties inspector provides a rounded-square spot grid with a
+  P1…Pn plot picker to show and reassign each plot's rectangle.
+- **Per-panel titles/subtitles, custom categorical tick labels, multiple
+  annotations with wrapping/background boxes/leaders, and data-anchored
+  drawings** (rectangles, ellipses, arrows, trendlines, lines, text) rendered by
+  the native canvas, native SVG and matplotlib exporter.
+- **Publication plot styling**: explicit bar width/offset, edge colour/width,
+  hatch patterns, styled reference lines (colour/width/dash), multi-column
+  legends, and custom legend anchors/positions.
+- **Expanded live MCP tools**: panel-grid placement, grid conversion/trimming,
+  annotations, drawings, reference lines, categorical ticks, plot updates and
+  layer creation; graph properties now cover subtitles, sizing, typography,
+  themes and legend controls.
+
+### Changed
+- Dense grids now enforce a **minimum panel plot size** by compacting gutters/
+  headers and growing the paper while preserving aspect ratio; small panels use
+  adaptive tick counts to avoid label collisions.
+- `LAYERS & PLOTS` groups series under panel headers with placement badges and
+  fallback names; P1…Pn chips wrap in a 6-column grid so more than six panels
+  remain visible.
+
+### Fixed
+- `live_run(open_graphs=True)` no longer raises when no graph is created, and
+  failed live scripts roll back pushed commands instead of leaving partial
+  edits.
+- Stack layouts respect explicit panel X limits.
+- Legend auto-placement is anchored to the selected corner and no longer jumps
+  when series visibility toggles; multi-panel legend drag positions persist.
+- Native/export parity: export uses the native renderer when available;
+  matplotlib fallback de-duplicates/filters legend entries, keeps subtitles out
+  of plots, and honours per-panel titles, styles and bars.
+
 ## [0.1.1] — 2027-01-01
 
 ### Added
