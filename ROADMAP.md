@@ -71,7 +71,7 @@ same scientific result.
 |---|---|---|---|
 | **0.0.5 — Native trust baseline** | Reliability, regression tests, truthful state, docs, CI | P0 | Native edits never silently fail; all current workflows have repeatable gates |
 | **0.1.0 — Everyday beta** | Async bridge, modular boundaries, compatibility, accessibility, verified installers | P0–P1 | A new user can safely install and complete real work on every supported OS |
-| **0.2.0 — Scientific workflow depth** | Selection, formulas, reproducibility, publication and data features | P1–P2 | Faster import → fit → figure workflows with complete automation and provenance |
+| **0.2.0 — Scientific workflow depth** | Selection, formulas, reproducibility, publication and data features, lower RAM use | P1–P2 | Faster import → fit → figure workflows with complete automation, provenance, and bounded memory use |
 | **0.3.0 — Measured scale** | Large worksheets/figures, streaming, benchmarks, transport optimization | P2 | Agreed large-data workloads stay responsive with bounded memory |
 | **Later — Ecosystem** | Stable plugins, sharing, signed updates, optional integrations | P3 | Extensions and updates are safe without destabilizing the core |
 
@@ -293,6 +293,46 @@ provenance, project serialization, export, tests, and docs unless explicitly exc
 | 6 | **Matrix/raster data and NetCDF** | Medium / M–L | Optional `xarray` extra, true matrix coordinates/missing values, memory limits, heatmap/contour/surface interoperability, and round-trip metadata. |
 | 7 | **Date/time-aware axes and analysis** | Medium / M | Timezone and missing-date policy, durable serialization, sensible tick locators, and correct range selection/export. |
 | 8 | **3D analysis and export polish** | Medium / L | 3D surface fits with uncertainty/reporting and verified camera/projection parity across native preview, native export, and matplotlib/CLI export. Do not expand 3D before 2D parity gates pass. |
+
+### Reduce RAM use (P1, measured before/after)
+
+Goal: lower idle and working-set memory on both the Rust GUI and Python sidecar
+without changing scientific results or project compatibility. Measure first,
+then cut duplication; do not optimize by removing features or precision.
+
+- [ ] **Add a repeatable memory benchmark and budgets.** Record peak and steady RSS
+  for GUI and sidecar separately (idle, sample project, 1e5-row import, 1e6-row
+  worksheet, repeated edit/undo/export, large figure) in the benchmark harness
+  shared with the 0.3.0 performance lab. Publish budgets from the measured 0.1.x
+  baseline and fail CI on regressions beyond an agreed tolerance. **Effort: S–M.**
+- [ ] **Stop cloning full snapshots and DTOs.** Share immutable snapshot sections
+  through `Arc`/references in Rust instead of deep-copying the whole application
+  snapshot per request, save, or history entry; cap undo/redo and snapshot
+  history by count and bytes; drop obsolete figure and payload copies once a
+  refresh is applied. **Effort: M–L.**
+- [ ] **Send only what the view needs.** Use worksheet range RPCs and per-figure
+  invalidation on the hot path, keep full snapshots for initial load/recovery
+  only, and avoid JSON/base64 duplication for numeric columns where a compact
+  buffer is practical. Bound frame/channel buffers and drop oversized queued
+  payloads. **Effort: M–L.**
+- [ ] **Trim Python sidecar overhead.** Make heavy optional imports (matplotlib,
+  scipy, sympy, pyarrow, PIL/digitize backends) lazy per operation; avoid
+  deep-copying project state for snapshots, validation, and export; release
+  temporary NumPy/matplotlib objects promptly; trim unused hidden imports from
+  the PyInstaller bundle. **Effort: M–L.**
+- [ ] **Bound caches and export buffers.** Replace unbounded figure, render,
+  export, and analysis caches with byte-bounded LRU caches; release tessellation,
+  raster, and preview buffers after use; reuse GPU/CPU render targets where safe.
+  **Effort: M.**
+- [ ] **Add memory guardrails and regression tests.** Report current GUI/sidecar
+  RSS in diagnostics/About; add long-loop tests (open → edit → undo → save →
+  export × N) asserting flat memory and tests for large/wide sheets with NaNs
+  and text columns. **Effort: S–M.**
+
+**Exit gate:** idle and reference workloads meet the published RAM budgets on
+Linux, Windows, and macOS reference machines; repeated edit/save/export cycles
+show no unbounded growth; full data remains available to analysis and export;
+all numerical, visual, and format-compatibility tests still pass.
 
 ### Continuous scientific-quality work
 
