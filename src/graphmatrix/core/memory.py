@@ -42,13 +42,30 @@ def _windows_counters() -> tuple[int, int] | None:
         windll: Any = getattr(ctypes, "windll", None)
         if windll is None:
             return None
-        kernel32 = windll.kernel32
-        kernel32.GetCurrentProcess.restype = ctypes.c_void_p
-        handle = kernel32.GetCurrentProcess()
-        if windll.psapi.GetProcessMemoryInfo(
-            handle, ctypes.byref(counters), counters.cb
+        get_current_process = windll.kernel32.GetCurrentProcess
+        get_current_process.argtypes = []
+        get_current_process.restype = wintypes.HANDLE
+        handle = get_current_process()
+        argtypes = [
+            wintypes.HANDLE,
+            ctypes.POINTER(PROCESS_MEMORY_COUNTERS),
+            wintypes.DWORD,
+        ]
+        for dll_name, func_name in (
+            ("psapi", "GetProcessMemoryInfo"),
+            ("kernel32", "K32GetProcessMemoryInfo"),
         ):
-            return int(counters.WorkingSetSize), int(counters.PeakWorkingSetSize)
+            get_info = None
+            try:
+                get_info = getattr(getattr(windll, dll_name), func_name)
+                get_info.argtypes = argtypes
+                get_info.restype = wintypes.BOOL
+            except Exception:  # noqa: BLE001 - try the other DLL
+                get_info = None
+            if get_info is not None and get_info(
+                handle, ctypes.byref(counters), counters.cb
+            ):
+                return int(counters.WorkingSetSize), int(counters.PeakWorkingSetSize)
     except Exception:  # noqa: BLE001 - diagnostics must never fail
         return None
     return None
