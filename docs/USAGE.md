@@ -183,6 +183,47 @@ Result actions add curves back as worksheet columns (undoable), plot them on
 the active graph, annotate the graph, or export the result table. Analysis
 operations are recorded in the provenance log.
 
+## 4b. Range selection, formulas, recipes, statistics, composition, matrix, dates and 3-D fit
+
+- **Range selection:** choose the **Range** tool in the Figure toolbar and
+  drag across a range on the plot (or select worksheet rows). The floating bar
+  offers **Fit range**, **Slope**, **Stats**, **Copy**, **Clear**; the
+  Selection inspector shows the source, stable `source_row` IDs, row/X/Y
+  ranges and linked views. Fit/slope apply result columns and an annotation as
+  one undoable step; linked graphs and the worksheet highlight the same rows.
+- **Auto-recalculating formulas:** type `=A2*2` (anchor row 12 broadcasts A12
+  relative to each row, `$A$12` pins row 12) in the formula bar or column
+  inspector. Formula columns recalculate when inputs/rows/columns change;
+  cycles show a Cycle chip, keep last valid values dimmed and offer **Revert to
+  last valid**. Toggle **Auto-recalculate on edit** and **Missing data**
+  (`NaN (propagate)` or `zero`) in Column properties.
+- **Recipes:** open **Analysis → Reproducible recipes**, pick a built-in or
+  saved recipe, edit ordered steps, click **Validate** then **Run**. Progress
+  and **Cancel** are available; add outputs as columns, plot them, or annotate
+  the active graph. Batch queue runs over all sheets. Provenance is persisted
+  in the project and the reproduce command is shown.
+- **Grouped statistical plots:** add a `box`/`violin`/`box + points` plot with
+  Category (X), Value (Y), and optional Group by column. The inspector controls
+  n labels, outliers, whiskers, missing groups, Welch t-test + Holm brackets,
+  stats table, palette and fill opacity.
+- **Composition and insets:** use graph compose (1×1/1×2/2×2/L + inset) or add
+  an inset linked to a panel/range, then drag/resize in mm, set shared or
+  independent scales, clip to bounds and save the template. Preview, SVG and
+  matplotlib export use the same panel tree.
+- **NetCDF/matrix import:** import `.nc`/`.nc4`; map X/Y/value variables, time
+  slice, `_FillValue` and missing policy, choose matrix sheet or long table,
+  and preview metadata before importing. Matrix sheets plot as heatmap,
+  contour or 3-D surface with masked-cell counts, colorbar label/units and
+  metadata round-trip.
+- **Date/time axes:** set a column type to `Date`, edit timezone/display
+  format/locale in Column properties, and configure axis timezone, tick
+  locator and missing-date policy in the Date/time inspector. Missing dates
+  are skipped and reported; range selection maps wall-clock to UTC epochs.
+- **3-D surface fit:** run the `Surface fit` analysis tool on X/Y/Z columns,
+  then enable Show fit surface, Show 95% CI band and Color by residual in the
+  3-D surface inspector. **Verify parity** checks fixture 3D-04 across preview,
+  native SVG and matplotlib export.
+
 ## 5. Digitize, live data, batch, macros
 
 - **Tools → Digitize from image…**: enter an image path and the full-image
@@ -303,8 +344,15 @@ and [SECURITY](https://github.com/hitaishi2222/GraphMatrix/blob/main/SECURITY.md
 - UI zoom (%) and UI refresh rate (Native / 30 / 60 / 90 Hz)
 - autosave interval (minutes) and autosave toggle
 - legend background opacity
+- default date format for date axes and X-range editing (`DD-MM-YYYY`,
+  `YYYY-MM-DD`, `DD/MM/YYYY`, `DD MMM YYYY`, and more)
 - light/dark chrome, wheel zoom on canvas, warn before discarding changes,
   show data readout on hover
+
+Date-typed X axes show their range as formatted dates in the Figure inspector;
+clicking the range opens a **Date range** dialog that parses wall-clock dates in
+the axis format/timezone into UTC epochs. Column/layer date formats override
+the preference default.
 
 Preferences, recent projects, and shortcut overrides live in the user config
 directory (`$XDG_CONFIG_HOME/graphmatrix` or `~/.config/graphmatrix` on POSIX;
@@ -315,9 +363,11 @@ endpoints) uses `$XDG_STATE_HOME/graphmatrix` or
 ## 11. Project files and safety
 
 `.rsproj` is a zip archive containing `project.json` (format
-`graphmatrix-project`, version 3) and `arrays/*.npy` numeric payloads. It stores
-workbooks, typed columns, graphs, annotations, reference lines, layout/drawings,
-view3d, style settings, and named versions. Saving is atomic: a temporary file
+`graphmatrix-project`, version 4; v1–v3 migrate) and `arrays/*.npy` numeric
+payloads. It stores workbooks, typed columns, matrix grids, graphs, annotations,
+reference lines, layout/drawings, composition/insets, date/formula metadata,
+view3d, style settings, named versions, saved recipes, and provenance. Saving is
+atomic: a temporary file
 is written and the previous good copy is kept as `<name>.rsproj.bak`. Autosave
 writes recovery files under the state directory for dirty saved projects and is
 cleared on explicit save; the UI offers recovery when available. Opening a

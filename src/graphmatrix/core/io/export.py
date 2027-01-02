@@ -34,7 +34,12 @@ from ..plot_themes import (
     resolve_theme,
     series_color,
 )
-from ..plotting import auto_axis_labels, grid_xyz, resolve_layer_plots
+from ..plotting import (
+    auto_axis_labels,
+    grid_xyz,
+    resolve_layer_date_axis,
+    resolve_layer_plots,
+)
 
 log = get_logger(__name__)
 
@@ -127,6 +132,18 @@ def export_graph(
     if height_mm is None and raw_layout.get("height_mm") is not None:
         with contextlib.suppress(TypeError, ValueError):
             height_mm = float(raw_layout["height_mm"])
+    composition = getattr(graph, "composition", None)
+    if not isinstance(composition, dict):
+        composition = {}
+    if width_mm is None and composition.get("width_mm") is not None:
+        with contextlib.suppress(TypeError, ValueError):
+            width_mm = float(composition["width_mm"])
+    if height_mm is None and composition.get("height_mm") is not None:
+        with contextlib.suppress(TypeError, ValueError):
+            height_mm = float(composition["height_mm"])
+    if composition.get("dpi") is not None and int(dpi) == 300:
+        with contextlib.suppress(TypeError, ValueError):
+            dpi = int(composition["dpi"])
     if preset_name:
         p_width, p_height = figure_size(preset_name)
         if width_mm is None:
@@ -199,9 +216,20 @@ def export_graph(
                 if view3d is not None:
                     with contextlib.suppress(TypeError, ValueError):
                         elev = max(
-                            -89.0, min(89.0, float(view3d.get("elevation", elev)))
+                            -89.0,
+                            min(
+                                89.0,
+                                float(
+                                    view3d.get(
+                                        "elevation",
+                                        view3d.get("el", elev),
+                                    )
+                                ),
+                            ),
                         )
-                        azim = float(view3d.get("azimuth", azim))
+                        azim = float(view3d.get("azimuth", view3d.get("az", azim)))
+                with contextlib.suppress(Exception):
+                    _ax.set_proj_type("ortho")
                 _ax.view_init(elev=elev, azim=azim)
         plot_theme = getattr(graph, "plot_theme", "")
         if white_background:
@@ -456,6 +484,7 @@ def _render_figure(
 
         transform = layer_transform.get(panel_index)
         err_factor = layer_err_factor.get(panel_index, 1.0)
+        layer_date = resolve_layer_date_axis(project, layer)
         for plot_index, spec, data in resolved_layers[panel_index]:
             if getattr(spec, "hidden", False):
                 continue
@@ -467,9 +496,19 @@ def _render_figure(
             )
             if color and not str(color).startswith("#"):
                 color = f"#{color}"
-            _z_label = (
-                getattr(layer, "z_label", "") or getattr(data, "z_label", "") or "Value"
-            )
+            if getattr(data, "grid", None) is not None:
+                _z_label = (
+                    getattr(data.grid, "z_label", "")
+                    or getattr(data, "z_label", "")
+                    or getattr(layer, "z_label", "")
+                    or "Value"
+                )
+            else:
+                _z_label = (
+                    getattr(layer, "z_label", "")
+                    or getattr(data, "z_label", "")
+                    or "Value"
+                )
             drawn = data
             if transform is not None:
                 drawn = replace(data, y=transform(np.asarray(data.y, dtype=float)))
@@ -477,6 +516,9 @@ def _render_figure(
                     drawn = replace(
                         drawn, yerr=np.asarray(data.yerr, dtype=float) * err_factor
                     )
+            date_info = layer_date or getattr(data, "date_axis", None)
+            if date_info and date_info.get("active"):
+                drawn = _apply_date_policy(drawn, date_info, spec)
             if getattr(spec, "y_axis", "left") == "right" and not stack_line:
                 if ax_right is None:
                     ax_right = ax_left.twinx()
@@ -520,6 +562,10 @@ def _render_figure(
                 label._gm_custom_color = color
 
         x_label, y_label = auto_axis_labels(project, layer)
+        if layer_date and layer_date.get("active"):
+            tz_label = str(layer_date.get("timezone_label", "") or "")
+            if tz_label:
+                x_label = f"{x_label} · {tz_label}" if x_label else tz_label
         last_panel = panel_index == len(graph.layers) - 1
         if graph_type == "stack" and not last_panel:
             # A stack shares one X axis: the upper panels hide theirs, exactly
@@ -593,6 +639,32 @@ def _render_figure(
                         ax_target.set_yticklabels(labels_custom)
                 except Exception as exc:  # noqa: BLE001
                     log.debug("ignored custom tick labels: %s", exc)
+        if layer_date and layer_date.get("active"):
+            positions = list(
+                layer_date.get("tick_positions") or layer_date.get("positions") or []
+            )
+            labels = list(
+                layer_date.get("tick_labels") or layer_date.get("labels") or []
+            )
+            if positions and labels:
+                try:
+                    ax_left.set_xticks(positions)
+                    ax_left.set_xticklabels(labels)
+                except Exception as exc:  # noqa: BLE001
+                    log.debug("ignored date ticks: %s", exc)
+            note = str(layer_date.get("note", "") or "")
+            if note:
+                ax_left.text(
+                    0.99,
+                    0.01,
+                    note,
+                    transform=ax_left.transAxes,
+                    ha="right",
+                    va="bottom",
+                    fontsize=max(5.0, 6.5 * factor),
+                    color=fg,
+                    alpha=0.75,
+                )
         # Respect hidden X-axis on arbitrary grid panels (stack handled above).
         if graph_type == "grid" and not bool(getattr(layer, "show_x_axis", True)):
             ax_left.tick_params(axis="x", which="both", bottom=False, labelbottom=False)
@@ -923,6 +995,9 @@ def _render_figure(
     # print-size figure never draws one panel's tick labels on top of its
     # neighbour. The live canvas uses the same engine with the same panel
     # gaps, so the preview and the file agree.
+    if getattr(graph, "show_panel_labels", False):
+        _draw_panel_labels(fig, axes, graph, factor)
+    _draw_insets(fig, axes, graph, project, colors, palette, factor)
     if len(axes) > 1:
         _share_y_for_twins(fig, axes, graph)
 
@@ -1661,6 +1736,496 @@ def _apply_legend_override(
         log.debug("ignored legend override: %s", exc)
 
 
+def _apply_date_policy(drawn, date_info: dict[str, Any], spec) -> Any:
+    """Apply skip/gap/zero missing-date policy to a drawn series."""
+    policy = str(date_info.get("missing_policy", "skip_report") or "skip_report")
+    if policy in ("skip_report", "skip", "report", ""):
+        return drawn
+    gaps = list(date_info.get("gaps") or [])
+    if not gaps:
+        return drawn
+    try:
+        style = PlotStyle(spec.style)
+    except ValueError:
+        return drawn
+    if style in Z_STYLES or style in (PlotStyle.BOX, PlotStyle.VIOLIN):
+        return drawn
+    x = np.asarray(drawn.x, dtype=float)
+    y = np.asarray(drawn.y, dtype=float)
+    if x.size == 0 or x.size != y.size:
+        return drawn
+    extra_x: list[float] = []
+    extra_y: list[float] = []
+    day = 86400.0
+    for gap in gaps:
+        try:
+            lo, hi = float(gap[0]), float(gap[1])
+        except (TypeError, ValueError, IndexError):
+            continue
+        if not (math.isfinite(lo) and math.isfinite(hi)):
+            continue
+        if not (np.any(x < lo) and np.any(x > hi)):
+            continue
+        if policy == "gap":
+            extra_x.append(0.5 * (lo + hi))
+            extra_y.append(float("nan"))
+            continue
+        span_days = max(1, min(1000, round((hi - lo) / day)))
+        if span_days <= 1:
+            extra_x.append(0.5 * (lo + hi))
+            extra_y.append(0.0)
+        else:
+            for day_index in range(span_days):
+                extra_x.append(lo + (day_index + 0.5) * day)
+                extra_y.append(0.0)
+    if not extra_x:
+        return drawn
+    x_new = np.concatenate([x, np.asarray(extra_x, dtype=float)])
+    y_new = np.concatenate([y, np.asarray(extra_y, dtype=float)])
+    order = np.argsort(x_new, kind="stable")
+    return replace(
+        drawn,
+        x=x_new[order],
+        y=y_new[order],
+        yerr=None,
+        xerr=None,
+    )
+
+
+def _draw_panel_labels(fig, axes, graph: Graph, factor: float = 1.0) -> None:
+    """Draw panel letters A/B/C/D at the top-left of each main panel."""
+    for index, ax in enumerate(axes):
+        if index >= 26:
+            break
+        letter = chr(65 + index)
+        with contextlib.suppress(Exception):
+            ax.text(
+                -0.08,
+                1.04,
+                letter,
+                transform=ax.transAxes,
+                ha="left",
+                va="bottom",
+                fontsize=max(8.0, 12.0 * factor),
+                fontweight="bold",
+                color="#111111",
+            )
+
+
+def _draw_insets(
+    fig,
+    axes,
+    graph: Graph,
+    project: Project,
+    colors: tuple[str, str, float],
+    palette: tuple[str, ...] | None,
+    scale: float = 1.0,
+) -> None:
+    """Render graph.insets as nested matplotlib axes in mm page coordinates."""
+    insets = list(getattr(graph, "insets", []) or [])
+    if not insets:
+        return
+    _bg, fg, _grid = colors
+    factor = max(0.05, float(scale or 1.0))
+    width_in, height_in = fig.get_size_inches()
+    page_w_mm = float(width_in) * 25.4
+    page_h_mm = float(height_in) * 25.4
+    if page_w_mm <= 0 or page_h_mm <= 0:
+        return
+    next_label_index = len(axes)
+    for inset in insets:
+        try:
+            x_mm = float(getattr(inset, "x_mm", 0.0) or 0.0)
+            y_mm = float(getattr(inset, "y_mm", 0.0) or 0.0)
+            w_mm = float(getattr(inset, "w_mm", 40.0) or 40.0)
+            h_mm = float(getattr(inset, "h_mm", 30.0) or 30.0)
+        except (TypeError, ValueError):
+            continue
+        if w_mm <= 0 or h_mm <= 0:
+            continue
+        rect = [
+            max(0.0, min(0.98, x_mm / page_w_mm)),
+            max(0.0, min(0.98, y_mm / page_h_mm)),
+            max(0.01, min(1.0, w_mm / page_w_mm)),
+            max(0.01, min(1.0, h_mm / page_h_mm)),
+        ]
+        try:
+            inset_ax = fig.add_axes(rect)
+            inset_ax.set_in_layout(False)
+            inset_ax.set_facecolor(_bg)
+        except Exception as exc:  # noqa: BLE001
+            log.debug("could not create inset axes: %s", exc)
+            continue
+        source_graph_name = str(getattr(inset, "source_graph", "") or "")
+        source_graph = (
+            project.graph(source_graph_name)
+            if source_graph_name and source_graph_name != graph.name
+            else graph
+        )
+        if source_graph is None:
+            source_graph = graph
+        source_panel = int(getattr(inset, "source_panel", 0) or 0)
+        linked_raw = getattr(inset, "linked_panel", None)
+        linked_panel = None if linked_raw is None else int(linked_raw)
+        panel_for_layer = (
+            linked_panel
+            if linked_panel is not None and 0 <= linked_panel < len(source_graph.layers)
+            else source_panel
+        )
+        panel_for_layer = max(
+            0, min(panel_for_layer, max(0, len(source_graph.layers) - 1))
+        )
+        layer = source_graph.layers[panel_for_layer]
+        resolved = resolve_layer_plots(project, layer)
+        for plot_index, spec, data in resolved:
+            if getattr(spec, "hidden", False):
+                continue
+            color = spec.color or series_color(plot_index, palette)
+            if color and not str(color).startswith("#"):
+                color = f"#{color}"
+            layer_date = resolve_layer_date_axis(project, layer)
+            drawn = data
+            if layer_date and layer_date.get("active"):
+                drawn = _apply_date_policy(drawn, layer_date, spec)
+            z_label = (
+                (
+                    getattr(data.grid, "z_label", "")
+                    if getattr(data, "grid", None) is not None
+                    else ""
+                )
+                or getattr(layer, "z_label", "")
+                or "Value"
+            )
+            _draw(
+                inset_ax,
+                spec,
+                drawn,
+                color,
+                fig=fig,
+                z_label=z_label,
+                scale=factor,
+            )
+        x_label, y_label = auto_axis_labels(project, layer)
+        title = str(getattr(inset, "title", "") or "")
+        if title:
+            inset_ax.set_title(
+                title,
+                fontsize=max(6.0, 8.5 * factor),
+                color=fg,
+                loc="left",
+                pad=2.0,
+            )
+        if bool(getattr(inset, "show_axes", True)):
+            if x_label:
+                inset_ax.set_xlabel(x_label, fontsize=max(5.5, 8.0 * factor), color=fg)
+            if y_label:
+                inset_ax.set_ylabel(y_label, fontsize=max(5.5, 8.0 * factor), color=fg)
+            inset_ax.tick_params(
+                axis="both",
+                which="both",
+                labelsize=max(5.0, 7.0 * factor),
+                colors=fg,
+            )
+        else:
+            inset_ax.set_xticks([])
+            inset_ax.set_yticks([])
+            inset_ax.set_xlabel("")
+            inset_ax.set_ylabel("")
+            for spine in inset_ax.spines.values():
+                spine.set_visible(False)
+
+        main_ax = None
+        main_index = (
+            linked_panel
+            if linked_panel is not None and 0 <= linked_panel < len(axes)
+            else (source_panel if 0 <= source_panel < len(axes) else 0)
+        )
+        if axes:
+            main_ax = axes[min(main_index, len(axes) - 1)]
+        x_min = getattr(inset, "x_min", None)
+        x_max = getattr(inset, "x_max", None)
+        y_min = getattr(inset, "y_min", None)
+        y_max = getattr(inset, "y_max", None)
+        if x_min is not None or x_max is not None:
+            with contextlib.suppress(Exception):
+                inset_ax.set_xlim(left=x_min, right=x_max)
+        elif main_ax is not None and (
+            bool(getattr(inset, "share_x", True)) or linked_panel is not None
+        ):
+            with contextlib.suppress(Exception):
+                inset_ax.set_xlim(main_ax.get_xlim())
+        if y_min is not None or y_max is not None:
+            with contextlib.suppress(Exception):
+                inset_ax.set_ylim(bottom=y_min, top=y_max)
+        elif (
+            main_ax is not None
+            and bool(getattr(inset, "share_y", False))
+            and linked_panel is not None
+        ):
+            with contextlib.suppress(Exception):
+                inset_ax.set_ylim(main_ax.get_ylim())
+
+        if not bool(getattr(inset, "clip", True)):
+            with contextlib.suppress(Exception):
+                for child in inset_ax.get_children():
+                    if hasattr(child, "set_clip_on"):
+                        child.set_clip_on(False)
+        if bool(getattr(inset, "show_legend", False)):
+            handles, labels = _legend_handles_labels(inset_ax, None)
+            if labels:
+                legend = inset_ax.legend(
+                    handles,
+                    labels,
+                    loc="best",
+                    frameon=False,
+                    fontsize=max(5.0, 6.5 * factor),
+                )
+                for text in legend.get_texts():
+                    text.set_color(fg)
+        if linked_panel is not None and main_ax is not None:
+            letter = chr(65 + min(main_index, 25))
+            with contextlib.suppress(Exception):
+                inset_ax.text(
+                    0.01,
+                    0.01,
+                    f"linked to Panel {letter} · shared x",
+                    transform=inset_ax.transAxes,
+                    fontsize=max(4.5, 6.0 * factor),
+                    color=fg,
+                    alpha=0.7,
+                    ha="left",
+                    va="bottom",
+                )
+        if next_label_index < 26 and bool(getattr(graph, "show_panel_labels", False)):
+            with contextlib.suppress(Exception):
+                inset_ax.text(
+                    -0.10,
+                    1.04,
+                    chr(65 + next_label_index),
+                    transform=inset_ax.transAxes,
+                    ha="left",
+                    va="bottom",
+                    fontsize=max(8.0, 11.0 * factor),
+                    fontweight="bold",
+                    color=fg,
+                )
+        next_label_index += 1
+
+
+def _draw_grouped(ax, spec, data, color, fig, factor: float) -> None:
+    """Draw grouped box/violin plots from the resolved grouped payload."""
+    import matplotlib.colors as mcolors
+
+    grouped = data.grouped or {}
+    categories = list(grouped.get("categories", []) or [])
+    series = list(grouped.get("series", []) or [])
+    if not categories or not series:
+        return
+    kind = str(getattr(getattr(spec, "style", ""), "value", spec.style))
+    opacity = max(0.0, min(1.0, float(getattr(spec, "box_opacity", 0.22) or 0.0)))
+    show_points = bool(getattr(spec, "show_points", True))
+    show_n = bool(getattr(spec, "show_n", True))
+    show_outliers = bool(getattr(spec, "show_outliers", False))
+    n_series = max(1, len(series))
+    dodge = 0.28 if n_series > 1 else 0.0
+    box_width = 0.26 if n_series > 1 else 0.5
+    all_y: list[float] = []
+    for series_index, item in enumerate(series):
+        series_color_hex = str(item.get("color") or color or "#1f77b4")
+        offset = (series_index - (n_series - 1) / 2.0) * dodge if n_series > 1 else 0.0
+        groups = list(item.get("groups", []) or [])
+        for cat_index, group in enumerate(groups):
+            if cat_index >= len(categories):
+                break
+            n = int(group.get("n", 0) or 0)
+            if n <= 0:
+                continue
+            pos = float(cat_index) + offset
+            points = list(group.get("points", []) or [])
+            values = np.asarray(
+                [float(p[1]) for p in points if len(p) >= 2], dtype=float
+            )
+            values = values[np.isfinite(values)]
+            if values.size == 0:
+                continue
+            all_y.extend(values.tolist())
+            outliers = [float(v) for v in (group.get("outliers", []) or [])]
+            all_y.extend(outliers)
+            rgba = mcolors.to_rgba(series_color_hex, opacity)
+            if kind == "violin":
+                try:
+                    parts = ax.violinplot(
+                        [values],
+                        positions=[pos],
+                        widths=box_width,
+                        showmeans=False,
+                        showmedians=True,
+                        showextrema=False,
+                    )
+                    for body in parts.get("bodies", []):
+                        body.set_facecolor(rgba)
+                        body.set_edgecolor(series_color_hex)
+                        body.set_alpha(max(0.05, opacity))
+                    if "cmedians" in parts:
+                        parts["cmedians"].set_color(series_color_hex)
+                except Exception as exc:  # noqa: BLE001
+                    log.debug("violinplot failed: %s", exc)
+                if show_outliers and outliers:
+                    ax.scatter(
+                        [pos] * len(outliers),
+                        outliers,
+                        s=max(4.0, 14.0 * factor),
+                        facecolors="none",
+                        edgecolors=series_color_hex,
+                        linewidths=0.8 * factor,
+                        zorder=4,
+                    )
+            else:
+                stats = {
+                    "med": float(group.get("median", 0.0)),
+                    "q1": float(group.get("q1", 0.0)),
+                    "q3": float(group.get("q3", 0.0)),
+                    "whislo": float(group.get("whisker_low", 0.0)),
+                    "whishi": float(group.get("whisker_high", 0.0)),
+                    "fliers": outliers if show_outliers else [],
+                    "label": str(group.get("category", "")),
+                }
+                try:
+                    ax.bxp(
+                        [stats],
+                        positions=[pos],
+                        widths=box_width,
+                        patch_artist=True,
+                        showfliers=show_outliers,
+                        manage_ticks=False,
+                        boxprops={
+                            "facecolor": rgba,
+                            "edgecolor": series_color_hex,
+                            "linewidth": 1.0 * factor,
+                        },
+                        medianprops={
+                            "color": series_color_hex,
+                            "linewidth": 1.4 * factor,
+                        },
+                        whiskerprops={
+                            "color": series_color_hex,
+                            "linewidth": 1.0 * factor,
+                        },
+                        capprops={
+                            "color": series_color_hex,
+                            "linewidth": 1.0 * factor,
+                        },
+                        flierprops={
+                            "marker": "o",
+                            "markerfacecolor": "none",
+                            "markeredgecolor": series_color_hex,
+                            "markersize": max(3.0, 5.0 * factor),
+                        },
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    log.debug("bxp failed: %s", exc)
+            if show_points:
+                px = [float(p[0]) for p in points if len(p) >= 2]
+                py = [float(p[1]) for p in points if len(p) >= 2]
+                if px and py:
+                    ax.scatter(
+                        px,
+                        py,
+                        s=max(3.0, 12.0 * factor),
+                        color=series_color_hex,
+                        alpha=0.55,
+                        linewidths=0.0,
+                        zorder=3,
+                    )
+            if show_n:
+                top = max(
+                    float(group.get("whisker_high", values.max())),
+                    float(values.max()),
+                )
+                span = float(values.max() - values.min()) or 1.0
+                ax.text(
+                    pos,
+                    top + 0.03 * span,
+                    f"n={n}",
+                    ha="center",
+                    va="bottom",
+                    fontsize=max(5.5, 7.5 * factor),
+                )
+
+    ax.set_xticks(list(range(len(categories))))
+    ax.set_xticklabels(categories)
+    if len(categories) == 1:
+        ax.set_xlim(-0.6, 0.6)
+    else:
+        ax.set_xlim(-0.6, len(categories) - 0.4)
+
+    brackets = list(grouped.get("brackets", []) or [])
+    if brackets and bool(getattr(spec, "significance", True)):
+        ymin = min(all_y) if all_y else 0.0
+        ymax = max(all_y) if all_y else 1.0
+        span = (ymax - ymin) or 1.0
+        tick = 0.04 * span
+        max_bracket_y = ymax
+        for bracket in brackets:
+            with contextlib.suppress(TypeError, ValueError, IndexError):
+                a = int(bracket["a"])
+                b = int(bracket["b"])
+                y = float(bracket["y"])
+                max_bracket_y = max(max_bracket_y, y)
+                ax.plot(
+                    [a, a, b, b],
+                    [y - tick, y, y, y - tick],
+                    color="#333333",
+                    linewidth=0.9 * factor,
+                    zorder=5,
+                )
+                ax.text(
+                    (a + b) / 2.0,
+                    y + 0.015 * span,
+                    str(bracket.get("label", "")),
+                    ha="center",
+                    va="bottom",
+                    fontsize=max(5.5, 7.5 * factor),
+                    zorder=6,
+                )
+        current_low, current_high = ax.get_ylim()
+        if max_bracket_y > current_high:
+            ax.set_ylim(current_low, max_bracket_y + 0.10 * span)
+
+    if bool(getattr(spec, "show_stats_table", False)):
+        lines = ["Group                  n   mean  median"]
+        for item in series:
+            for group in list(item.get("groups", []) or []):
+                if int(group.get("n", 0) or 0) <= 0:
+                    continue
+                name = str(group.get("category", ""))
+                if len(series) > 1:
+                    name = f"{name}/{item.get('name', '')}"
+                lines.append(
+                    f"{name[:18]:<18} {int(group.get('n', 0)):>3} "
+                    f"{float(group.get('mean', 0.0)):>6.3g} "
+                    f"{float(group.get('median', 0.0)):>7.4g}"
+                )
+        if len(lines) > 1:
+            ax.text(
+                0.01,
+                0.99,
+                "\n".join(lines[:12]),
+                transform=ax.transAxes,
+                ha="left",
+                va="top",
+                fontsize=max(4.5, 6.2 * factor),
+                family="monospace",
+                bbox={
+                    "boxstyle": "round,pad=0.25",
+                    "facecolor": "white",
+                    "edgecolor": "#999999",
+                    "alpha": 0.85,
+                },
+                zorder=7,
+            )
+
+
 def _draw(
     ax, spec, data, color, fig=None, z_label="", y_offset=0.0, scale: float = 1.0
 ) -> None:
@@ -1668,6 +2233,12 @@ def _draw(
     style = PlotStyle(spec.style)
     label = data.legend or None
     x, y = data.x, data.y
+    if getattr(data, "grouped", None) and style in (
+        PlotStyle.BOX,
+        PlotStyle.VIOLIN,
+    ):
+        _draw_grouped(ax, spec, data, color, fig, factor)
+        return
     if y_offset:
         y = np.asarray(y, dtype=float) + y_offset
     ls = _linestyle(getattr(spec, "line_style", "solid"))
@@ -1698,6 +2269,7 @@ def _draw(
             line_style=ls,
             label=label,
             z_label=z_label or (getattr(data, "z_label", "") or "Value"),
+            spec=spec,
         )
         return
 
@@ -1852,6 +2424,24 @@ def _label_reference_line(ax, ref, line) -> None:
 _CBAR_DEFAULT_CMAP = "viridis"
 
 
+def _set_3d_box_aspect(ax, xs, ys, zs) -> None:
+    """Approximate equal data-unit scaling for 3-D axes."""
+    try:
+        x = np.asarray(xs, dtype=float)
+        y = np.asarray(ys, dtype=float)
+        z = np.asarray(zs, dtype=float)
+        xf, yf, zf = x[np.isfinite(x)], y[np.isfinite(y)], z[np.isfinite(z)]
+        if xf.size == 0 or yf.size == 0 or zf.size == 0:
+            return
+        dx = max(float(np.ptp(xf)), 1e-9)
+        dy = max(float(np.ptp(yf)), 1e-9)
+        dz = max(float(np.ptp(zf)), 1e-9)
+        if hasattr(ax, "set_box_aspect"):
+            ax.set_box_aspect((dx, dy, dz))
+    except Exception as exc:  # noqa: BLE001
+        log.debug("3d box aspect unavailable: %s", exc)
+
+
 def render_xyz_mpl(
     ax,
     fig,
@@ -1866,19 +2456,35 @@ def render_xyz_mpl(
     line_style: object = "-",
     label: str | None = None,
     z_label: str = "Value",
+    spec=None,
 ) -> None:
     """Draw a Z-carrying series (color-mapped / heatmap / contour / 3D) on ``ax``.
 
     Shared by the live matplotlib canvas and the publication exporter so both
     render the *same* figure. Adds a colourbar to ``fig`` where meaningful.
+    Matrix grids, masked cells, grouped/statistical payloads, date/3D fit
+    overlays are supported while older scattered X/Y/Z series keep working.
     """
-    from mpl_toolkits.mplot3d import Axes3D  # noqa: F401 - needed for 3d projection side effects
+    from mpl_toolkits.mplot3d import Axes3D  # noqa: F401 - 3d projection side effects
 
     three_d = style in (PlotStyle.SCATTER3D, PlotStyle.SURFACE3D)
     size = symbol_size * 8 if style is PlotStyle.SCATTER3D else symbol_size
     ms = symbol_size * 0.6
+    show_colorbar = True if spec is None else bool(getattr(spec, "show_colorbar", True))
+    interpolation = (
+        str(getattr(spec, "interpolation", "none") or "none") if spec else "none"
+    )
+    origin = str(getattr(spec, "origin", "lower") or "lower") if spec else "lower"
+    equal_aspect = (
+        bool(getattr(spec, "equal_aspect", True)) if spec is not None else True
+    )
+    mask_hatch = bool(getattr(spec, "mask_hatch", True)) if spec is not None else True
+    grid = getattr(data, "grid", None)
+    fit = getattr(data, "fit_surface", None)
 
     def _finish_colorbar(mapping, label_text: str) -> None:
+        if not show_colorbar or fig is None:
+            return
         try:
             bar = fig.colorbar(mapping, ax=ax, fraction=0.046, pad=0.03)
             if label_text:
@@ -1886,9 +2492,161 @@ def render_xyz_mpl(
         except Exception as exc:  # noqa: BLE001 - colourbar is decorative
             log.debug("no colourbar for this mapping: %s", exc)
 
+    def _apply_matrix_style() -> None:
+        if equal_aspect:
+            with contextlib.suppress(Exception):
+                ax.set_aspect("equal", adjustable="box")
+        if origin == "upper" and grid is not None:
+            with contextlib.suppress(Exception):
+                ax.set_ylim(float(grid.y.max()), float(grid.y.min()))
+
+    def _hatch_mask() -> None:
+        if grid is None or not mask_hatch or getattr(grid, "mask", None) is None:
+            return
+        mask = np.asarray(grid.mask, dtype=bool)
+        if not mask.any():
+            return
+        try:
+            gx, gy = np.meshgrid(grid.x, grid.y)
+            ax.contourf(
+                gx,
+                gy,
+                mask.astype(float),
+                levels=[0.5, 1.5],
+                colors=["none"],
+                hatches=["////"],
+            )
+        except Exception as exc:  # noqa: BLE001 - hatch is decorative
+            log.debug("mask hatch unavailable: %s", exc)
+
+    def _draw_fit_overlay() -> None:
+        if not fit:
+            return
+        fx = np.asarray(fit.get("x", []), dtype=float).reshape(-1)
+        fy = np.asarray(fit.get("y", []), dtype=float).reshape(-1)
+        fz = np.asarray(fit.get("z_fit", []), dtype=float)
+        surface = None
+        if fz.ndim == 2 and fx.size and fy.size and fz.shape == (fy.size, fx.size):
+            mesh_x, mesh_y = np.meshgrid(fx, fy)
+            opacity = max(
+                0.05,
+                min(
+                    1.0,
+                    float(
+                        getattr(spec, "surface_opacity", 0.85)
+                        if spec is not None
+                        else 0.85
+                    ),
+                ),
+            )
+            try:
+                surface = ax.plot_surface(
+                    mesh_x,
+                    mesh_y,
+                    fz,
+                    cmap=cmap,
+                    linewidth=0.0,
+                    antialiased=True,
+                    alpha=opacity,
+                )
+            except Exception as exc:  # noqa: BLE001
+                log.debug("fit surface failed: %s", exc)
+            if surface is not None:
+                _finish_colorbar(surface, z_label)
+            show_ci = bool(
+                getattr(spec, "show_ci", False) if spec is not None else False
+            )
+            z_ci = np.asarray(fit.get("z_ci", []), dtype=float)
+            if show_ci and z_ci.shape == fz.shape:
+                band_color = color or "#7aa2f7"
+                for signed in (fz + z_ci, fz - z_ci):
+                    with contextlib.suppress(Exception):
+                        ax.plot_surface(
+                            mesh_x,
+                            mesh_y,
+                            signed,
+                            color=band_color,
+                            alpha=0.14,
+                            linewidth=0.0,
+                            antialiased=True,
+                        )
+                with contextlib.suppress(Exception):
+                    ax.plot_wireframe(
+                        mesh_x,
+                        mesh_y,
+                        fz + z_ci,
+                        color=band_color,
+                        linewidth=0.3,
+                        alpha=0.35,
+                    )
+        obs_x = np.asarray(fit.get("obs_x", data.x), dtype=float)
+        obs_y = np.asarray(fit.get("obs_y", data.y), dtype=float)
+        obs_z = np.asarray(
+            fit.get("obs_z", data.z if data.z is not None else np.zeros_like(data.x)),
+            dtype=float,
+        )
+        residuals = np.asarray(fit.get("residuals", []), dtype=float)
+        residual_colors = bool(
+            getattr(spec, "residual_colors", False) if spec is not None else False
+        )
+        marker_size = max(6.0, float(symbol_size) * 3.0)
+        if residual_colors and residuals.size == obs_x.size:
+            cols = np.where(residuals >= 0.0, "#2a9d8f", "#d1495b")
+            if obs_x.size:
+                with contextlib.suppress(Exception):
+                    ax.scatter3D(
+                        obs_x,
+                        obs_y,
+                        obs_z,
+                        c=list(cols),
+                        s=marker_size,
+                        depthshade=False,
+                    )
+        elif obs_x.size:
+            with contextlib.suppress(Exception):
+                ax.scatter3D(
+                    obs_x,
+                    obs_y,
+                    obs_z,
+                    s=marker_size,
+                    color=color or "#1f77b4",
+                    depthshade=False,
+                )
+        if fit.get("summary"):
+            meta = fit["summary"]
+            note = (
+                f"n={int(meta.get('N', fit.get('n', 0)))} · "
+                f"R²={float(meta.get('R²', 0.0)):.3g} · "
+                f"RMSE={float(meta.get('RMSE', 0.0)):.3g}"
+            )
+            if bool(getattr(spec, "show_ci", False) if spec is not None else False):
+                note += f" · CI95={float(meta.get('CI95', 0.0)):.3g}"
+            with contextlib.suppress(Exception):
+                ax.text2D(
+                    0.02,
+                    0.98,
+                    note,
+                    transform=ax.transAxes,
+                    ha="left",
+                    va="top",
+                    fontsize=7,
+                )
+
     if three_d and not hasattr(ax, "get_proj"):
         # A 3D series plotted on a 2D set of axes: fall back to a soft warning
         # contour view so the figure still renders.
+        if grid is not None:
+            gx, gy = np.meshgrid(grid.x, grid.y)
+            filled = ax.contourf(
+                gx,
+                gy,
+                np.ma.masked_invalid(grid.z),
+                levels=12,
+                cmap=cmap,
+            )
+            _finish_colorbar(filled, z_label)
+            _apply_matrix_style()
+            return
         if data.z is not None and data.z.size:
             sc = ax.scatter(data.x, data.y, c=data.z, cmap=cmap, s=ms * 12, label=label)
             _finish_colorbar(sc, z_label)
@@ -1919,15 +2677,59 @@ def render_xyz_mpl(
         return
 
     if style is PlotStyle.HEATMAP:
+        if grid is not None:
+            z = np.asarray(grid.z, dtype=float)
+            mask = getattr(grid, "mask", None)
+            if mask is not None:
+                masked = np.ma.array(z, mask=np.asarray(mask, dtype=bool))
+            else:
+                masked = np.ma.masked_invalid(z)
+            mesh = ax.pcolormesh(
+                grid.x,
+                grid.y,
+                masked,
+                cmap=cmap,
+                shading="nearest",
+            )
+            _hatch_mask()
+            _finish_colorbar(mesh, z_label)
+            _apply_matrix_style()
+            return
         if data.z is None:
             ax.scatter(data.x, data.y, s=ms * 40, c=color or "0.3", label=label)
             return
-        gx, gy, grid = grid_xyz(data.x, data.y, data.z)
-        mesh = ax.pcolormesh(gx, gy, grid, cmap=cmap, shading="auto")
+        gx, gy, grid_z = grid_xyz(data.x, data.y, data.z)
+        interp = None if interpolation in ("none", "", "nearest") else interpolation
+        mesh = ax.pcolormesh(
+            gx,
+            gy,
+            grid_z,
+            cmap=cmap,
+            shading="auto",
+            **({"interpolation": interp} if interp else {}),
+        )
         _finish_colorbar(mesh, z_label)
         return
 
     if style is PlotStyle.CONTOUR:
+        if grid is not None:
+            gx, gy = np.meshgrid(grid.x, grid.y)
+            z = np.asarray(grid.z, dtype=float)
+            mask = getattr(grid, "mask", None)
+            if mask is not None:
+                masked = np.ma.array(z, mask=np.asarray(mask, dtype=bool))
+            else:
+                masked = np.ma.masked_invalid(z)
+            filled = None
+            if int(np.ma.count(masked)) > 0:
+                filled = ax.contourf(gx, gy, masked, levels=12, cmap=cmap)
+                with contextlib.suppress(Exception):
+                    ax.contour(gx, gy, masked, colors="k", linewidths=0.3, alpha=0.35)
+            _hatch_mask()
+            if filled is not None:
+                _finish_colorbar(filled, z_label)
+            _apply_matrix_style()
+            return
         if data.z is None:
             ax.scatter(data.x, data.y, s=ms * 40, c=color or "0.3", label=label)
             return
@@ -1937,6 +2739,59 @@ def render_xyz_mpl(
         return
 
     if three_d:
+        with contextlib.suppress(Exception):
+            ax.set_proj_type("ortho")
+        if grid is not None:
+            gx, gy = np.meshgrid(grid.x, grid.y)
+            z = np.asarray(grid.z, dtype=float)
+            mask = getattr(grid, "mask", None)
+            if mask is not None:
+                z = np.where(np.asarray(mask, dtype=bool), np.nan, z)
+            if style is PlotStyle.SCATTER3D:
+                valid = np.isfinite(gx) & np.isfinite(gy) & np.isfinite(z)
+                if valid.any():
+                    ax.scatter3D(
+                        gx[valid],
+                        gy[valid],
+                        z[valid],
+                        c=z[valid],
+                        cmap=cmap,
+                        s=max(4.0, ms * 3.0),
+                        depthshade=False,
+                    )
+            else:
+                opacity = max(
+                    0.05,
+                    min(
+                        1.0,
+                        float(
+                            getattr(spec, "surface_opacity", 0.85)
+                            if spec is not None
+                            else 0.85
+                        ),
+                    ),
+                )
+                if np.isfinite(z).any():
+                    surface = ax.plot_surface(
+                        gx,
+                        gy,
+                        z,
+                        cmap=cmap,
+                        linewidth=0.1,
+                        antialiased=True,
+                        alpha=opacity,
+                    )
+                    _finish_colorbar(surface, z_label)
+            if equal_aspect:
+                _set_3d_box_aspect(ax, gx, gy, z)
+            if fit:
+                _draw_fit_overlay()
+            return
+
+        if fit:
+            _draw_fit_overlay()
+            return
+
         import numpy as _np
 
         z = data.z if data.z is not None else _np.zeros_like(data.x)
@@ -1950,17 +2805,19 @@ def render_xyz_mpl(
             ax.scatter3D(data.x, data.y, z, s=size, depthshade=False, **kwargs)
             return
         # SURFACE3D
-        gx, gy, grid = grid_xyz(data.x, data.y, z)
+        gx, gy, grid_z = grid_xyz(data.x, data.y, z)
         surface = ax.plot_surface(
             gx,
             gy,
-            grid,
+            grid_z,
             cmap=cmap,
             linewidth=0.1,
             antialiased=True,
             color=color or None,
         )
         _finish_colorbar(surface, z_label)
+        if equal_aspect:
+            _set_3d_box_aspect(ax, gx, gy, grid_z)
         return
 
 

@@ -3,6 +3,83 @@
 All notable changes to GraphMatrix are documented here. Versions follow
 semantic versioning; pre-1.0 releases are alpha/beta.
 
+## [0.2.0] — 2027-01-02
+
+### Added
+- **Canvas range selection and linked brushing**: a shared selection model
+  (`selection.set_range`, `selection.set_rows`, `selection.clear`,
+  `selection.action`) with stable `source_row` IDs; drag a range on a graph,
+  highlight matching rows in the worksheet and linked graphs, and run fit,
+  slope, statistics, or copy on exactly those rows. Applying result columns +
+  annotation is one undoable command.
+- **Auto-recalculating column formulas**: dependency graph, detection and
+  reporting of formula cycles, deterministic missing-data policy
+  (`propagate`/`zero`), relative/absolute A1 reference broadcasting from the
+  entry row, last-valid-value revert, dependency/dependent/used-in/missing
+  metadata, and one evaluator shared by GUI, API, CLI and MCP.
+- **Reproducible analysis recipes**: ordered multi-step recipe documents with
+  validation before run, progress/cancel callbacks, batch execution over
+  sheets, built-in recipe library + templates, persisted project recipes, and
+  provenance saved in the project. New CLI:
+  `graphmatrix pipeline run RECIPE.json --project PROJECT`.
+- **Grouped statistical plots**: grouped box and violin plots with individual
+  points, n labels, 1.5×IQR whiskers, outliers, Welch t-tests with Holm
+  adjustment, significance brackets, optional stats table, and publication
+  export parity.
+- **Figure composition and insets**: composed figures with panel-letter
+  labels, nested linked inset axes (mm placement, shared/independent scales,
+  clipping), 1×1/1×2/2×2/L+inset templates, guides and undoable inserts.
+- **Matrix/raster data and NetCDF**: optional `xarray` extra (h5py/scipy
+  fallback), NetCDF inspection/mapping preview, true-coordinate matrix sheets
+  with `_FillValue` masking/counts and metadata round-trip, long-table
+  import, matrix CSV export, and heatmap/contour/3D-surface plotting with
+  colorbars and masked cells.
+- **Date/time-aware axes and analysis**: durable ISO + IANA timezone column
+  metadata, missing-date reporting, daily/weekly tick locators, wall-clock ↔
+  epoch range selection, and timezone-stable export ticks.
+- **3D surface fitting and parity**: Gaussian + plane surface fit with
+  uncertainty/95% CI, residual coloring, orthographic camera parity across
+  native preview, SVG and matplotlib export (fixture 3D-04).
+- **Memory benchmarking and diagnostics**: `scripts/benchmark_memory.py`,
+  published `contracts/memory_budgets.json`, `diagnostics.memory` bridge
+  method, `live_memory_stats` MCP tool, lazy heavy imports, bounded snapshot
+  history and long-loop memory regression tests.
+- **Expanded live MCP tools**: `live_set_formula`, `live_set_formula_options`,
+  `live_revert_formula`, `live_set_date_column`, `live_set_date_axis`,
+  `live_import_netcdf`, `live_select_range`, `live_clear_selection`,
+  `live_selection_action`, `live_add_stat_plot`, `live_add_inset`,
+  `live_update_inset`, `live_remove_inset`, `live_compose_figures`,
+  `live_list_recipes`, `live_save_recipe`, `live_validate_recipe`,
+  `live_run_recipe`, `live_fit_surface`, `live_memory_stats`.
+
+### Changed
+- Project format bumped to **v4**; v1–v3 fixtures migrate and save as v4.
+  v4 persists recipes, provenance, stable worksheet row IDs, matrix sheets,
+  date/formula metadata, and composition/insets.
+- Plot style catalog now includes `box` (Box + points) and `violin`; new plot
+  fields cover grouped statistics, matrix rendering, and 3D fit overlays.
+- Analysis tool catalog adds `surface_fit`; grouped statistics, surface fit,
+  selection and recipe commands are exposed through the bridge and API.
+- Native UI adds Range tool + selection inspector/floating bar, worksheet
+  formula state/cycle banner/options, recipe workflow panel, grouped/matrix/
+  composition/date-axis/3D-fit inspectors, and NetCDF mapping import UI.
+- Memory budgets published from measured baselines; heavy optional imports
+  (scipy/lmfit/matplotlib/xarray/h5py) load lazily per operation.
+
+### Fixed
+- Figure inspector Y range now uses adaptive precision instead of one decimal
+  (0.0078/0.966 no longer displayed as 0.0/1.0).
+- Date-typed X axes show formatted calendar dates in the X range fields (not
+  raw epoch values); clicking opens a **Date range** dialog that parses dates
+  using the axis format/timezone. Preferences adds a default **Date format**
+  choice (`DD-MM-YYYY`, `YYYY-MM-DD`, `DD/MM/YYYY`, …), and auto date ranges
+  snap to calendar-day boundaries.
+- Column formula edits, row/column ops, renames and reorders recalculate
+  dependents deterministically and restore formula state on undo.
+- Linked selection highlights map through stable row IDs after row insertion,
+  so selections stay pinned to the same data rows.
+- Export bundle now includes persisted provenance, methods.md and recipes.
+
 ## [0.1.2] — 2027-01-01
 
 ### Added

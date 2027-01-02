@@ -1,0 +1,35 @@
+{
+  "format": "graphmatrix-memory-budgets",
+  "version": 1,
+  "tolerance_percent": 30.0,
+  "measured_on": {
+    "python": "3.13.12",
+    "platform": "linux"
+  },
+  "workloads": {
+    "idle": {
+      "peak_mb": 40.7,
+      "steady_mb": 41.8
+    },
+    "sample_project": {
+      "peak_mb": 63.5,
+      "steady_mb": 62.8
+    },
+    "rows_1e5": {
+      "peak_mb": 137.7,
+      "steady_mb": 130.5
+    },
+    "worksheet_1e6": {
+      "peak_mb": 75.6,
+      "steady_mb": 76.1
+    },
+    "edit_undo_loop": {
+      "peak_mb": 81.1,
+      "steady_mb": 81.7
+    },
+    "large_figure": {
+      "peak_mb": 224.2,
+      "steady_mb": 215.6
+    }
+  }
+}

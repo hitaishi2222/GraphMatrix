@@ -44,6 +44,7 @@ _OPS = (
     "set_shortcut",
     "reset_shortcut",
     "ui",
+    "memory",
 )
 
 
@@ -752,6 +753,12 @@ class SidecarIpc:
             }
         )
 
+    def _op_memory(self, _req: dict[str, Any]) -> dict[str, Any]:
+        from .services import v020
+
+        with self._lock:
+            return v020.diagnostics_memory(self.runtime)
+
     def _op_ping(self, _req: dict[str, Any]) -> dict[str, Any]:
         with self._lock:
             return {
@@ -779,7 +786,7 @@ class SidecarIpc:
         code = req.get("code")
         if not isinstance(code, str) or not code.strip():
             raise ValueError("op 'run' requires a 'code' string")
-        from graphmatrix.core.scripting.api import GraphMatrixAPI, make_namespace
+        from graphmatrix.core.scripting.api import make_namespace
 
         done = threading.Event()
         box: dict[str, Any] = {}
@@ -791,7 +798,9 @@ class SidecarIpc:
                     state = self.runtime.state
                     before = {id(g) for g in state.project.graphs}
                     start_node_id = state.commands.current_id
-                    api = GraphMatrixAPI(state.project, state.commands)
+                    # Reuse the runtime's API so live selection/view state
+                    # persists across calls (e.g. select_range -> selection_result).
+                    api = self.runtime._api()
                     ns = make_namespace(api)
                     buf, err = io.StringIO(), io.StringIO()
                     try:
@@ -810,6 +819,16 @@ class SidecarIpc:
                         raise
                     stdout_text = buf.getvalue()
                     stderr_text = err.getvalue()
+                    sel = getattr(api, "_selection", None)
+                    if sel is not None:
+                        if getattr(sel, "active", False):
+                            sel_state = sel.to_dict()
+                            sel_state["rows"] = [int(r) for r in sel.rows]
+                            self.runtime.selection_state = sel_state
+                        else:
+                            self.runtime.selection_state = (
+                                self.runtime._default_selection()
+                            )
                     new_graphs = [
                         g.name for g in state.project.graphs if id(g) not in before
                     ]

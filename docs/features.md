@@ -36,7 +36,11 @@ owns the scientific/project model in `graphmatrix.core`. See [GPUI](GPUI.md).
   formatting, formula, and mask.
 - Formula evaluation references columns by name and numpy functions, e.g.
   `sin(X1) + 2`, `Y1 * exp(-X1/3)`, `log(Y1)`. Formulas run in a restricted AST
-  environment and reject arbitrary code.
+  environment and reject arbitrary code. Column formulas auto-recalculate in
+  dependency order on edits/renames/reorders, detect cycles and keep last valid
+  values until fixed or reverted, broadcast relative A1 references from the
+  entry row (`A12` at anchor row 12) with `$A$12` absolute refs, and support
+  `propagate`/`zero` missing-data policies.
 - **Fill column** generates ranges/series from first/last/step and an expression
   of `x`; column inspector edits name, type/role, units, comment, decimals, and
   formula.
@@ -55,12 +59,14 @@ owns the scientific/project model in `graphmatrix.core`. See [GPUI](GPUI.md).
   fallback, duplicate-header handling, ragged rows, missing/non-numeric values
   as NaN, and binary/empty-file rejection. The native UI import dialog shows a
   preview and uses the sidecar importer.
-- Import Excel (`.xlsx`, `.xlsm`), Parquet, HDF5/NetCDF (`.h5`, `.hdf5`,
-  `.nc`, requires `h5py`), and **Origin** projects (`.opj`, `.opju`, `.ogw`,
-  `.ogg`, `.ogm`, plus Unicode/window variants `.ogwu`, `.oggu`, `.ogmu`).
-  Origin import converts worksheets, column labels/units/designations, and
-  graph series into GraphMatrix workbooks and plottable graphs. Legacy `.xls`
-  is rejected with a message to save as `.xlsx`.
+- Import Excel (`.xlsx`, `.xlsm`), Parquet, HDF5 (`.h5`, `.hdf5`), **NetCDF**
+  (`.nc`, `.nc4`; optional `xarray` extra with h5py/scipy fallback: variables,
+  dimensions, time slices, `_FillValue` → NaN masking/counts, matrix or
+  long-table destination, metadata preview), and **Origin** projects (`.opj`,
+  `.opju`, `.ogw`, `.ogg`, `.ogm`, plus Unicode/window variants `.ogwu`,
+  `.oggu`, `.ogmu`). Origin import converts worksheets, column
+  labels/units/designations, and graph series into GraphMatrix workbooks and
+  plottable graphs. Legacy `.xls` is rejected with a message to save as `.xlsx`.
 - Custom importers can be registered headlessly with `register_importer`.
 - Export worksheets to CSV.
 - Native figure export: SVG, PNG, JPEG, TIFF directly; PDF/EPS with
@@ -81,8 +87,22 @@ owns the scientific/project model in `graphmatrix.core`. See [GPUI](GPUI.md).
 
 ## Graphs and 3D
 
-- **Plot styles (12):** line, scatter, line+symbol, bar, area, step, error bar,
-  colour-mapped scatter, heatmap, contour, 3D scatter, and 3D surface.
+- **Plot styles (14):** line, scatter, line+symbol, bar, area, step, error bar,
+  colour-mapped scatter, heatmap, contour, 3D scatter, 3D surface, grouped
+  box (+ points) and violin.
+- **Grouped statistics:** category/group columns, individual points, n labels,
+  1.5×IQR whiskers, outliers, Welch t-tests with Holm adjustment, significance
+  brackets, optional stats table, colorblind-safe palettes.
+- **Composition and insets:** compose graphs into 1×1/1×2/2×2 or L-shape +
+  linked inset templates; nested inset axes are positioned in mm, share or
+  override scales, clip to bounds, and render identically in preview, SVG and
+  matplotlib export.
+- **Matrix/raster plotting:** heatmap/contour/3D surface read matrix sheets with
+  true coordinates, masked cells counted/hatched, colorbars with units, equal
+  aspect, interpolation and origin controls.
+- **Date/time axes:** durable ISO + IANA timezone column metadata, timezone
+  label, daily/weekly/monthly tick locators, missing-date reporting, and
+  timezone-stable export ticks.
 - **Line styles:** solid, dash, dot, dashdot, longdash. Markers/symbol sizes,
   per-plot colour, line width, area fill/opacity, legend label, Y-axis side,
   and error columns.
@@ -160,6 +180,26 @@ owns the scientific/project model in `graphmatrix.core`. See [GPUI](GPUI.md).
   `graphmatrix.core.live.LiveFileSource` and MCP `run` provide headless
   tailing helpers.
 
+## 0.2.0 scientific workflow depth
+
+- **Canvas range selection:** Range tool on figures and worksheet row selection
+  share one model with stable `source_row` IDs. Linked graphs and the worksheet
+  highlight the same rows; fit, slope, statistics, copy and clear run on exactly
+  those rows, and applying result columns + annotation is one undoable step.
+- **Auto-recalculating formulas:** dependency graph, cycle detection with last
+  valid values and Revert, missing-data policy, formula/dependency/used-in
+  metadata, and one evaluator shared by GUI/API/CLI/MCP.
+- **Reproducible recipes:** ordered multi-step recipe documents validated before
+  run, progress/cancel, batch over sheets, built-in library + templates,
+  persisted project recipes and provenance. Run with
+  `graphmatrix pipeline run RECIPE.json --project PROJECT`.
+- **3-D surface fit:** Gaussian + plane fit with parameter uncertainty / 95% CI,
+  residual coloring and orthographic camera parity across native preview, SVG
+  and matplotlib export (fixture 3D-04).
+- **Memory budgets:** lazy heavy imports, bounded snapshot history,
+  `scripts/benchmark_memory.py`, `contracts/memory_budgets.json`, RSS diagnostics
+  (`diagnostics.memory`, `live_memory_stats`) and long-loop regression tests.
+
 ## Reproducibility and projects
 
 - Branching command history in the **Timeline** workspace (click a step to jump;
@@ -168,36 +208,40 @@ owns the scientific/project model in `graphmatrix.core`. See [GPUI](GPUI.md).
 - **Named project versions** create/restore/delete snapshots stored inside the
   project file and reported by MCP/session summaries.
 - **Provenance/methods:** commands and analysis records describe what happened;
-  `methods.md` and `provenance.json` are produced by the core
-  `export_analysis_bundle` API (the native Export analysis bundle action writes
-  a zip with `project.py`, `project.json`, `manifest.json`).
+  provenance and recipes persist in the v4 project and are included in
+  `export_analysis_bundle` (`methods.md`, `provenance.json`, `recipes/*.json`).
 - **Project files:** `.rsproj` zip archive with `project.json` and
-  `arrays/*.npy` (format version 3). Atomic save keeps `.rsproj.bak`; autosave
-  recovery files are written under the state directory and cleared on explicit
-  save; newer format versions and foreign archives are rejected with clear
-  errors. Recent projects list the last five existing projects in the native UI
-  config directory.
+  `arrays/*.npy` (format version 4; v1–v3 migrate). v4 persists recipes,
+  provenance, stable row IDs, matrix sheets, date/formula metadata and
+  composition/insets. Atomic save keeps `.rsproj.bak`; autosave recovery files
+  are written under the state directory and cleared on explicit save; newer
+  format versions and foreign archives are rejected with clear errors. Recent
+  projects list the last five existing projects in the native UI config
+  directory.
 
 ## Automation and scripting
 
 - Embedded Python **Console** backed by `GraphMatrixAPI` with script/macro
   list, runnable history, completions, variable namespace, console output
   cards, Stop/interrupt, Record Macro, and script save/run.
-- **Recipes:** save/re-run analysis operations as JSON (`descriptive`,
-  `regression`, `fit`, `peaks`, `deconvolution`, `signal`, `slope`,
-  `digitize`).
+- **Recipes:** ordered multi-step recipe documents (validation, progress,
+  cancel, batch, provenance, built-in library/templates) plus legacy
+  single-operation JSON recipes (`descriptive`, `regression`, `fit`, `peaks`,
+  `deconvolution`, `signal`, `slope`, `surface_fit`, `digitize`).
 - **YAML pipelines:** `import`, `column`, `graph`, `plot`, `fit`, `analyze`,
   `digitize`, `export`, `save`, and `code` steps; run headlessly with
   `graphmatrix run pipeline.yaml`.
 - **Batch:** native batch import (comma/newline list), batch analysis form
   (tool across listed sheets), and headless batch/report helpers in
   `graphmatrix.core.batch`.
-- **CLI:** `graphmatrix` (launch GUI), `run`, `export`, `list`, `doctor`; see
-  the [CLI reference](cli.md).
+- **CLI:** `graphmatrix` (launch GUI), `run`, `export`, `list`, `pipeline run`,
+  `doctor`; see the [CLI reference](cli.md).
 - **MCP server:** standalone session tools (`connect`, `summary`, `run`,
   `digitize`, `export`) and live tools for a running window (data, graphs,
-  properties, export, digitizing, UI state/actions, screenshots, shortcuts) over
-  the sidecar's same-user local socket on POSIX and Windows. See
+  properties, export, digitizing, formulas, date axes, NetCDF, range
+  selection, grouped plots, composition/insets, recipes, surface fit, UI
+  state/actions, screenshots, shortcuts, memory diagnostics) over the
+  sidecar's same-user local socket on POSIX and Windows. See
   [MCP guide](mcp.md).
 - **Python extension APIs:** custom importers via `register_importer`, plugin
   loader in `graphmatrix.plugins` (headless/core API; the native UI does not

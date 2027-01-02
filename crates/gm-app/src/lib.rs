@@ -11,6 +11,7 @@ mod export;
 mod figure_ws;
 mod overlays;
 mod update;
+mod v020;
 
 use std::collections::HashMap;
 
@@ -145,6 +146,7 @@ pub enum Tool {
     Select,
     Pan,
     Text,
+    Range,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -693,6 +695,17 @@ pub enum FormAction {
     AddHRefLine,
     AddVRefLine,
     AxisWidth,
+    ColumnTimezone,
+    ColumnDateFormat,
+    ColumnDateLocale,
+    DateAxisTimezone,
+    DateAxisFormat,
+    DateAxisLocale,
+    DateRange,
+    InsetTitle,
+    CompositionField(String),
+    ComposeFigure,
+    RecipeEdit,
 }
 
 pub(crate) fn is_default_graph_name(name: &str) -> bool {
@@ -741,6 +754,7 @@ pub struct Preferences {
     pub high_contrast: bool,
     pub reduced_motion: bool,
     pub color_vision_safe: bool,
+    pub date_format: String,
 }
 
 impl Default for Preferences {
@@ -764,6 +778,7 @@ impl Default for Preferences {
             high_contrast: false,
             reduced_motion: false,
             color_vision_safe: false,
+            date_format: "DD-MM-YYYY".into(),
         }
     }
 }
@@ -792,6 +807,30 @@ pub struct AppOptions {
     pub startup_error: Option<String>,
     /// Project path requested at startup (used by Reconnect to retry).
     pub startup_path: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct RangeDrag {
+    pub start_win: (f32, f32),
+    pub start_data: (f64, f64),
+    pub current_data: (f64, f64),
+    pub panel: usize,
+    pub moved: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct NetCdfModal {
+    pub path: String,
+    pub preview: serde_json::Value,
+    pub selected_variable: String,
+    pub x_coord: String,
+    pub y_coord: String,
+    pub time_dim: String,
+    pub time_index: i64,
+    pub missing_policy: String,
+    pub as_matrix: bool,
+    pub preserve_metadata: bool,
+    pub message: String,
 }
 
 #[derive(Clone, Debug)]
@@ -855,6 +894,9 @@ pub struct AppHistoryState {
 #[derive(Clone, Debug)]
 pub enum PendingKind {
     Analysis,
+    Recipe {
+        name: String,
+    },
     Import {
         path: String,
         rows: u64,
@@ -916,6 +958,10 @@ pub struct GraphMatrixApp {
     pub status_message: Option<String>,
     pub paper_origin: (f32, f32),
     pub dragging: Option<DragState>,
+    pub range_drag: Option<RangeDrag>,
+    pub active_inset: usize,
+    pub recipe_selection: Option<String>,
+    pub netcdf_modal: Option<NetCdfModal>,
     pub drag3d: Option<Drag3D>,
     pub zoom: u32,
     pub pan: (f32, f32),
@@ -962,7 +1008,7 @@ pub struct GraphMatrixApp {
     pub explorer_filter: String,
     pub timeline_filter: String,
     pub console_filter: String,
-    pub fig_sections: [bool; 6],
+    pub fig_sections: [bool; 10],
     pub prefs: Preferences,
     pub shortcut_overrides: HashMap<String, String>,
     pub toast: Option<(String, bool)>,
@@ -1250,6 +1296,10 @@ impl GraphMatrixApp {
             status_message: None,
             paper_origin: (344.0, 264.0),
             dragging: None,
+            range_drag: None,
+            active_inset: 0,
+            recipe_selection: None,
+            netcdf_modal: None,
             drag3d: None,
             zoom: options.zoom.unwrap_or(100).clamp(25, 800),
             pan: options.pan.unwrap_or((0.0, 0.0)),
@@ -1287,7 +1337,7 @@ impl GraphMatrixApp {
             explorer_filter: String::new(),
             timeline_filter: String::new(),
             console_filter: String::new(),
-            fig_sections: [true, true, true, true, true, true],
+            fig_sections: [true; 10],
             prefs,
             shortcut_overrides,
             toast: None,
@@ -1327,6 +1377,11 @@ impl GraphMatrixApp {
                         .to_string();
             }
         }
+        app.view_sync(
+            "prefs.set",
+            serde_json::json!({"date_format": app.prefs.date_format.clone()}),
+        );
+        app.refresh_snapshot_from_bridge(cx);
         cx.spawn_in(window, async move |this, cx| {
             loop {
                 gpui::Timer::after(std::time::Duration::from_millis(40)).await;
@@ -1577,6 +1632,8 @@ impl GraphMatrixApp {
             self.marker_picker = None;
             self.font_picker = None;
             self.dragging = None;
+            self.range_drag = None;
+            self.netcdf_modal = None;
             self.drag3d = None;
             self.pan_drag = None;
             self.page_pan_drag = None;
@@ -2374,6 +2431,34 @@ impl GraphMatrixApp {
             cx.notify();
             return;
         }
+        if self.active_tool == Tool::Range {
+            let mut hit_panel = None;
+            for (pi, panel) in layout.panels.iter().enumerate() {
+                if panel.plot.contains(local_x, local_y) {
+                    hit_panel = Some((pi, panel.clone()));
+                    break;
+                }
+            }
+            if let Some((pi, panel)) = hit_panel {
+                let tx = ((local_x - panel.plot.x) / panel.plot.w).clamp(0.0, 1.0) as f64;
+                let ty = ((panel.plot.bottom() - local_y) / panel.plot.h).clamp(0.0, 1.0) as f64;
+                let x = panel.x_range[0] + tx * (panel.x_range[1] - panel.x_range[0]);
+                let y = panel.y_range[0] + ty * (panel.y_range[1] - panel.y_range[0]);
+                self.selected_annotation = false;
+                self.quick_settings = None;
+                self.dragging = None;
+                self.range_drag = Some(RangeDrag {
+                    start_win,
+                    start_data: (x, y),
+                    current_data: (x, y),
+                    panel: pi,
+                    moved: false,
+                });
+                self.status_message = Some("Drag a range on the plot to select rows".into());
+                cx.notify();
+                return;
+            }
+        }
         if !self.active_figure().annotation.text.trim().is_empty()
             && layout.annotation.contains(local_x, local_y)
         {
@@ -2566,6 +2651,39 @@ impl GraphMatrixApp {
             cx.notify();
             return;
         }
+        if let Some(drag) = self.range_drag.clone() {
+            let z = self.page_scale();
+            let local_x = (win_x - self.paper_origin.0) / z;
+            let local_y = (win_y - self.paper_origin.1) / z;
+            let display = self.display_figure();
+            let layout = gm_figure::FigureLayout::compute(&display);
+            let panel = layout
+                .panels
+                .get(drag.panel)
+                .cloned()
+                .unwrap_or_else(|| layout.panels[0].clone());
+            let tx = ((local_x - panel.plot.x) / panel.plot.w).clamp(0.0, 1.0) as f64;
+            let ty = ((panel.plot.bottom() - local_y) / panel.plot.h).clamp(0.0, 1.0) as f64;
+            let x = panel.x_range[0] + tx * (panel.x_range[1] - panel.x_range[0]);
+            let y = panel.y_range[0] + ty * (panel.y_range[1] - panel.y_range[0]);
+            let moved = drag.moved
+                || (win_x - drag.start_win.0).abs() > 2.0
+                || (win_y - drag.start_win.1).abs() > 2.0;
+            self.range_drag = Some(RangeDrag {
+                current_data: (x, y),
+                moved,
+                ..drag
+            });
+            // Live local highlight while dragging.
+            let fig = self.active_figure_mut();
+            fig.selection.active = true;
+            fig.selection.x_min = drag.start_data.0.min(x);
+            fig.selection.x_max = drag.start_data.0.max(x);
+            fig.selection.y_min = drag.start_data.1.min(y);
+            fig.selection.y_max = drag.start_data.1.max(y);
+            cx.notify();
+            return;
+        }
         if let Some(drag) = self.dragging.clone() {
             let dx = win_x - drag.start_win.0;
             let dy = win_y - drag.start_win.1;
@@ -2624,6 +2742,16 @@ impl GraphMatrixApp {
     }
 
     pub fn paper_mouse_up(&mut self, _event: &MouseUpEvent, cx: &mut Context<Self>) {
+        if let Some(drag) = self.range_drag.take() {
+            if drag.moved {
+                self.commit_range_selection(drag, cx);
+            } else {
+                self.status_message =
+                    Some("Range tool: drag across the plot to select rows".into());
+                cx.notify();
+            }
+            return;
+        }
         if self.drag3d.take().is_some() {
             if self.sync_view3d_to_bridge() {
                 self.mark_dirty();
@@ -2785,6 +2913,9 @@ impl Render for GraphMatrixApp {
         }
         if self.modal.is_some() {
             root = root.child(self.render_modal_overlay(cx));
+        }
+        if self.netcdf_modal.is_some() {
+            root = root.child(self.render_netcdf_overlay(cx));
         }
         if self.context_menu.is_some() {
             root = root.child(self.render_context_overlay(window, cx));

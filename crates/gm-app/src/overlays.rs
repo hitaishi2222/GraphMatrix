@@ -1740,6 +1740,98 @@ fn render_export_preview(fig: &gm_bridge::Figure, ex: &gm_bridge::ExportDialog, 
 #[allow(dead_code)]
 fn _unused(_: Bounds<Pixels>, _: &mut Window, _: &[f32; 2], _: Point<Pixels>) {}
 
+pub(crate) fn render_custom_modal(
+    cx: &mut gpui::Context<GraphMatrixApp>,
+    title: &str,
+    body: AnyElement,
+    footer: AnyElement,
+    backdrop_action: &str,
+    subtitle: &str,
+    th: Theme,
+) -> AnyElement {
+    let backdrop_action = backdrop_action.to_string();
+    let backdrop = div()
+        .id("custom-modal-backdrop")
+        .occlude()
+        .absolute()
+        .left(px(0.0))
+        .top(px(0.0))
+        .size_full()
+        .bg(rgba(0x04080EB8))
+        .on_click(on_ui(cx, backdrop_action));
+    let panel = div()
+        .absolute()
+        .left(relative(0.5))
+        .top(px(110.0))
+        .w(px(760.0))
+        .ml(px(-380.0))
+        .max_h(px(620.0))
+        .rounded(px(12.0))
+        .border_1()
+        .border_color(th.border_strong())
+        .bg(th.bg_popover())
+        .shadow_lg()
+        .flex()
+        .flex_col()
+        .overflow_hidden()
+        .child(
+            div()
+                .h(px(48.0))
+                .flex_none()
+                .px(px(16.0))
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(8.0))
+                .border_b_1()
+                .border_color(th.border_subtle())
+                .child(one_line(title.to_string(), 13.0, 600.0, th.text_primary()))
+                .child(one_line(
+                    subtitle.to_string(),
+                    10.0,
+                    400.0,
+                    th.text_tertiary(),
+                ))
+                .child(div().flex_1())
+                .child(
+                    div()
+                        .id("custom-modal-close")
+                        .cursor_pointer()
+                        .on_click(on_ui(cx, "netcdf.cancel"))
+                        .child(icon("x", 14.0, th.text_tertiary())),
+                ),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_h(px(0.0))
+                .px(px(16.0))
+                .py(px(12.0))
+                .overflow_hidden()
+                .child(body),
+        )
+        .child(
+            div()
+                .h(px(48.0))
+                .flex_none()
+                .px(px(16.0))
+                .flex()
+                .flex_row()
+                .items_center()
+                .border_t_1()
+                .border_color(th.border_subtle())
+                .child(footer),
+        );
+    div()
+        .absolute()
+        .left(px(0.0))
+        .top(px(0.0))
+        .size_full()
+        .child(backdrop)
+        .child(panel)
+        .into_any_element()
+}
+
 impl GraphMatrixApp {
     pub(crate) fn render_modal_overlay(&mut self, cx: &mut gpui::Context<Self>) -> AnyElement {
         let th = self.theme();
@@ -2137,6 +2229,17 @@ impl GraphMatrixApp {
                     FormAction::InsertRowsCount => "Insert rows",
                     FormAction::AddHRefLine | FormAction::AddVRefLine => "Add reference line",
                     FormAction::AxisWidth => "Apply thickness",
+                    FormAction::ColumnTimezone
+                    | FormAction::ColumnDateFormat
+                    | FormAction::ColumnDateLocale
+                    | FormAction::DateAxisTimezone
+                    | FormAction::DateAxisFormat
+                    | FormAction::DateAxisLocale
+                    | FormAction::DateRange
+                    | FormAction::InsetTitle
+                    | FormAction::CompositionField(_) => "Apply",
+                    FormAction::ComposeFigure => "Compose figure",
+                    FormAction::RecipeEdit => "Save recipe",
                 };
                 let mut body = div()
                     .flex()
@@ -2322,6 +2425,69 @@ impl GraphMatrixApp {
                                         th.text_primary()
                                     })
                                     .child(*option),
+                            );
+                        }
+                        fields = fields.child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(4.0))
+                                .child(
+                                    div()
+                                        .font_family(FONT_SANS)
+                                        .text_size(px(10.5))
+                                        .text_color(th.text_secondary())
+                                        .child(label),
+                                )
+                                .child(choices),
+                        );
+                    } else if label == "Date format" {
+                        let options: Vec<String> = if field.options.is_empty() {
+                            crate::actions::DATE_FORMAT_OPTIONS
+                                .iter()
+                                .map(|s| (*s).to_string())
+                                .collect()
+                        } else {
+                            field.options.clone()
+                        };
+                        let mut choices = div()
+                            .flex()
+                            .flex_row()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(px(4.0));
+                        for (opt_idx, option) in options.iter().enumerate() {
+                            let selected = field.value == *option;
+                            choices = choices.child(
+                                div()
+                                    .id(SharedString::from(format!("prefs-datefmt-{opt_idx}")))
+                                    .h(px(24.0))
+                                    .px(px(7.0))
+                                    .rounded(px(6.0))
+                                    .border_1()
+                                    .border_color(if selected {
+                                        th.accent_border()
+                                    } else {
+                                        th.border_subtle()
+                                    })
+                                    .bg(if selected {
+                                        th.accent_soft()
+                                    } else {
+                                        th.bg_input()
+                                    })
+                                    .cursor_pointer()
+                                    .on_click(on_ui(cx, format!("prefs.pick:{i}:{opt_idx}")))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .font_family(FONT_SANS)
+                                    .text_size(px(10.5))
+                                    .text_color(if selected {
+                                        th.accent_text()
+                                    } else {
+                                        th.text_primary()
+                                    })
+                                    .child(option.clone()),
                             );
                         }
                         fields = fields.child(

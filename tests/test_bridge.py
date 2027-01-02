@@ -253,7 +253,7 @@ def test_analysis_plot_adds_new_layer(runtime, tmp_path):
 
 def test_analysis_tools_and_peak_run(runtime):
     tools = runtime.analysis_tools({})["tools"]
-    assert len(tools) == 12
+    assert len(tools) == 13
     peaks = next(tool for tool in tools if tool["id"] == "peaks")
     assert peaks["title"] == "Peak analysis"
     assert any(item["id"] == "prominence" for item in peaks["inputs"])

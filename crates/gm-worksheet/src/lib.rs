@@ -440,6 +440,33 @@ pub fn render_main_scrolled(
                         .child(formula_value),
                 ),
         )
+        .child({
+            let active_col = w.columns.get(w.selection.active_col as usize);
+            let state = if !w.formula_state.trim().is_empty() {
+                w.formula_state.clone()
+            } else {
+                active_col
+                    .map(|c| c.formula_state.clone())
+                    .unwrap_or_default()
+            };
+            let state = if state.trim().is_empty()
+                && active_col.is_some_and(|c| c.has_formula || !c.formula.trim().is_empty())
+            {
+                "valid".to_string()
+            } else {
+                state
+            };
+            let mut el = div().id("ws-formula-state");
+            if !state.trim().is_empty() {
+                let (label, tone) = match state.to_ascii_lowercase().as_str() {
+                    "cycle" => ("Cycle", BadgeTone::Amber),
+                    "error" => ("Error", BadgeTone::Danger),
+                    _ => ("Valid", BadgeTone::Accent),
+                };
+                el = el.child(badge(label, tone, th, 22.0));
+            }
+            el
+        })
         .child(
             div()
                 .id("ws-formula-cancel")
@@ -469,6 +496,266 @@ pub fn render_main_scrolled(
                 .justify_center()
                 .child(icon("check", 15.0, th.accent_text())),
         );
+
+    // Formula error / cycle banner with recovery actions.
+    let state_name = if !w.formula_state.trim().is_empty() {
+        w.formula_state.to_ascii_lowercase()
+    } else {
+        w.columns
+            .get(w.selection.active_col as usize)
+            .map(|c| c.formula_state.to_ascii_lowercase())
+            .unwrap_or_default()
+    };
+    let state_error = if !w.formula_error.trim().is_empty() {
+        w.formula_error.clone()
+    } else {
+        w.columns
+            .get(w.selection.active_col as usize)
+            .map(|c| c.formula_error.clone())
+            .unwrap_or_default()
+    };
+    let state_cycle = if !w.formula_cycle.is_empty() {
+        w.formula_cycle.clone()
+    } else {
+        w.columns
+            .get(w.selection.active_col as usize)
+            .map(|c| c.formula_cycle.clone())
+            .unwrap_or_default()
+    };
+    let error_banner = if state_name == "cycle" || state_name == "error" {
+        let message = if state_name == "cycle" {
+            let path = if state_cycle.is_empty() {
+                state_error.clone()
+            } else {
+                state_cycle.join(" → ")
+            };
+            format!(
+                "Cycle detected — {}. This formula depends on its own result. {} was not changed. Values below show the last valid result (dimmed) until the formula is fixed or reverted.",
+                path, w.active_cell
+            )
+        } else {
+            format!(
+                "{} was not changed. {} Values below show the last valid result until the formula is fixed or reverted.",
+                w.active_cell, state_error
+            )
+        };
+        Some(
+            div()
+                .w_full()
+                .flex_none()
+                .px(px(16.0))
+                .py(px(7.0))
+                .bg(if state_name == "cycle" {
+                    th.amber_soft()
+                } else {
+                    th.danger_soft()
+                })
+                .border_b_1()
+                .border_color(if state_name == "cycle" {
+                    th.amber()
+                } else {
+                    th.danger()
+                })
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(8.0))
+                .child(icon(
+                    "alert-triangle",
+                    14.0,
+                    if state_name == "cycle" {
+                        th.amber()
+                    } else {
+                        th.danger()
+                    },
+                ))
+                .child(
+                    div()
+                        .flex_1()
+                        .font_family(FONT_SANS)
+                        .text_size(px(10.5))
+                        .line_height(px(14.0))
+                        .text_color(th.text_primary())
+                        .child(message),
+                )
+                .child(
+                    div()
+                        .id("ws-banner-edit")
+                        .cursor_pointer()
+                        .h(px(24.0))
+                        .px(px(9.0))
+                        .rounded(px(5.0))
+                        .border_1()
+                        .border_color(th.border_subtle())
+                        .bg(th.bg_input())
+                        .flex()
+                        .items_center()
+                        .font_family(FONT_SANS)
+                        .text_size(px(10.0))
+                        .font_weight(FontWeight(500.0))
+                        .text_color(th.text_primary())
+                        .on_click(click_action(dispatch, "ws.formula.edit"))
+                        .child("Edit formula"),
+                )
+                .child(
+                    div()
+                        .id("ws-banner-revert")
+                        .cursor_pointer()
+                        .h(px(24.0))
+                        .px(px(9.0))
+                        .rounded(px(5.0))
+                        .bg(th.accent())
+                        .flex()
+                        .items_center()
+                        .font_family(FONT_SANS)
+                        .text_size(px(10.0))
+                        .font_weight(FontWeight(600.0))
+                        .text_color(th.on_accent())
+                        .on_click(click_action(dispatch, "ws.formula.revert"))
+                        .child("Revert to last valid"),
+                ),
+        )
+    } else {
+        None
+    };
+
+    // Matrix sheet summary when this worksheet holds a matrix/raster.
+    let matrix_card = w.matrix.as_ref().map(|matrix| {
+        let mut meta_rows = div().flex().flex_col().gap(px(2.0));
+        for (key, value) in matrix.metadata.iter().take(5) {
+            meta_rows = meta_rows.child(
+                div()
+                    .font_family(FONT_MONO)
+                    .text_size(px(9.0))
+                    .text_color(th.text_tertiary())
+                    .child(format!("{key}: {value}")),
+            );
+        }
+        div()
+            .w_full()
+            .flex_none()
+            .mx(px(16.0))
+            .my(px(8.0))
+            .p(px(12.0))
+            .rounded(px(8.0))
+            .border_1()
+            .border_color(th.border_subtle())
+            .bg(th.bg_panel())
+            .flex()
+            .flex_col()
+            .gap(px(6.0))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(icon("grid-3x3", 14.0, th.accent_text()))
+                    .child(one_line(
+                        format!("MATRIX · {}", matrix.name),
+                        11.5,
+                        600.0,
+                        th.text_primary(),
+                    ))
+                    .child(badge(
+                        format!("{} × {}", matrix.cols, matrix.rows),
+                        BadgeTone::Neutral,
+                        th,
+                        18.0,
+                    ))
+                    .child(badge(
+                        format!("{} masked", matrix.masked_count),
+                        if matrix.masked_count > 0 {
+                            BadgeTone::Amber
+                        } else {
+                            BadgeTone::Neutral
+                        },
+                        th,
+                        18.0,
+                    ))
+                    .child(div().flex_1())
+                    .child(
+                        div()
+                            .id("ws-matrix-remap")
+                            .cursor_pointer()
+                            .h(px(24.0))
+                            .px(px(8.0))
+                            .rounded(px(5.0))
+                            .border_1()
+                            .border_color(th.border_subtle())
+                            .bg(th.bg_input())
+                            .flex()
+                            .items_center()
+                            .font_family(FONT_SANS)
+                            .text_size(px(10.0))
+                            .text_color(th.text_primary())
+                            .on_click(click_action(dispatch, "ws.matrix.remap"))
+                            .child("Re-map NetCDF…"),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .gap(px(10.0))
+                    .font_family(FONT_MONO)
+                    .text_size(px(9.5))
+                    .text_color(th.text_secondary())
+                    .child(format!(
+                        "X: {}{}",
+                        matrix.x_name,
+                        if matrix.x_units.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" ({})", matrix.x_units)
+                        }
+                    ))
+                    .child(format!(
+                        "Y: {}{}",
+                        matrix.y_name,
+                        if matrix.y_units.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" ({})", matrix.y_units)
+                        }
+                    ))
+                    .child(format!(
+                        "Z: {}{}",
+                        matrix.value_name,
+                        if matrix.value_units.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" ({})", matrix.value_units)
+                        }
+                    ))
+                    .child(format!(
+                        "{} coords",
+                        if matrix.true_coords { "true" } else { "index" }
+                    ))
+                    .child(format!("source: {}", matrix.source_var)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .gap(px(12.0))
+                    .child(
+                        div()
+                            .flex_1()
+                            .font_family(FONT_MONO)
+                            .text_size(px(9.0))
+                            .text_color(th.text_tertiary())
+                            .child(format!(
+                                "dims [{}] · slice {:?} · masked {}",
+                                matrix.dims.join(", "),
+                                matrix.slice,
+                                matrix.masked_count
+                            )),
+                    )
+                    .child(meta_rows),
+            )
+    });
 
     // Column metadata strip.
     let meta = div()
@@ -656,7 +943,7 @@ pub fn render_main_scrolled(
         let r = row.index;
         let row_selected = row_is_selected(sel, r);
         let row_header_selected = row_selected && sel.row_start == sel.row_end;
-        let row_brushed = w.linked && (brushed_rows.contains(&r) || row_selected);
+        let row_brushed = brushed_rows.contains(&r) || (w.linked && row_selected);
         let r_idx = row.index;
         let row_num_color = if row_brushed {
             th.amber()
@@ -995,6 +1282,8 @@ pub fn render_main_scrolled(
         .bg(th.bg_workspace())
         .child(header)
         .child(formula_bar)
+        .child(error_banner.unwrap_or_else(|| div()))
+        .child(matrix_card.unwrap_or_else(|| div()))
         .child(meta)
         .child(grid)
         .child(tabs)
@@ -1036,6 +1325,7 @@ pub fn render_inspector_with_focus(
     input_state: Option<&gpui::Entity<TextInputState>>,
 ) -> Div {
     let p = &w.column_props;
+    let active_col = w.columns.get(w.selection.active_col as usize);
     let section_label = |label: &'static str| -> Div {
         div()
             .h(px(20.0))
@@ -1429,6 +1719,240 @@ pub fn render_inspector_with_focus(
                                 ),
                         )
                         .child(div().h(px(10.0)))
+                        .child(section_label("FORMULA OPTIONS"))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(4.0))
+                                .child(
+                                    div()
+                                        .id("ws-formula-auto")
+                                        .cursor_pointer()
+                                        .on_click(click_action(dispatch, "ws.formula.auto"))
+                                        .h(px(24.0))
+                                        .child(gm_ui::toggle_row(
+                                            "Auto-recalculate on edit",
+                                            active_col.map(|c| c.auto_recalculate).unwrap_or(true),
+                                            th,
+                                        )),
+                                )
+                                .child(
+                                    div()
+                                        .id("ws-formula-policy")
+                                        .cursor_pointer()
+                                        .on_click(click_action(dispatch, "ws.formula.policy"))
+                                        .h(px(26.0))
+                                        .rounded(px(5.0))
+                                        .border_1()
+                                        .border_color(th.border_subtle())
+                                        .bg(th.bg_input())
+                                        .px(px(8.0))
+                                        .flex()
+                                        .flex_row()
+                                        .items_center()
+                                        .justify_between()
+                                        .font_family(FONT_SANS)
+                                        .text_size(px(10.0))
+                                        .text_color(th.text_secondary())
+                                        .child("Missing data")
+                                        .child(
+                                            div()
+                                                .font_family(FONT_MONO)
+                                                .text_size(px(9.5))
+                                                .text_color(th.text_primary())
+                                                .child(
+                                                    if active_col
+                                                        .map(|c| {
+                                                            c.missing_policy
+                                                                .trim()
+                                                                .eq_ignore_ascii_case("zero")
+                                                        })
+                                                        .unwrap_or(false)
+                                                    {
+                                                        "Zero fill"
+                                                    } else {
+                                                        "NaN (propagate)"
+                                                    },
+                                                ),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .font_family(FONT_MONO)
+                                        .text_size(px(9.0))
+                                        .text_color(th.text_tertiary())
+                                        .child(if !w.formula_status_line.trim().is_empty() {
+                                            w.formula_status_line.clone()
+                                        } else {
+                                            let state = if !w.formula_state.trim().is_empty() {
+                                                w.formula_state.clone()
+                                            } else {
+                                                active_col
+                                                    .map(|c| c.formula_state.clone())
+                                                    .unwrap_or_default()
+                                            };
+                                            let label = match state.to_ascii_lowercase().as_str() {
+                                                "cycle" => "Cycle",
+                                                "error" => "Error",
+                                                _ => "Valid",
+                                            };
+                                            format!("{label} · {:.1} ms", w.formula_ms)
+                                        }),
+                                ),
+                        )
+                        .child(div().h(px(8.0)))
+                        .child(section_label("DEPENDENCIES"))
+                        .child({
+                            let deps = active_col
+                                .map(|c| c.dependencies.clone())
+                                .filter(|d| !d.is_empty())
+                                .unwrap_or_else(|| w.dependencies.clone());
+                            let dependents = active_col
+                                .map(|c| c.dependents.clone())
+                                .filter(|d| !d.is_empty())
+                                .unwrap_or_else(|| w.dependents.clone());
+                            let used_in = active_col.map(|c| c.used_in).unwrap_or(w.used_in);
+                            let missing = active_col
+                                .map(|c| c.missing_values)
+                                .unwrap_or(w.missing_values);
+                            let mut dep_chips = div().flex().flex_row().flex_wrap().gap(px(4.0));
+                            if deps.is_empty() {
+                                dep_chips = dep_chips.child(one_line(
+                                    "No dependencies",
+                                    9.5,
+                                    400.0,
+                                    th.text_tertiary(),
+                                ));
+                            }
+                            for dep in deps {
+                                dep_chips =
+                                    dep_chips.child(badge(dep, BadgeTone::Accent, th, 18.0));
+                            }
+                            let mut dependent_chips =
+                                div().flex().flex_row().flex_wrap().gap(px(4.0));
+                            if dependents.is_empty() {
+                                dependent_chips = dependent_chips.child(one_line(
+                                    "No dependents",
+                                    9.5,
+                                    400.0,
+                                    th.text_tertiary(),
+                                ));
+                            }
+                            for dep in dependents {
+                                dependent_chips =
+                                    dependent_chips.child(badge(dep, BadgeTone::Violet, th, 18.0));
+                            }
+                            let cycle_text = {
+                                let cycle = if !w.formula_cycle.is_empty() {
+                                    &w.formula_cycle
+                                } else if let Some(col) = active_col {
+                                    &col.formula_cycle
+                                } else {
+                                    &w.formula_cycle
+                                };
+                                if cycle.is_empty() {
+                                    None
+                                } else {
+                                    Some(format!("Cycle: {}", cycle.join(" → ")))
+                                }
+                            };
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(4.0))
+                                .child(dep_chips)
+                                .child(dependent_chips)
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_row()
+                                        .flex_wrap()
+                                        .gap(px(4.0))
+                                        .child(badge(
+                                            format!(
+                                                "{} dependent{}",
+                                                dependents_len(&w.dependents, active_col),
+                                                if dependents_len(&w.dependents, active_col) == 1 {
+                                                    ""
+                                                } else {
+                                                    "s"
+                                                }
+                                            ),
+                                            BadgeTone::Neutral,
+                                            th,
+                                            18.0,
+                                        ))
+                                        .child(badge(
+                                            format!(
+                                                "Used in {used_in} graph{}",
+                                                if used_in == 1 { "" } else { "s" }
+                                            ),
+                                            BadgeTone::Neutral,
+                                            th,
+                                            18.0,
+                                        ))
+                                        .child(badge(
+                                            format!(
+                                                "{} missing value{}",
+                                                missing,
+                                                if missing == 1 { "" } else { "s" }
+                                            ),
+                                            if missing > 0 {
+                                                BadgeTone::Amber
+                                            } else {
+                                                BadgeTone::Neutral
+                                            },
+                                            th,
+                                            18.0,
+                                        )),
+                                )
+                                .when_some(cycle_text, |d, text| {
+                                    d.child(one_line(text, 9.5, 500.0, th.amber()))
+                                })
+                        })
+                        .when(
+                            active_col.is_some_and(|c| {
+                                c.kind.eq_ignore_ascii_case("Date")
+                                    || c.role.eq_ignore_ascii_case("Date")
+                                    || !c.timezone.trim().is_empty()
+                                    || !c.date_format.trim().is_empty()
+                                    || !c.date_locale.trim().is_empty()
+                            }),
+                            |d| {
+                                let col = active_col.cloned().unwrap_or_default();
+                                d.child(div().h(px(8.0)))
+                                    .child(section_label("DATE & TIME"))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .gap(px(4.0))
+                                            .child(date_field_row(
+                                                "Timezone",
+                                                &col.timezone,
+                                                th,
+                                                dispatch,
+                                                "ws.col_date:timezone",
+                                            ))
+                                            .child(date_field_row(
+                                                "Format",
+                                                &col.date_format,
+                                                th,
+                                                dispatch,
+                                                "ws.col_date:format",
+                                            ))
+                                            .child(date_field_row(
+                                                "Locale",
+                                                &col.date_locale,
+                                                th,
+                                                dispatch,
+                                                "ws.col_date:locale",
+                                            )),
+                                    )
+                            },
+                        )
+                        .child(div().h(px(10.0)))
                         .child(section_label("FILL VALUES"))
                         .child(
                             div()
@@ -1565,6 +2089,63 @@ pub fn render_inspector_with_focus(
                         .child(section_label("SUMMARY"))
                         .child(summary),
                 ),
+        )
+}
+
+fn dependents_len(w_dependents: &[String], active: Option<&gm_bridge::Column>) -> usize {
+    active
+        .map(|c| c.dependents.len())
+        .filter(|n| *n > 0)
+        .unwrap_or(w_dependents.len())
+}
+
+fn date_field_row(
+    label: &'static str,
+    value: &str,
+    th: Theme,
+    dispatch: &ActionDispatch,
+    action: &str,
+) -> Div {
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(8.0))
+        .child(
+            div()
+                .w(px(66.0))
+                .flex_none()
+                .font_family(FONT_SANS)
+                .text_size(px(11.0))
+                .text_color(th.text_secondary())
+                .child(label),
+        )
+        .child(
+            div()
+                .id(SharedString::from(format!("ws-date-{label}")))
+                .cursor_pointer()
+                .on_click(click_action(dispatch, action))
+                .flex_1()
+                .h(px(26.0))
+                .rounded(px(6.0))
+                .border_1()
+                .border_color(th.border_subtle())
+                .bg(th.bg_input())
+                .px(px(8.0))
+                .flex()
+                .items_center()
+                .font_family(FONT_MONO)
+                .text_size(px(10.0))
+                .text_color(if value.is_empty() {
+                    th.text_tertiary()
+                } else {
+                    th.text_primary()
+                })
+                .child(if value.is_empty() {
+                    "auto".to_string()
+                } else {
+                    value.to_string()
+                }),
         )
 }
 

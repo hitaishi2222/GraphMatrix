@@ -627,7 +627,7 @@ pub(crate) fn ensure_console_api_refs(snapshot: &mut AppSnapshot) {
         .collect();
 }
 
-pub(crate) const PLOT_STYLE_IDS: [&str; 12] = [
+pub(crate) const PLOT_STYLE_IDS: [&str; 14] = [
     "line",
     "scatter",
     "line+symbol",
@@ -640,9 +640,11 @@ pub(crate) const PLOT_STYLE_IDS: [&str; 12] = [
     "contour",
     "3d scatter",
     "3d surface",
+    "box",
+    "violin",
 ];
 
-pub(crate) const PLOT_STYLE_LABELS: [&str; 12] = [
+pub(crate) const PLOT_STYLE_LABELS: [&str; 14] = [
     "Line",
     "Scatter",
     "Line + symbols",
@@ -655,11 +657,17 @@ pub(crate) const PLOT_STYLE_LABELS: [&str; 12] = [
     "Contour",
     "3D scatter",
     "3D surface",
+    "Box + points",
+    "Violin",
 ];
 
 pub(crate) fn plot_style_id(label: &str) -> &'static str {
     let lower = label.trim().to_lowercase();
-    if lower.contains("3d") && lower.contains("surface") {
+    if lower.starts_with("violin") {
+        "violin"
+    } else if lower.starts_with("box") || lower == "box + points" {
+        "box"
+    } else if lower.contains("3d") && lower.contains("surface") {
         "3d surface"
     } else if lower.contains("3d") && lower.contains("scatter") {
         "3d scatter"
@@ -699,6 +707,8 @@ pub(crate) fn plot_style_label(kind: &str) -> &'static str {
         "contour" => "Contour",
         "3d scatter" => "3D scatter",
         "3d surface" => "3D surface",
+        "box" => "Box + points",
+        "violin" => "Violin",
         _ => "Line",
     }
 }
@@ -710,6 +720,26 @@ pub(crate) fn plot_kind_for_plot(plot: &gm_bridge::Plot) -> &'static str {
         "line+symbol"
     } else {
         "line"
+    }
+}
+
+pub(crate) const DATE_FORMAT_OPTIONS: [&str; 8] = [
+    "DD-MM-YYYY",
+    "YYYY-MM-DD",
+    "MM-DD-YYYY",
+    "DD/MM/YYYY",
+    "MM/DD/YYYY",
+    "DD MMM YYYY",
+    "MMM DD, YYYY",
+    "MMM dd",
+];
+
+pub(crate) fn normalize_date_format(value: &str) -> String {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        "DD-MM-YYYY".into()
+    } else {
+        trimmed.to_string()
     }
 }
 
@@ -731,6 +761,7 @@ pub(crate) fn load_preferences() -> crate::Preferences {
         prefs.axis_label_gap = gm_figure::DEFAULT_AXIS_LABEL_GAP as f64;
     }
     prefs.axis_label_gap = prefs.axis_label_gap.clamp(0.0, 40.0);
+    prefs.date_format = normalize_date_format(&prefs.date_format);
     if !matches!(prefs.ui_refresh_rate_hz, 0 | 30 | 60 | 90) {
         prefs.ui_refresh_rate_hz = 0;
     }
@@ -844,6 +875,17 @@ pub(crate) fn rpc_method_is_project_mutation(method: &str) -> bool {
             | "analysis.add_columns"
             | "analysis.plot_curve"
             | "analysis.annotate"
+            | "selection.set_rows"
+            | "worksheet.formula_options"
+            | "worksheet.set_date_column"
+            | "graph.add_inset"
+            | "graph.update_inset"
+            | "graph.remove_inset"
+            | "graph.compose"
+            | "graph.set_date_axis"
+            | "recipe.save"
+            | "recipe.delete"
+            | "recipe.run"
             | "timeline.goto"
             | "versions.create"
             | "versions.restore"
@@ -1178,7 +1220,18 @@ impl GraphMatrixApp {
                 rows,
                 columns,
             } => {
-                let success = format!("Imported {rows} rows × {columns} columns from {path}");
+                let rows = result.get("rows").and_then(Value::as_u64).unwrap_or(rows);
+                let columns = result
+                    .get("columns")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(columns as u64) as usize;
+                let success = if rows > 0 || columns > 0 {
+                    format!("Imported {rows} rows × {columns} columns from {path}")
+                } else if let Some(sheet) = result.get("sheet").and_then(Value::as_str) {
+                    format!("Imported {sheet} from {path}")
+                } else {
+                    format!("Imported {path}")
+                };
                 self.start_async_request(
                     "snapshot.full",
                     json!({}),
@@ -1237,6 +1290,19 @@ impl GraphMatrixApp {
                 self.remember_recent(&saved);
                 self.toast = None;
                 self.status_message = Some(format!("Saved {saved}"));
+                cx.notify();
+            }
+            crate::PendingKind::Recipe { name } => {
+                let message = result
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+                    .unwrap_or_else(|| format!("Recipe {name} complete"));
+                if self.refresh_snapshot_from_bridge(cx) {
+                    self.status_message = Some(message);
+                } else {
+                    self.status_message = Some(format!("Recipe {name} finished"));
+                }
                 cx.notify();
             }
             crate::PendingKind::ApplySnapshot {
@@ -2344,6 +2410,19 @@ impl GraphMatrixApp {
     pub(crate) fn run_import(&mut self, path: &str, cx: &mut Context<Self>) {
         match self.rpc("import.preview", json!({ "path": path })) {
             Ok(preview) => {
+                let format = preview
+                    .get("format")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_lowercase();
+                if format == "netcdf"
+                    || (preview.get("variables").is_some() && preview.get("columns").is_none())
+                {
+                    self.open_netcdf_import(path, preview);
+                    self.status_message = Some(format!("Map NetCDF dataset · {path}"));
+                    cx.notify();
+                    return;
+                }
                 let columns: Vec<String> = preview
                     .get("columns")
                     .and_then(Value::as_array)
@@ -3227,20 +3306,94 @@ impl GraphMatrixApp {
             .get(col_idx)
             .map(|c| c.letter.clone())
             .unwrap_or_else(|| "B".into());
+        let active_col = self.snapshot.worksheet.columns.get(col_idx).cloned();
+        let auto_recalculate = active_col
+            .as_ref()
+            .map(|c| c.auto_recalculate)
+            .unwrap_or(true);
+        let missing_policy = active_col
+            .as_ref()
+            .map(|c| c.missing_policy.clone())
+            .filter(|p| !p.trim().is_empty())
+            .unwrap_or_else(|| "propagate".into());
+        let column_name = active_col
+            .as_ref()
+            .map(|c| c.name.clone())
+            .unwrap_or_else(|| col_letter.clone());
         // Ask the bridge first (it evaluates with numpy); fall back to the
         // built-in evaluator for demo mode and bridge failures.
         let mut values: Option<Vec<f64>> = None;
         let mut bridge_error: Option<String> = None;
+        let mut formula_state = String::new();
+        let mut formula_error = String::new();
+        let mut formula_cycle: Vec<String> = Vec::new();
+        let mut formula_ms = 0.0;
         match self.rpc(
             "worksheet.formula",
-            json!({ "formula": expr, "column": col_letter, "sheet": format!("{}/{}", self.snapshot.worksheet.book, sheet_name) }),
+            json!({
+                "formula": expr,
+                "column": col_letter,
+                "column_name": column_name,
+                "sheet": format!("{}/{}", self.snapshot.worksheet.book, sheet_name),
+                "anchor_row": 1,
+                "auto_recalculate": auto_recalculate,
+                "missing_policy": missing_policy,
+            }),
         ) {
             Ok(result) => {
                 if let Some(arr) = result.get("values").and_then(Value::as_array) {
-                    let parsed: Vec<f64> = arr.iter().filter_map(|v| v.as_f64()).collect();
+                    let parsed: Vec<f64> =
+                        arr.iter().map(|v| v.as_f64().unwrap_or(f64::NAN)).collect();
                     if !parsed.is_empty() {
                         values = Some(parsed);
                     }
+                }
+                formula_state = result
+                    .get("state")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                formula_error = result
+                    .get("error")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                formula_cycle = result
+                    .get("cycle")
+                    .and_then(Value::as_array)
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|v| v.as_str().map(str::to_string))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                formula_ms = result.get("ms").and_then(Value::as_f64).unwrap_or(0.0);
+                if formula_state == "cycle" || formula_state == "error" {
+                    self.snapshot.worksheet.formula_state = formula_state.clone();
+                    self.snapshot.worksheet.formula_error = if formula_error.is_empty() {
+                        "Formula error".into()
+                    } else {
+                        formula_error.clone()
+                    };
+                    self.snapshot.worksheet.formula_cycle = formula_cycle.clone();
+                    self.snapshot.worksheet.formula_ms = formula_ms;
+                    if let Some(col) = self.snapshot.worksheet.columns.get_mut(col_idx) {
+                        col.formula_state = formula_state.clone();
+                        col.formula_error = self.snapshot.worksheet.formula_error.clone();
+                        col.formula_cycle = formula_cycle.clone();
+                    }
+                    self.refresh_snapshot_from_bridge(cx);
+                    let msg = if formula_state == "cycle" {
+                        format!(
+                            "Cycle detected — {}. Formula not applied; last valid values kept.",
+                            formula_cycle.join(" → ")
+                        )
+                    } else {
+                        format!("Formula error: {formula_error}")
+                    };
+                    self.status_message = Some(msg);
+                    cx.notify();
+                    return;
                 }
             }
             Err(err) => bridge_error = Some(err),
@@ -3282,6 +3435,26 @@ impl GraphMatrixApp {
             col.formula = expr.clone();
         }
         self.snapshot.worksheet.formula_text = expr.clone();
+        if !formula_state.is_empty() {
+            self.snapshot.worksheet.formula_state = formula_state.clone();
+            self.snapshot.worksheet.formula_error = formula_error.clone();
+            self.snapshot.worksheet.formula_cycle = formula_cycle.clone();
+            self.snapshot.worksheet.formula_ms = formula_ms;
+            if let Some(col) = self.snapshot.worksheet.columns.get_mut(col_idx) {
+                col.formula_state = formula_state.clone();
+                col.formula_error = formula_error.clone();
+                col.formula_cycle = formula_cycle.clone();
+            }
+        } else {
+            self.snapshot.worksheet.formula_state = "valid".into();
+            self.snapshot.worksheet.formula_error.clear();
+            self.snapshot.worksheet.formula_cycle.clear();
+            if let Some(col) = self.snapshot.worksheet.columns.get_mut(col_idx) {
+                col.formula_state = "valid".into();
+                col.formula_error.clear();
+                col.formula_cycle.clear();
+            }
+        }
         self.snapshot.worksheet.column_props.formula_display =
             format!("= {}", expr.trim_start_matches('='));
         self.snapshot.worksheet.column_props.name = col_name;
@@ -3750,6 +3923,16 @@ impl GraphMatrixApp {
                 "selected_columns": [],
             }),
         );
+        if self.snapshot.worksheet.linked && self.bridge.is_some() {
+            let _ = self.rpc(
+                "selection.set_rows",
+                json!({
+                    "sheet": sheet_label,
+                    "row_start": selected.row_start,
+                    "row_end": selected.row_end,
+                }),
+            );
+        }
         self.refresh_linked_selection_snapshot(cx);
         self.status_message = Some(format!("Row {row} selected"));
         cx.notify();
@@ -6276,6 +6459,7 @@ impl GraphMatrixApp {
                     .filter(|opt| field_name(opt) != x_name)
                     .collect()
             }
+            "Z column" => numeric_options(self),
             "Detect" if self.analysis_tool == "deconv" => {
                 vec!["Gaussian".into(), "Lorentzian".into()]
             }
@@ -6296,6 +6480,9 @@ impl GraphMatrixApp {
                 "Savitzky–Golay (11, 3)".into(),
                 "Moving average · 5".into(),
             ],
+            "Model" if self.analysis_tool == "surface_fit" => {
+                vec!["Gaussian + plane".into()]
+            }
             "Model" => crate::actions::NLS_MODELS
                 .iter()
                 .map(|s| s.to_string())

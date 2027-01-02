@@ -5,6 +5,16 @@
 //! sub/superscripts and simple operators.
 
 /// Render `$...$` math spans to unicode; text outside `$` is kept verbatim.
+/// Render an axis tick label: plain strings keep their spacing while
+/// superscript/subscript tokens use the lightweight math renderer.
+pub fn render_tick_label(input: &str) -> String {
+    if input.contains('^') || input.contains('_') || input.contains('\\') || input.contains('$') {
+        render_math(&format!("${input}$"))
+    } else {
+        input.to_string()
+    }
+}
+
 pub fn render_math(input: &str) -> String {
     if !input.contains('$') {
         return input.to_string();

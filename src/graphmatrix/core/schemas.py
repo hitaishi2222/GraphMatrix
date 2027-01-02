@@ -9,7 +9,6 @@ from __future__ import annotations
 
 from typing import Any
 
-from .analysis.signal import operations as signal_operations
 from .bands import Y_MODES
 from .journals import JOURNAL_PRESETS, journal_names
 from .model import (
@@ -38,6 +37,7 @@ ANALYSIS_TOOL_IDS: tuple[str, ...] = (
     "smooth",
     "anova",
     "batch",
+    "surface_fit",
 )
 
 #: Loss functions accepted by nonlinear least squares.
@@ -95,6 +95,8 @@ def analysis_tool_choices(tool_id: str) -> list[str]:
     if tool_id == "peaks":
         return ["Prominence & width", "Gaussian", "Lorentzian", "pseudo-Voigt"]
     if tool_id in ("smooth", "signals"):
+        from .analysis.signal import operations as signal_operations
+
         return signal_operations()
     if tool_id == "deconv":
         return list(DECONV_KINDS)
@@ -106,6 +108,10 @@ def analysis_tool_choices(tool_id: str) -> list[str]:
         return list(HISTOGRAM_BIN_MODES)
     if tool_id == "batch":
         return list(BATCH_SCOPES)
+    if tool_id == "surface_fit":
+        from .analysis.surface import SURFACE_MODELS
+
+        return list(SURFACE_MODELS)
     return []
 
 
@@ -188,6 +194,35 @@ def analysis_tool_inputs(
                 "choices": list(NLS_LOSS_FUNCTIONS),
             },
         ]
+    elif tool_id == "surface_fit":
+        inputs += [
+            {
+                "id": "z",
+                "label": "Z column",
+                "type": "column",
+                "default": "Z",
+            },
+            {
+                "id": "model",
+                "label": "Fit model",
+                "type": "select",
+                "default": "Gaussian + plane",
+                "choices": choices,
+            },
+            {
+                "id": "grid_n",
+                "label": "Grid points",
+                "type": "integer",
+                "default": 21,
+            },
+            {
+                "id": "confidence",
+                "label": "Confidence",
+                "type": "number",
+                "default": 0.95,
+            },
+        ]
+        help_text = "Fit a Gaussian peak plus tilted plane to X/Y/Z data with 95% CI."
     return inputs, choices, help_text
 
 
@@ -237,6 +272,8 @@ def plot_capabilities() -> dict[str, Any]:
                     "contour": "Contour",
                     "3d scatter": "3D scatter",
                     "3d surface": "3D surface",
+                    "box": "Box + points",
+                    "violin": "Violin",
                 }.get(style.value, style.value),
             }
             for style in PlotStyle
@@ -252,6 +289,15 @@ def plot_capabilities() -> dict[str, Any]:
         "symbols": list(SYMBOLS),
         "tick_directions": list(TICK_DIRECTIONS),
         "y_modes": list(Y_MODES),
+        "grouped_styles": ["box", "violin"],
+        "grouped_palettes": ["colorblind-8"],
+        "grouped_tests": ["welch_holm"],
+        "missing_group_policies": ["omit_report", "include"],
+        "matrix_styles": ["heatmap", "contour", "3d surface", "3d scatter"],
+        "matrix_interpolations": ["none", "nearest", "bilinear"],
+        "matrix_origins": ["lower", "upper"],
+        "surface_models": ["Gaussian + plane"],
+        "composition_templates": ["1x1", "1x2", "2x2", "l-inset"],
         "journal_sizes": {
             name: {
                 "width_mm": settings["width_mm"],
@@ -265,10 +311,12 @@ def plot_capabilities() -> dict[str, Any]:
 
 def project_rules() -> dict[str, Any]:
     """Stable project-format rules shared by validation and migrations."""
+    from .model.migrations import MIN_SUPPORTED_VERSION
+
     return {
         "format": FORMAT,
         "format_version": FORMAT_VERSION,
-        "readable_versions": [1, 2, 3],
+        "readable_versions": list(range(MIN_SUPPORTED_VERSION, FORMAT_VERSION + 1)),
         "write_version": FORMAT_VERSION,
         "manifest": "project.json",
         "arrays_prefix": "arrays/",
@@ -284,12 +332,16 @@ def formula_schema() -> dict[str, Any]:
         "functions": sorted(formula_functions()),
         "constants": ["pi", "e", "nan"],
         "supports_absolute_a1": True,
+        "supports_relative_a1": True,
+        "missing_policies": ["propagate", "zero"],
         "arbitrary_python": False,
     }
 
 
 def core_schemas() -> dict[str, Any]:
     """Return the complete core-owned schema bundle."""
+    from .dates import DATE_FORMATS
+
     return {
         "analysis_tools": list(ANALYSIS_TOOL_IDS),
         "analysis_choices": {
@@ -298,6 +350,7 @@ def core_schemas() -> dict[str, Any]:
         "plots": plot_capabilities(),
         "project": project_rules(),
         "formula": formula_schema(),
+        "date_formats": list(DATE_FORMATS),
     }
 
 

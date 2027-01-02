@@ -5,7 +5,8 @@
 - ``.csv``/``.tsv``/``.txt``/``.dat`` → delimited text
 - ``.xlsx``/``.xlsm`` → Excel
 - ``.parquet`` → Parquet
-- ``.h5``/``.hdf5``/``.nc`` → HDF5/NetCDF-4 (best effort)
+- ``.nc`` → NetCDF (xarray optional; h5py/scipy fallback), matrix or long table
+- ``.h5``/``.hdf5`` → HDF5 (best effort)
 - ``.opj``/``.opju``/``.ogw``/``.ogg``/``.ogm`` → OriginLab projects
 
 Register additional handlers with ``register_importer`` (plugins use this).
@@ -48,9 +49,16 @@ def _register_builtins() -> None:
     _SHEET_READERS[".parquet"] = parquet_io.read_sheet
     _BOOK_READERS[".xlsx"] = excel_io.read_workbook
     _BOOK_READERS[".xlsm"] = excel_io.read_workbook
-    register_importer([".h5", ".hdf5", ".nc"], _read_hdf5)
+    register_importer([".h5", ".hdf5"], _read_hdf5)
+    _BOOK_READERS[".nc"] = _read_netcdf_workbook
     for extension in origin_io.ORIGIN_EXTENSIONS:
         _BOOK_READERS[extension] = origin_io.read_workbook
+
+
+def _read_netcdf_workbook(path: Path) -> Workbook:
+    from ..matrix import load_netcdf_workbook
+
+    return load_netcdf_workbook(path)
 
 
 def _read_hdf5(path: Path) -> Worksheet:
@@ -151,6 +159,10 @@ def import_file(path: str | Path, **options) -> Workbook:
     ext = path.suffix.lower()
     if ext in _UNSUPPORTED:
         raise ImportError_(_UNSUPPORTED[ext])
+    if ext == ".nc":
+        from ..matrix import load_netcdf_workbook
+
+        return load_netcdf_workbook(path, options)
     if ext in _BOOK_READERS:
         if ext in (".xlsx", ".xlsm"):
             from . import excel_io

@@ -42,6 +42,8 @@ MUTATION_PREFIXES: tuple[str, ...] = (
     "drawing.",
     "worksheet.",
     "workbook.",
+    "selection.",
+    "recipe.",
     "analysis.add_columns",
     "analysis.plot_curve",
     "analysis.annotate",
@@ -84,6 +86,9 @@ READ_ONLY_METHODS: frozenset[str] = frozenset(
         "task.status",
         "task.cancel",
         "task.list",
+        "recipe.list",
+        "recipe.validate",
+        "diagnostics.memory",
     }
 )
 
@@ -112,6 +117,7 @@ ASYNC_METHODS: frozenset[str] = frozenset(
         "macro.run",
         "template.apply",
         "live.start",
+        "recipe.run",
     }
 )
 
@@ -133,6 +139,8 @@ REQUIRED_PARAMS: dict[str, tuple[str, ...]] = {
     "live.start": ("source",),
     "task.status": ("task_id",),
     "task.cancel": ("task_id",),
+    "recipe.save": ("recipe",),
+    "recipe.delete": ("name",),
 }
 
 

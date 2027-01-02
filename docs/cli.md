@@ -92,6 +92,23 @@ headless Agg backend:
 
 `doctor` exits non-zero if a required module or the native UI binary is missing.
 
+## Reproducible recipes
+
+Run a saved recipe document against a project file:
+
+```bash
+graphmatrix pipeline run recipes/damped_fit.json --project project.rsproj \
+  --sheet Book1/Sheet1 --x X --y Signal --apply
+```
+
+`--apply` adds result curves as worksheet columns and saves the project in
+place (or to `--out PATH`); without it the run is read-only. Validation runs
+first and reports schema/data errors. `--json` prints a machine-readable
+summary with step count, outputs and added columns. Recipe steps support
+`linear`/`regression`, `fit`, `peaks`, `descriptive`, `slope`, `surface_fit`,
+`signal` and `deconvolution`. Recipes can be saved from the GUI, Python API,
+or MCP (`live_save_recipe`).
+
 ## Pipelines
 
 A pipeline is a YAML mapping. Top-level keys:

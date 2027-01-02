@@ -60,6 +60,13 @@ class Column:
         dtype: Any = None,
         decimal: int | None = None,
         mask: Sequence[bool] | NDArray[Any] | None = None,
+        timezone: str = "",
+        date_format: str = "",
+        date_locale: str = "",
+        formula_auto: bool = True,
+        formula_anchor_row: int = 1,
+        missing_policy: str = "propagate",
+        formula_last_valid: str = "",
     ) -> None:
         self.name = name
         self.col_type = ColumnType(col_type)
@@ -67,6 +74,15 @@ class Column:
         self.comment = comment
         self.formula = formula
         self.decimal = decimal
+        self.timezone = str(timezone or "")
+        self.date_format = str(date_format or "")
+        self.date_locale = str(date_locale or "")
+        self.formula_auto = bool(formula_auto)
+        self.formula_anchor_row = max(1, int(formula_anchor_row or 1))
+        self.missing_policy = (
+            "zero" if str(missing_policy or "").lower() == "zero" else "propagate"
+        )
+        self.formula_last_valid = str(formula_last_valid or "")
         self._data: NDArray[Any] = _to_array(data, dtype)
         self._mask: NDArray[np.bool_] | None = (
             np.asarray(mask, dtype=bool) if mask is not None else None
@@ -219,27 +235,55 @@ class Column:
             "comment": self.comment,
             "formula": self.formula,
             "dtype": str(self._data.dtype),
+            "timezone": self.timezone,
+            "date_format": self.date_format,
+            "date_locale": self.date_locale,
+            "formula_auto": bool(self.formula_auto),
+            "formula_anchor_row": int(self.formula_anchor_row),
+            "missing_policy": self.missing_policy,
         }
+        if self.formula_last_valid:
+            payload["formula_last_valid"] = self.formula_last_valid
         if self.decimal is not None:
             payload["decimal"] = self.decimal
         if include_data:
-            payload["data"] = self._data.tolist()
+            if self._data.dtype.kind == "M":
+                payload["data"] = [
+                    None if np.isnat(value) else str(np.datetime_as_string(value))
+                    for value in self._data
+                ]
+            else:
+                payload["data"] = self._data.tolist()
             if self._mask is not None:
                 payload["mask"] = self._mask.tolist()
         return payload
 
     @classmethod
     def from_dict(cls, payload: dict[str, Any]) -> Column:
+        raw_data = payload.get("data", [])
+        dtype = payload.get("dtype")
+        if isinstance(dtype, str) and dtype.startswith("datetime64"):
+            raw_data = [
+                "NaT" if value is None or value == "" else str(value)
+                for value in (raw_data or [])
+            ]
         return cls(
             payload["name"],
             payload.get("col_type", ColumnType.Y),
-            payload.get("data", []),
+            raw_data,
             units=payload.get("units", ""),
             comment=payload.get("comment", ""),
             formula=payload.get("formula", ""),
-            dtype=payload.get("dtype"),
+            dtype=dtype,
             decimal=payload.get("decimal"),
             mask=payload.get("mask"),
+            timezone=payload.get("timezone", ""),
+            date_format=payload.get("date_format", ""),
+            date_locale=payload.get("date_locale", ""),
+            formula_auto=bool(payload.get("formula_auto", True)),
+            formula_anchor_row=int(payload.get("formula_anchor_row", 1) or 1),
+            missing_policy=payload.get("missing_policy", "propagate"),
+            formula_last_valid=payload.get("formula_last_valid", ""),
         )
 
     def __repr__(self) -> str:  # pragma: no cover - cosmetic

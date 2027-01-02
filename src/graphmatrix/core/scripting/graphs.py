@@ -174,8 +174,12 @@ def _column_type(value: str | ColumnType) -> ColumnType:
 
 
 def _plot_style(value: str | PlotStyle) -> PlotStyle:
+    raw = str(getattr(value, "value", value) or "").strip()
+    alias = raw.lower()
+    if alias in ("box + points", "box+points", "box-points"):
+        raw = "box"
     try:
-        return PlotStyle(value)
+        return PlotStyle(raw)
     except ValueError as exc:
         raise GraphToolError(
             f"unknown plot style {value!r} (have: {', '.join(PLOT_STYLES)})"
@@ -206,6 +210,54 @@ def _panel_count(
     return 1
 
 
+_PLOT_BOOL_OPTIONS = {
+    "show_points",
+    "show_n",
+    "show_outliers",
+    "significance",
+    "show_stats_table",
+    "equal_aspect",
+    "show_colorbar",
+    "mask_hatch",
+    "fit_surface",
+    "show_ci",
+    "residual_colors",
+}
+_PLOT_FLOAT_OPTIONS = {"whisker", "box_opacity", "surface_opacity"}
+_PLOT_TEXT_OPTIONS = {
+    "group",
+    "missing_groups",
+    "stats_test",
+    "palette",
+    "interpolation",
+    "origin",
+    "fit_model",
+}
+
+
+def _apply_plot_options(spec: PlotSpec, options: dict[str, Any]) -> None:
+    """Apply v0.2.0 grouped/matrix/3D option fields to a PlotSpec."""
+    for key, value in options.items():
+        if value is None:
+            continue
+        if key in _PLOT_BOOL_OPTIONS:
+            setattr(spec, key, _as_bool(key, value))
+        elif key in _PLOT_FLOAT_OPTIONS:
+            setattr(spec, key, _as_float(key, value))
+        elif key in _PLOT_TEXT_OPTIONS:
+            setattr(spec, key, str(value))
+        else:
+            raise GraphToolError(f"unknown plot option {key!r}")
+
+
+def _matrix_source(sheet: Worksheet | None) -> bool:
+    return bool(
+        sheet is not None
+        and getattr(sheet, "kind", "table") == "matrix"
+        and getattr(sheet, "matrix", None) is not None
+    )
+
+
 # ------------------------------------------------------------- description
 
 
@@ -229,6 +281,10 @@ def describe_project(
                     "rows": len(col),
                     "units": col.units,
                     "comment": col.comment,
+                    "formula": getattr(col, "formula", ""),
+                    "timezone": getattr(col, "timezone", ""),
+                    "date_format": getattr(col, "date_format", ""),
+                    "date_locale": getattr(col, "date_locale", ""),
                 }
                 for col in sheet.columns
             ]
@@ -239,6 +295,19 @@ def describe_project(
                     "name": sheet.name,
                     "label": f"{book.name}/{sheet.name}",
                     "rows": sheet.num_rows,
+                    "kind": getattr(sheet, "kind", "table"),
+                    "matrix": (
+                        {
+                            "rows": sheet.matrix.rows,
+                            "cols": sheet.matrix.cols,
+                            "x_name": sheet.matrix.x_name,
+                            "y_name": sheet.matrix.y_name,
+                            "value_name": sheet.matrix.value_name,
+                            "masked_count": sheet.matrix.masked_count,
+                        }
+                        if getattr(sheet, "matrix", None) is not None
+                        else None
+                    ),
                     "columns": columns,
                     "x_columns": x_cols,
                     "y_columns": y_cols,
@@ -291,6 +360,13 @@ def describe_project(
                     },
                     "x_tick_labels": list(layer.x_tick_labels),
                     "y_tick_labels": list(layer.y_tick_labels),
+                    "x_timezone": getattr(layer, "x_timezone", ""),
+                    "x_date_format": getattr(layer, "x_date_format", ""),
+                    "x_date_locale": getattr(layer, "x_date_locale", ""),
+                    "x_tick_locator": getattr(layer, "x_tick_locator", "auto"),
+                    "missing_date_policy": getattr(
+                        layer, "missing_date_policy", "skip_report"
+                    ),
                     "plots": [
                         {
                             "source": spec.source,
@@ -306,6 +382,17 @@ def describe_project(
                             "edge_color": spec.edge_color,
                             "hatch": spec.hatch,
                             "hidden": spec.hidden,
+                            "group": getattr(spec, "group", ""),
+                            "missing_groups": getattr(
+                                spec, "missing_groups", "omit_report"
+                            ),
+                            "stats_test": getattr(spec, "stats_test", "welch_holm"),
+                            "fit_surface": bool(getattr(spec, "fit_surface", False)),
+                            "fit_model": getattr(spec, "fit_model", ""),
+                            "interpolation": getattr(spec, "interpolation", "none"),
+                            "origin": getattr(spec, "origin", "lower"),
+                            "equal_aspect": bool(getattr(spec, "equal_aspect", True)),
+                            "show_colorbar": bool(getattr(spec, "show_colorbar", True)),
                         }
                         for spec in layer.plots
                     ],
@@ -331,6 +418,9 @@ def describe_project(
                     for i, ann in enumerate(graph.annotations)
                 ],
                 "drawings": len((graph.layout or {}).get("drawings", [])),
+                "insets": [inset.to_dict() for inset in getattr(graph, "insets", [])],
+                "composition": dict(getattr(graph, "composition", {}) or {}),
+                "show_panel_labels": bool(getattr(graph, "show_panel_labels", False)),
             }
         )
 
@@ -347,6 +437,17 @@ def describe_project(
             "y_modes": list(Y_MODES),
             "tick_directions": list(TICK_DIRECTIONS),
             "journal_presets": journal_names(),
+            "selection": True,
+            "formulas": True,
+            "recipes": True,
+            "grouped_plots": True,
+            "matrix": True,
+            "netcdf": True,
+            "dates": True,
+            "composition": True,
+            "surface_fit": True,
+            "composition_templates": ["1x1", "1x2", "2x2", "l-inset"],
+            "grouped_styles": ["box", "violin"],
             "digitize": (
                 "digitize_into_project / live_digitize: image_path plus "
                 "x_anchors/y_anchors as [[pixel, value], [pixel, value]] "
@@ -393,6 +494,7 @@ def create_graph(
     edge_color: str = "",
     edge_width: float = 0.0,
     hatch: str = "",
+    **plot_options: Any,
 ) -> dict[str, Any]:
     """Create a graph of any template, optionally with its first plot.
 
@@ -433,10 +535,22 @@ def create_graph(
             sheet = resolved_sheet
             if sheet is None:
                 raise GraphToolError(f"no worksheet {source!r}")
-            if sheet.column(x) is None:
-                raise GraphToolError(f"no column {x!r} in {source!r}")
-            if sheet.column(y) is None:
-                raise GraphToolError(f"no column {y!r} in {source!r}")
+            matrix_style = plot_style.value in (
+                "heatmap",
+                "contour",
+                "3d surface",
+                "3d scatter",
+            ) and _matrix_source(sheet)
+            if not matrix_style:
+                if sheet.column(x) is None:
+                    raise GraphToolError(f"no column {x!r} in {source!r}")
+                if sheet.column(y) is None:
+                    raise GraphToolError(f"no column {y!r} in {source!r}")
+                group_name = str(plot_options.get("group", "") or "")
+                if group_name and sheet.column(group_name) is None:
+                    raise GraphToolError(
+                        f"no group column {group_name!r} in {source!r}"
+                    )
         yerr_name = yerr.strip() or None
         xerr_name = xerr.strip() or None
         if strict and plot_style is PlotStyle.ERRORBAR:
@@ -480,6 +594,7 @@ def create_graph(
             edge_width=max(0.0, float(edge_width or 0.0)),
             hatch=str(hatch or ""),
         )
+        _apply_plot_options(spec, plot_options)
         targets = graph.layers if replicate else graph.layers[:1]
         for layer in targets:
             layer.add_plot(copy.deepcopy(spec))
@@ -525,6 +640,7 @@ def add_plot(
     edge_color: str = "",
     edge_width: float = 0.0,
     hatch: str = "",
+    **plot_options: Any,
 ) -> dict[str, Any]:
     """Add one series to a panel of an existing graph.
 
@@ -558,10 +674,20 @@ def add_plot(
         sheet = resolved_sheet
         if sheet is None:
             raise GraphToolError(f"no worksheet {source!r}")
-        if sheet.column(x) is None:
-            raise GraphToolError(f"no column {x!r} in {source!r}")
-        if sheet.column(y) is None:
-            raise GraphToolError(f"no column {y!r} in {source!r}")
+        matrix_style = plot_style.value in (
+            "heatmap",
+            "contour",
+            "3d surface",
+            "3d scatter",
+        ) and _matrix_source(sheet)
+        if not matrix_style:
+            if sheet.column(x) is None:
+                raise GraphToolError(f"no column {x!r} in {source!r}")
+            if sheet.column(y) is None:
+                raise GraphToolError(f"no column {y!r} in {source!r}")
+            group_name = str(plot_options.get("group", "") or "")
+            if group_name and sheet.column(group_name) is None:
+                raise GraphToolError(f"no group column {group_name!r} in {source!r}")
         if plot_style is PlotStyle.ERRORBAR:
             from ..model import ColumnType
 
@@ -616,6 +742,7 @@ def add_plot(
         edge_width=edge_width,
         hatch=str(hatch or ""),
     )
+    _apply_plot_options(spec, plot_options)
     _push(commands, AddPlotCommand(graph, layer, spec))
     graph.sync_layout()
     if graph.graph_type == GraphType.GRID:
@@ -955,6 +1082,11 @@ GRAPH_PROPERTIES = (
     "legend_border",
     "legend_bg_opacity",
     "legend_order",
+    "show_panel_labels",
+    "composition_template",
+    "snap_mm",
+    "show_guides",
+    "clip_inset",
 )
 
 #: Graph fields stored in ``Graph.layout`` (GPUI/export geometry overrides).
@@ -1017,6 +1149,11 @@ PANEL_PROPERTIES = (
     "legend_anchor",
     "legend_x",
     "legend_y",
+    "x_timezone",
+    "x_date_format",
+    "x_date_locale",
+    "x_tick_locator",
+    "missing_date_policy",
 )
 
 _BOOLS = {
@@ -1040,6 +1177,9 @@ _BOOL_KEYS = {
     "show_title",
     "show_subtitle",
     "legend_border",
+    "show_panel_labels",
+    "show_guides",
+    "clip_inset",
 }
 _INT_KEYS = {
     "layout_rows",
@@ -1078,6 +1218,7 @@ _FLOAT_KEYS = {
     "legend_x",
     "legend_y",
     "legend_bg_opacity",
+    "snap_mm",
 }
 _TEXT_KEYS = {
     "title",
@@ -1093,6 +1234,12 @@ _TEXT_KEYS = {
     "title_font",
     "subtitle_font",
     "legend_anchor",
+    "composition_template",
+    "x_timezone",
+    "x_date_format",
+    "x_date_locale",
+    "x_tick_locator",
+    "missing_date_policy",
 }
 _COLOR_KEYS = {"title_color", "label_color", "axis_color"}
 
@@ -1196,6 +1343,16 @@ def _coerce(key: str, value: Any) -> Any:
         if result < 1:
             raise GraphToolError(f"{key} must be >= 1")
         return result
+    if key == "x_tick_locator":
+        locator = str(value or "auto").strip().lower()
+        if locator not in ("auto", "days", "weeks", "months"):
+            raise GraphToolError("x_tick_locator must be auto, days, weeks or months")
+        return locator
+    if key == "missing_date_policy":
+        policy = str(value or "skip_report").strip().lower()
+        if policy not in ("skip_report", "gap", "zero"):
+            raise GraphToolError("missing_date_policy must be skip_report, gap or zero")
+        return policy
     if key == "legend_anchor":
         anchor = str(value or "auto").strip().lower()
         if anchor not in (
@@ -1324,7 +1481,20 @@ def set_property(
         )
         return {"graph": graph.name, "property": key, "value": coerced}
 
-    if key == "journal_preset":
+    if key in (
+        "composition_template",
+        "snap_mm",
+        "show_guides",
+        "clip_inset",
+    ):
+        composition = dict(getattr(graph, "composition", {}) or {})
+        comp_key = "template" if key == "composition_template" else key
+        composition[comp_key] = coerced
+        _push(
+            commands,
+            SetAttributesCommand(graph, f"Set {key}", composition=composition),
+        )
+    elif key == "journal_preset":
         _push(commands, ApplyJournalPresetCommand(graph, coerced))
     elif key in LAYOUT_PROPERTIES:
         layout = dict(getattr(graph, "layout", {}) or {})
@@ -1547,6 +1717,42 @@ def trim_empty_grid(
     return {"graph": graph.name, "grid": [graph.layout_rows, graph.layout_cols]}
 
 
+def memory_stats(
+    project: Project, commands: CommandStack | None = None
+) -> dict[str, Any]:
+    """Lightweight memory/cache diagnostics mirroring the bridge payload."""
+    rss_kb = 0
+    try:
+        with open("/proc/self/status", encoding="utf-8") as handle:
+            for line in handle:
+                if line.startswith("VmRSS:"):
+                    rss_kb = int(line.split()[1])
+                    break
+    except OSError:
+        try:
+            import resource
+
+            rss_kb = int(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
+        except Exception:  # noqa: BLE001
+            rss_kb = 0
+    timeline_len = 0
+    if commands is not None:
+        try:
+            timeline_len = len(commands.timeline)
+        except Exception:  # noqa: BLE001
+            timeline_len = 0
+    return {
+        "rss_bytes": int(rss_kb * 1024),
+        "rss_mb": round(rss_kb / 1024.0, 2),
+        "snapshot_history": timeline_len,
+        "analysis_history": 0,
+        "graphs": len(getattr(project, "graphs", []) or []),
+        "sheets": sum(
+            len(book.sheets) for book in getattr(project, "workbooks", []) or []
+        ),
+    }
+
+
 # ------------------------------------------------------------------ export
 
 
@@ -1694,6 +1900,7 @@ __all__ = [
     "describe_project",
     "digitize_into_project",
     "export_graphs",
+    "memory_stats",
     "set_graph_type",
     "set_property",
 ]

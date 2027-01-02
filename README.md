@@ -17,9 +17,49 @@ owns the project model, analysis, project I/O, and publication export; the Rust
 application owns rendering, direct-manipulation figure editing, and per-frame
 interaction. There is no Qt/PySide6 frontend.
 
-> **Status:** 0.1.2 beta. Release 0.1.2 is the everyday-beta baseline; interfaces,
-> project files, and UI behavior may still change. Back up important projects and
-> report issues with the details requested in the issue templates.
+> **Status:** 0.2.0 beta ("Scientific workflow depth"). Release 0.2.0 adds shared
+> canvas range selection, auto-recalculating column formulas, reproducible
+> multi-step recipes, grouped statistical plots, figure composition/insets,
+> matrix/NetCDF data, date/time-aware axes and 3-D surface fitting, with lower
+> idle memory and published memory budgets. Interfaces, project files, and UI
+> behavior may still change. Back up important projects and report issues with
+> the details requested in the issue templates.
+
+## What's new in 0.2.0
+
+- **Canvas range selection** — drag a range on a graph (Range tool) or select
+  worksheet rows; linked graphs and the worksheet highlight the exact same
+  stable source rows (`source_row` IDs). Fit, slope, and descriptive statistics
+  run on those rows and commit as one undoable operation.
+- **Auto-recalculating column formulas** — dependency graph + cycle detection
+  (keeps last valid values dimmed with Revert), deterministic missing-data
+  policy, relative/absolute A1 references broadcast from the entry row, and one
+  evaluator shared by GUI, Python API, CLI, and MCP.
+- **Reproducible recipes** — ordered multi-step recipe editor/runner with
+  validation before run, batch over sheets, progress/cancel, and provenance
+  persisted in the project. Run with
+  `graphmatrix pipeline run recipes/damped_fit.json --project project.rsproj`.
+- **Grouped statistical plots** — box and violin plots grouped by a column with
+  individual points, n per group, outliers, Welch t-tests with Holm correction,
+  significance brackets, optional stats table, and publication export.
+- **Figure composition and insets** — compose existing graphs into 1×1/1×2/2×2
+  or L-shape + linked inset templates; nested axes views are draggable/resizable
+  in mm, share or override scales, and render identically in preview, SVG and
+  matplotlib export.
+- **Matrix/raster data and NetCDF** — optional `xarray` extra (with h5py/scipy
+  fallback) imports true-coordinate matrices with `_FillValue` masking, counts
+  masked cells, preserves metadata and coordinates, and feeds heatmap, contour,
+  and 3-D surface plots with colorbars.
+- **Date/time-aware axes** — Date columns carry durable ISO + IANA timezone
+  metadata, missing-date reporting, weekly/daily tick locators, and
+  wall-clock ↔ epoch range selection; exports remain timezone-stable.
+- **3-D surface fit and parity** — Gaussian + plane surface fitting with
+  parameter uncertainty / 95% CI, residual coloring, orthographic camera parity
+  across native preview, native SVG, and matplotlib export (fixture 3D-04).
+- **Memory and diagnostics** — lazy heavy imports, bounded snapshot history,
+  repeatable memory benchmark (`scripts/benchmark_memory.py`), published
+  budgets (`contracts/memory_budgets.json`), and RSS diagnostics via
+  `diagnostics.memory` / `live_memory_stats`.
 
 ## Screenshots
 
@@ -160,8 +200,8 @@ graphmatrix
 2. Edit worksheets, add graphs, fit and analyze data, then export figures from
    the native figure exporter.
 3. Save `.rsproj` projects with **File → Save**. Projects use a versioned zip
-   archive (format version 3) with `project.json` and `arrays/*.npy` binary
-   column data.
+   archive (format version 4; v1–v3 open and migrate) with `project.json` and
+   `arrays/*.npy` binary column/matrix data.
 
 ## Layout
 
@@ -199,40 +239,64 @@ errors. All mutations go through the bridge contract and project revisions.
 
 - **Worksheets** — typed columns (`X`, `Y`, `YErr`, `XErr`, `Z`, `Label`,
   `Group`, `Date`, `Text`, `Disregard`), units, comments, masks, decimal
-  formatting, formulas (restricted numpy expression evaluator), fill with
-  values, inline editing, keyboard navigation, cell-range copy/cut/paste,
-  column reorder, row/column insert/delete, and linked brushing with figures.
+  formatting, auto-recalculating formulas (restricted numpy evaluator,
+  dependency graph, cycle detection, missing-data policy, relative A1
+  broadcasting), stable source-row IDs, fill with values, inline editing,
+  keyboard navigation, cell-range copy/cut/paste, column reorder, row/column
+  insert/delete, linked brushing and shared range selection, and matrix/raster
+  sheets (true coordinates, missing mask, metadata).
+- **Range selection** — Range tool on figures + worksheet selection share one
+  selection model: linked highlights, X/Y range summary, exact-row fit, slope,
+  statistics, copy, and one-step undoable result application.
 - **Import/export** — CSV/TSV/TXT/DAT with preview options, Excel
-  (`.xlsx`/`.xlsm`), Parquet, HDF5/NetCDF (with `h5py`), and Origin projects
-  (`.opj`, `.opju`, `.ogw`, `.ogg`, `.ogm`, plus Unicode/window variants).
-  Worksheets export to CSV.
-- **Graphs** — 12 plot styles: line, scatter, line+symbol, bar, area, step,
-  error bar, colour-mapped scatter, heatmap, contour, 3D scatter, and 3D
-  surface; dashed/dotted line styles, markers, reference lines, annotations,
-  drawings, legends, dual Y axes, log scales, limits, minor ticks, tick
-  direction, axis visibility, normalized Y mode, plot themes, and journal
-  presets.
-- **Graph layouts** — Simple, Stack, Stacked line, Double Y, X-Twin, and Grid.
+  (`.xlsx`/`.xlsm`), Parquet, HDF5, NetCDF (`.nc`/`.nc4` via optional
+  `xarray` extra or h5py/scipy fallback: variables, dimensions, slices,
+  `_FillValue` masking, matrix or long-table destination, metadata preview),
+  and Origin projects (`.opj`, `.opju`, `.ogw`, `.ogg`, `.ogm`, plus
+  Unicode/window variants). Worksheets and matrix sheets export to CSV.
+- **Graphs** — 14 plot styles: line, scatter, line+symbol, bar, area, step,
+  error bar, colour-mapped scatter, heatmap, contour, 3D scatter, 3D surface,
+  grouped box (+ points) and violin; dashed/dotted line styles, markers,
+  reference lines, annotations, drawings, legends, dual Y axes, log scales,
+  limits, minor ticks, tick direction, axis visibility, normalized Y mode, plot
+  themes, and journal presets.
+- **Grouped statistics** — box/violin groups by category and optional group
+  column, individual points, n labels, 1.5×IQR whiskers, outliers, Welch
+  t-tests with Holm adjustment, significance brackets, optional stats table,
+  colorblind-safe palettes.
+- **Graph layouts and composition** — Simple, Stack, Stacked line, Double Y,
+  X-Twin, Grid, plus composed figures with panels and nested linked inset axes
+  (mm placement, shared/independent scales, templates, guides, clipping).
+- **Matrix/figure export** — heatmap/contour/3D surface read true-coordinate
+  matrices with masked cells, colorbars with units, equal aspect, and
+  interpolation/origin controls. Date-aware axes render timezone-stable ticks
+  and report skipped dates.
 - **Native 3D** — 3D scatter/surface are rendered by the Rust figure renderer
   as interactive orthographic Scene2D projections (drag to rotate,
-  Shift/right-drag to pan, scroll to zoom). The view (`view3d`) is stored in
-  the graph layout and is used by exports. This is not the retired PyVista
-  Qt canvas.
+  Shift/right-drag to pan, scroll to zoom). 3D surface plots can include a
+  Gaussian + plane fit, 95% CI band and residual-colored observations with
+  camera parity across preview, SVG and matplotlib. The view (`view3d`) is
+  stored in the graph layout and is used by exports. This is not the retired
+  PyVista Qt canvas.
 - **Analysis** — descriptive statistics, correlation/covariance, histogram,
   linear regression, nonlinear least squares via lmfit (Exponential
   Decay/Growth, Gaussian, Log-Normal, Lorentzian, Power Law, Pseudo-Voigt,
-  Sigmoid, Sinusoid, Step), slope over range, peak analysis with optional
-  integration, Gaussian/Lorentzian peak deconvolution, signal processing
-  (Savitzky-Golay, moving average, Butterworth filters, FFT, derivative,
-  integrate, interpolate), baseline correction (polynomial, linear, ALS,
-  rolling ball, rubber band, median), t-tests/ANOVA, batch statistics, and
-  curve digitization.
+  Sigmoid, Sinusoid, Step), 3D surface fitting (Gaussian + plane with
+  uncertainty/CI), slope over range, peak analysis with optional integration,
+  Gaussian/Lorentzian peak deconvolution, signal processing (Savitzky-Golay,
+  moving average, Butterworth filters, FFT, derivative, integrate, interpolate),
+  baseline correction (polynomial, linear, ALS, rolling ball, rubber band,
+  median), t-tests/ANOVA, grouped statistics, batch statistics, and curve
+  digitization.
 - **Reproducibility** — branching command timeline, named project versions,
-  plain-language methods/provenance log, and project-to-Python script export.
-  The native **Export analysis bundle…** action writes a zip containing
-  `project.py`, `project.json`, and `manifest.json`; the core
-  `export_analysis_bundle` API writes the full folder (`project.rsproj`, CSV
-  data, figures, `reproduce.py`, `methods.md`, `provenance.json`).
+  plain-language methods/provenance log, ordered multi-step recipes validated
+  before run with progress/cancel, batch runs over sheets, provenance persisted
+  in the project, and project-to-Python script export. The native **Export
+  analysis bundle…** action writes a zip containing `project.py`,
+  `project.json`, `provenance.json`, `methods.md`, `recipes/*.json`, and
+  `manifest.json`; the core `export_analysis_bundle` API writes the full
+  folder (`project.rsproj`, CSV data, figures, `reproduce.py`,
+  `methods.md`, `provenance.json`).
 - **Export** — the native UI exports figures to SVG, PNG, JPEG, and TIFF
   directly; PDF/EPS require `rsvg-convert`. The CLI, MCP tools, and analysis
   bundles use the Python matplotlib exporter. Worksheet CSV, Python script,
@@ -254,6 +318,7 @@ graphmatrix run project.rsproj        # open a project in the GUI
 graphmatrix run pipeline.yaml         # run a headless YAML pipeline
 graphmatrix list project.rsproj       # list graphs (1-based indices)
 graphmatrix export project.rsproj -g 1,3-5 --format pdf --out ./out
+graphmatrix pipeline run recipes/damped_fit.json --project project.rsproj --apply
 graphmatrix doctor                    # check dependencies, native binary, and environment
 ```
 
@@ -291,20 +356,29 @@ MCP tools include standalone session tools (`connect`, `summary`, `run`,
 `live_add_data`, `live_create_graph`, `live_add_plot`, `live_set_graph_type`,
 `live_set_property`, `live_delete_graph`, `live_run`, `live_open`, `live_save`,
 `live_export`, `live_digitize`, `live_screenshot`, `live_ui`, and shortcut
-tools). `live_run` executes arbitrary Python against the open project. See
+tools) plus 0.2.0 tools: `live_set_formula`, `live_set_formula_options`,
+`live_revert_formula`, `live_set_date_column`, `live_set_date_axis`,
+`live_import_netcdf`, `live_select_range`, `live_clear_selection`,
+`live_selection_action`, `live_add_stat_plot`, `live_add_inset`,
+`live_update_inset`, `live_remove_inset`, `live_compose_figures`,
+`live_list_recipes`, `live_save_recipe`, `live_validate_recipe`,
+`live_run_recipe`, `live_fit_surface`, and `live_memory_stats`. `live_run`
+executes arbitrary Python against the open project. See
 [`SECURITY.md`](SECURITY.md) for the trust model.
 
 ## Supported formats
 
-- **Import:** CSV/TSV/TXT/DAT, Excel (`.xlsx`/`.xlsm`), Parquet, HDF5/NetCDF
-  (`h5py`), Origin (`.opj`, `.opju`, `.ogw`, `.ogg`, `.ogm`, and variants).
+- **Import:** CSV/TSV/TXT/DAT, Excel (`.xlsx`/`.xlsm`), Parquet, HDF5, NetCDF
+  (`.nc`/`.nc4`, optional `xarray` extra with h5py/scipy fallback), Origin
+  (`.opj`, `.opju`, `.ogw`, `.ogg`, `.ogm`, and variants).
 - **Export:** figures to SVG, PNG, JPEG, TIFF (native UI); PDF/EPS (native UI
   with `rsvg-convert`; Python core exporter always supports PDF/SVG/EPS/PNG/
   TIFF/JPEG); worksheets to CSV; projects to runnable Python scripts and
   analysis bundles.
-- **Project file:** `.rsproj` zip archive with `project.json` and
-  `arrays/*.npy` entries; atomic save with `.rsproj.bak` backup; autosave
-  recovery files under the state directory.
+- **Project file:** `.rsproj` zip archive (format v4; v1–v3 migrate) with
+  `project.json` and `arrays/*.npy` entries for columns and matrix grids;
+  atomic save with `.rsproj.bak` backup; autosave recovery files under the
+  state directory.
 - **3D:** native Rust Scene2D projection, no PyVista dependency. Project files
   containing 3D styles can be read by the core; exports use matplotlib 3D via
   the core or the Rust figure exporter.

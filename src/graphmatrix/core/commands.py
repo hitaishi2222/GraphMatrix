@@ -388,6 +388,74 @@ def _script_array(values: np.ndarray) -> str:
     return repr(np.asarray(values).tolist())
 
 
+def _cell_formula_columns(sheet: Worksheet) -> set[str]:
+    names: set[str] = set()
+    for ref in getattr(sheet, "cell_formulas", {}):
+        try:
+            _row, col_idx = sheet._parse_a1(ref)
+        except Exception:  # noqa: BLE001 - ignore malformed historical refs
+            col_idx = -1
+        if 0 <= col_idx < len(sheet.columns):
+            names.add(sheet.columns[col_idx].name)
+    return names
+
+
+def _capture_formula_state(
+    sheet: Worksheet, extra_columns: Sequence[Column] = ()
+) -> dict[str, Any]:
+    """Snapshot formula-relevant columns and worksheet error state for undo."""
+    tracked: list[Column] = []
+    seen: set[int] = set()
+    cell_cols = _cell_formula_columns(sheet)
+    for column in sheet.columns:
+        if column.formula or column.name in cell_cols:
+            tracked.append(column)
+            seen.add(id(column))
+    for column in extra_columns:
+        if id(column) not in seen:
+            tracked.append(column)
+            seen.add(id(column))
+    return {
+        "columns": [
+            (
+                column,
+                column.data.copy(),
+                None if column.mask is None else column.mask.copy(),
+                column.formula,
+                int(column.formula_anchor_row),
+                bool(column.formula_auto),
+                column.missing_policy,
+                column.formula_last_valid,
+            )
+            for column in tracked
+        ],
+        "errors": dict(sheet.formula_errors),
+        "cycles": {k: list(v) for k, v in sheet.formula_cycles.items()},
+        "ms": float(sheet.formula_ms),
+        "cell_formulas": dict(sheet.cell_formulas),
+    }
+
+
+def _restore_formula_state(sheet: Worksheet, state: dict[str, Any] | None) -> None:
+    if not state:
+        return
+    for column, data, mask, formula, anchor, auto, policy, last_valid in state.get(
+        "columns", []
+    ):
+        column._data = data.copy()
+        column._mask = None if mask is None else mask.copy()
+        column.formula = formula
+        column.formula_anchor_row = anchor
+        column.formula_auto = auto
+        column.missing_policy = policy
+        column.formula_last_valid = last_valid
+    sheet.formula_errors = dict(state.get("errors", {}))
+    sheet.formula_cycles = {k: list(v) for k, v in state.get("cycles", {}).items()}
+    sheet.formula_ms = float(state.get("ms", 0.0))
+    if "cell_formulas" in state:
+        sheet.cell_formulas = dict(state["cell_formulas"])
+
+
 # ---------------------------------------------------------------------------
 # Structure commands
 # ---------------------------------------------------------------------------
@@ -474,10 +542,32 @@ class AddColumnCommand(Command):
         self._source = source or sheet.name
 
     def execute(self) -> None:
-        self._sheet.insert_column(self._column, index=self._index)
+        sheet = self._sheet
+        self._formula_state = _capture_formula_state(sheet)
+        sheet.insert_column(self._column, index=self._index)
+        if self._column.formula:
+            from .model.formula import FormulaError, evaluate_timed
+
+            try:
+                values, _ms = evaluate_timed(
+                    sheet,
+                    self._column.formula,
+                    sheet.num_rows,
+                    anchor_row=int(self._column.formula_anchor_row or 1),
+                    missing_policy=self._column.missing_policy,
+                )
+            except FormulaError as exc:
+                sheet.formula_errors[self._column.name] = str(exc)
+            else:
+                self._column.data = values
+                self._column.formula_last_valid = self._column.formula
+            sheet.recalculate_formulas()
+        else:
+            sheet.recalculate_formulas()
 
     def undo(self) -> None:
         self._sheet.remove_column(self._column)
+        _restore_formula_state(self._sheet, getattr(self, "_formula_state", None))
 
     def to_script(self) -> str:
         return _column_script(self._source, self._sheet.name, self._column)
@@ -491,10 +581,15 @@ class RemoveColumnCommand(Command):
         self._index: int | None = None
 
     def execute(self) -> None:
+        self._formula_state = _capture_formula_state(
+            self._sheet, extra_columns=[self._column]
+        )
         self._index = self._sheet.remove_column(self._column)
+        self._sheet.recalculate_formulas()
 
     def undo(self) -> None:
         self._sheet.insert_column(self._column, index=self._index)
+        _restore_formula_state(self._sheet, getattr(self, "_formula_state", None))
 
 
 class SetCellsCommand(Command):
@@ -518,6 +613,7 @@ class SetCellsCommand(Command):
         self._values = [list(r) for r in values]
         self._column_names = [str(name) for name in (column_names or [])]
         self._saved: list[Column] = []
+        self._formula_status: dict[str, Any] = {}
 
     @staticmethod
     def _numeric_cell(value: Any) -> bool:
@@ -538,6 +634,12 @@ class SetCellsCommand(Command):
 
     def execute(self) -> None:
         self._saved = [copy.deepcopy(c) for c in self._sheet.columns]
+        self._formula_status = {
+            "errors": dict(self._sheet.formula_errors),
+            "cycles": {k: list(v) for k, v in self._sheet.formula_cycles.items()},
+            "ms": float(self._sheet.formula_ms),
+            "cell_formulas": dict(self._sheet.cell_formulas),
+        }
         width = max((len(r) for r in self._values), default=0)
         needed = self._column + width
         while self._sheet.num_columns < needed:
@@ -572,9 +674,17 @@ class SetCellsCommand(Command):
                         except ValueError:
                             column._data = column._data.astype(object)
                 self._sheet.set_value(self._row + dr, col_index, value)
+        self._sheet.recalculate_formulas()
 
     def undo(self) -> None:
         self._sheet.columns = self._saved
+        self._sheet.formula_errors = dict(self._formula_status.get("errors", {}))
+        self._sheet.formula_cycles = {
+            k: list(v) for k, v in self._formula_status.get("cycles", {}).items()
+        }
+        self._sheet.formula_ms = float(self._formula_status.get("ms", 0.0))
+        if "cell_formulas" in self._formula_status:
+            self._sheet.cell_formulas = dict(self._formula_status["cell_formulas"])
 
 
 class ReorderColumnsCommand(Command):
@@ -587,10 +697,13 @@ class ReorderColumnsCommand(Command):
 
     def execute(self) -> None:
         self._old = list(self._sheet.columns)
+        self._formula_state = _capture_formula_state(self._sheet)
         self._sheet.columns = list(self._new)
+        self._sheet.recalculate_formulas()
 
     def undo(self) -> None:
         self._sheet.columns = list(self._old)
+        _restore_formula_state(self._sheet, getattr(self, "_formula_state", None))
 
 
 class SetCellValueCommand(Command):
@@ -622,9 +735,13 @@ class SetCellValueCommand(Command):
 
     def execute(self) -> None:
         column = self._sheet.columns[self._column_index]
+        self._formula_state = _capture_formula_state(
+            self._sheet, extra_columns=[column]
+        )
         self._old_len = len(column)
         self._old = column.get(self._row) if self._row < self._old_len else None
         self._sheet.set_value(self._row, self._column_index, self._value)
+        self._sheet.recalculate_formulas()
 
     def undo(self) -> None:
         column = self._sheet.columns[self._column_index]
@@ -633,6 +750,7 @@ class SetCellValueCommand(Command):
         else:
             # This edit grew the sheet; remove exactly the rows it added.
             self._sheet.delete_rows(self._old_len, (self._row + 1) - self._old_len)
+        _restore_formula_state(self._sheet, getattr(self, "_formula_state", None))
 
 
 class SetColumnInfoCommand(Command):
@@ -643,13 +761,28 @@ class SetColumnInfoCommand(Command):
         self._old: dict[str, Any] = {}
 
     def execute(self) -> None:
+        self._formula_state = _capture_formula_state(
+            self._sheet, extra_columns=[self._column]
+        )
         for key, value in self._fields.items():
             self._old[key] = getattr(self._column, key)
             setattr(self._column, key, value)
+        if any(
+            key in self._fields
+            for key in (
+                "formula",
+                "formula_auto",
+                "missing_policy",
+                "formula_anchor_row",
+                "data",
+            )
+        ):
+            self._sheet.recalculate_formulas()
 
     def undo(self) -> None:
         for key, value in self._old.items():
             setattr(self._column, key, value)
+        _restore_formula_state(self._sheet, getattr(self, "_formula_state", None))
 
 
 class SetAttributesCommand(Command):
@@ -755,22 +888,127 @@ class SetColumnDataCommand(Command):
     label = "Set Column Data"
 
     def __init__(
-        self, column: Column, data: Sequence[Any], label: str | None = None
+        self,
+        column: Column,
+        data: Sequence[Any],
+        label: str | None = None,
+        *,
+        sheet: Worksheet | None = None,
     ) -> None:
         self._column = column
         self._new = np.asarray(data)
         self._old = column.data.copy()
+        self._sheet = sheet
         if label:
             self.label = label
 
     def execute(self) -> None:
+        self._formula_state = (
+            _capture_formula_state(self._sheet, extra_columns=[self._column])
+            if self._sheet is not None
+            else None
+        )
         self._column.data = self._new
+        if self._sheet is not None:
+            self._sheet.recalculate_formulas()
 
     def undo(self) -> None:
         self._column.data = self._old
+        if self._sheet is not None:
+            _restore_formula_state(self._sheet, getattr(self, "_formula_state", None))
 
     def describe(self) -> str | None:
         return f"Set values of column '{self._column.name}'"
+
+
+class SetColumnFormulaCommand(Command):
+    """Assign a column formula and auto-recalculate dependents in one step."""
+
+    label = "Set Formula"
+
+    def __init__(
+        self,
+        sheet: Worksheet,
+        column: Column,
+        expression: str,
+        *,
+        anchor_row: int | None = None,
+        auto_recalculate: bool | None = None,
+        missing_policy: str | None = None,
+    ) -> None:
+        self._sheet = sheet
+        self._column = column
+        self._expression = expression
+        self._anchor_row = anchor_row
+        self._auto = auto_recalculate
+        self._missing_policy = missing_policy
+        self._state: dict[str, Any] | None = None
+        self.result: dict[str, Any] = {}
+
+    def execute(self) -> None:
+        self._state = _capture_formula_state(self._sheet, extra_columns=[self._column])
+        self.result = self._sheet.set_column_formula(
+            self._column,
+            self._expression,
+            anchor_row=self._anchor_row,
+            auto_recalculate=self._auto,
+            missing_policy=self._missing_policy,
+        )
+
+    def undo(self) -> None:
+        _restore_formula_state(self._sheet, self._state)
+
+    def describe(self) -> str | None:
+        return f"Set formula on column '{self._column.name}'"
+
+    def to_script(self) -> str | None:
+        return (
+            f"api.set_column_formula({self._sheet.name!r}, "
+            f"{self._column.name!r}, {self._expression!r})"
+        )
+
+
+class SetFormulaOptionsCommand(Command):
+    """Toggle auto-recalculation / missing-data policy for one column."""
+
+    label = "Formula Options"
+
+    def __init__(
+        self,
+        sheet: Worksheet,
+        column: Column,
+        *,
+        auto_recalculate: bool | None = None,
+        missing_policy: str | None = None,
+    ) -> None:
+        self._sheet = sheet
+        self._column = column
+        self._auto = auto_recalculate
+        self._missing_policy = missing_policy
+        self._state: dict[str, Any] | None = None
+        self._old: dict[str, Any] = {}
+
+    def execute(self) -> None:
+        self._state = _capture_formula_state(self._sheet, extra_columns=[self._column])
+        self._old = {
+            "formula_auto": self._column.formula_auto,
+            "missing_policy": self._column.missing_policy,
+        }
+        if self._auto is not None:
+            self._column.formula_auto = bool(self._auto)
+        if self._missing_policy is not None:
+            self._column.missing_policy = (
+                "zero" if str(self._missing_policy).lower() == "zero" else "propagate"
+            )
+        if self._column.formula and (
+            self._column.formula_auto or self._missing_policy is not None
+        ):
+            self._sheet.recalculate_formulas()
+
+    def undo(self) -> None:
+        for key, value in self._old.items():
+            setattr(self._column, key, value)
+        _restore_formula_state(self._sheet, self._state)
 
 
 class RenameCommand(Command):
@@ -800,12 +1038,28 @@ class RenameColumnCommand(Command):
         self._new = new
 
     def execute(self) -> None:
+        from .model.formula import rewrite_formula_references
+
+        self._formula_state = _capture_formula_state(
+            self._sheet, extra_columns=[self._column]
+        )
+        for column in self._sheet.columns:
+            if column.formula:
+                column.formula = rewrite_formula_references(
+                    column.formula, self._old, self._new
+                )
+        for ref, expression in list(self._sheet.cell_formulas.items()):
+            self._sheet.cell_formulas[ref] = rewrite_formula_references(
+                expression, self._old, self._new
+            )
         self._column.name = self._new
         self._project.remap_column(self._sheet, self._old, self._new)
+        self._sheet.recalculate_formulas()
 
     def undo(self) -> None:
         self._project.remap_column(self._sheet, self._new, self._old)
         self._column.name = self._old
+        _restore_formula_state(self._sheet, getattr(self, "_formula_state", None))
 
     def describe(self) -> str | None:
         return f"Renamed column '{self._old}' to '{self._new}'"
@@ -869,10 +1123,15 @@ class InsertRowsCommand(Command):
         self._sheet, self._index, self._count = sheet, index, count
 
     def execute(self) -> None:
+        self._row_ids = list(self._sheet.row_ids)
+        self._formula_state = _capture_formula_state(self._sheet)
         self._sheet.insert_rows(self._index, self._count)
+        self._sheet.recalculate_formulas()
 
     def undo(self) -> None:
         self._sheet.delete_rows(self._index, self._count)
+        self._sheet.row_ids = list(getattr(self, "_row_ids", []))
+        _restore_formula_state(self._sheet, getattr(self, "_formula_state", None))
 
 
 class DeleteRowsCommand(Command):
@@ -881,18 +1140,38 @@ class DeleteRowsCommand(Command):
     def __init__(self, sheet: Worksheet, index: int, count: int = 1) -> None:
         self._sheet, self._index, self._count = sheet, index, count
         self._cache: list[np.ndarray] = []
+        self._masks: list[np.ndarray | None] = []
 
     def execute(self) -> None:
+        self._row_ids = list(self._sheet.row_ids)
+        self._formula_state = _capture_formula_state(self._sheet)
         self._cache = [
             c.data[self._index : self._index + self._count].copy()
             for c in self._sheet.columns
         ]
+        self._masks = [
+            (
+                None
+                if c.mask is None
+                else c.mask[self._index : self._index + self._count].copy()
+            )
+            for c in self._sheet.columns
+        ]
         self._sheet.delete_rows(self._index, self._count)
+        self._sheet.recalculate_formulas()
 
     def undo(self) -> None:
-        for column, saved in zip(self._sheet.columns, self._cache, strict=False):
+        for column, saved, mask in zip(
+            self._sheet.columns, self._cache, self._masks, strict=False
+        ):
             head, tail = column.data[: self._index], column.data[self._index :]
-            column.data = np.concatenate([head, saved, tail])
+            column._data = np.concatenate([head, saved, tail])
+            if column.mask is not None and mask is not None:
+                head_m = column.mask[: self._index]
+                tail_m = column.mask[self._index :]
+                column._mask = np.concatenate([head_m, mask, tail_m])
+        self._sheet.row_ids = list(getattr(self, "_row_ids", []))
+        _restore_formula_state(self._sheet, getattr(self, "_formula_state", None))
 
 
 # ---------------------------------------------------------------------------
@@ -1129,6 +1408,39 @@ class RemovePlotCommand(Command):
             self._index if self._index is not None else len(self._layer.plots),
             self._spec,
         )
+
+
+class AddInsetCommand(Command):
+    label = "Add Inset"
+
+    def __init__(self, graph: Graph, inset: Any) -> None:
+        self._graph, self._inset = graph, inset
+
+    def execute(self) -> None:
+        self._graph.insets.append(self._inset)
+
+    def undo(self) -> None:
+        if self._inset in self._graph.insets:
+            self._graph.insets.remove(self._inset)
+
+    def describe(self) -> str | None:
+        name = getattr(self._inset, "name", "") or getattr(self._inset, "id", "")
+        return f"Added inset '{name}' to '{self._graph.name}'"
+
+
+class RemoveInsetCommand(Command):
+    label = "Remove Inset"
+
+    def __init__(self, graph: Graph, inset: Any) -> None:
+        self._graph, self._inset = graph, inset
+        self._index: int | None = None
+
+    def execute(self) -> None:
+        self._index = self._graph.insets.index(self._inset)
+        del self._graph.insets[self._index]
+
+    def undo(self) -> None:
+        self._graph.insets.insert(self._index or 0, self._inset)
 
 
 class AddAnnotationCommand(Command):

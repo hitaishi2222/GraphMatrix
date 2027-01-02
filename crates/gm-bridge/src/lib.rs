@@ -1,3 +1,4 @@
+#![recursion_limit = "256"]
 //! Bridge protocol DTOs, embedded design fixture and sidecar client.
 
 pub mod client;
@@ -128,6 +129,11 @@ pub fn empty_snapshot() -> AppSnapshot {
         reflines: Vec::new(),
         hover: Hover::default(),
         legend: Vec::new(),
+        selection: Default::default(),
+        date_axis: Default::default(),
+        insets: Vec::new(),
+        composition: Default::default(),
+        show_panel_labels: false,
     };
 
     let blank_rows: Vec<Row> = (0..50)
@@ -156,6 +162,7 @@ pub fn empty_snapshot() -> AppSnapshot {
                 fill_stop: "10".into(),
                 fill_step: "1".into(),
                 formula: String::new(),
+                ..Default::default()
             },
             Column {
                 letter: "B".into(),
@@ -171,6 +178,7 @@ pub fn empty_snapshot() -> AppSnapshot {
                 fill_stop: "10".into(),
                 fill_step: "1".into(),
                 formula: String::new(),
+                ..Default::default()
             },
         ],
         rows: blank_rows,
@@ -230,6 +238,7 @@ pub fn empty_snapshot() -> AppSnapshot {
             column_selection: false,
             selected_columns: Vec::new(),
         },
+        ..Default::default()
     };
 
     let tree_row =

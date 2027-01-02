@@ -8,6 +8,7 @@ offers to add back as worksheet columns or graph plots.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from typing import Any
 
 import numpy as np
 
@@ -18,6 +19,7 @@ class ParamRow:
     value: float
     error: float | None = None
     description: str = ""
+    ci95: float | None = None
 
     def display(self) -> str:
         if self.error is None:
@@ -33,7 +35,52 @@ class AnalysisResult:
     parameters: list[ParamRow] = field(default_factory=list)
     tables: dict[str, list[list[str]]] = field(default_factory=dict)
     curves: dict[str, tuple[np.ndarray, np.ndarray]] = field(default_factory=dict)
+    surfaces: dict[str, Any] = field(default_factory=dict)
     notes: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        """JSON-friendly payload for API/MCP consumers."""
+
+        def _safe(value: Any) -> Any:
+            if isinstance(value, np.ndarray):
+                return [_safe(v) for v in value.tolist()]
+            if isinstance(value, np.generic):
+                value = value.item()
+            if isinstance(value, float):
+                return value if np.isfinite(value) else None
+            if isinstance(value, (list, tuple)):
+                return [_safe(v) for v in value]
+            if isinstance(value, dict):
+                return {str(k): _safe(v) for k, v in value.items()}
+            return value
+
+        return {
+            "kind": self.kind,
+            "title": self.title,
+            "summary": {str(k): _safe(v) for k, v in self.summary.items()},
+            "parameters": [
+                {
+                    "name": p.name,
+                    "value": _safe(p.value),
+                    "error": _safe(p.error),
+                    "ci95": _safe(p.ci95),
+                    "description": p.description,
+                }
+                for p in self.parameters
+            ],
+            "tables": {
+                str(k): [list(row) for row in v] for k, v in self.tables.items()
+            },
+            "curves": {
+                str(name): {
+                    "x": _safe(np.asarray(xs)),
+                    "y": _safe(np.asarray(ys)),
+                }
+                for name, (xs, ys) in self.curves.items()
+            },
+            "surfaces": _safe(self.surfaces),
+            "notes": self.notes,
+        }
 
     def to_text(self) -> str:
         lines = [self.title, "=" * len(self.title), ""]

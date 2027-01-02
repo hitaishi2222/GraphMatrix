@@ -15,7 +15,7 @@ pub use layout::{
     set_axis_label_gap, unmap_data, view_figure,
 };
 pub use marker::{MARKER_TOKENS, MarkerShape, marker_shape, marker_token, next_marker_token};
-pub use math::render_math;
+pub use math::{render_math, render_tick_label};
 pub use svg::{SvgOptions, figure_svg};
 pub use view::{
     FigureRenderOptions, paint_marker_at, paint_marker_in_bounds, render_paper,

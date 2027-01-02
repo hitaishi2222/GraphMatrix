@@ -269,6 +269,7 @@ impl GraphMatrixApp {
             (Tool::Select, "Select", "mouse-pointer-2"),
             (Tool::Pan, "Pan", "hand"),
             (Tool::Text, "Text", "type"),
+            (Tool::Range, "Range", "scan-line"),
         ] {
             let active = self.active_tool == tool;
             items.push(

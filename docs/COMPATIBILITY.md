@@ -1,16 +1,18 @@
 # Project compatibility and upgrade policy
 
 GraphMatrix stores projects in the versioned `.rsproj` archive format
-(`format: graphmatrix-project`). The current write version is **3**; this build
-reads format versions **1, 2, and 3** through explicit migrations in
+(`format: graphmatrix-project`). The current write version is **4**; this build
+reads format versions **1, 2, 3, and 4** through explicit migrations in
 `graphmatrix.core.model.migrations`.
 
 ## Upgrade and downgrade
 
-- **Upgrade:** opening a v1/v2 project migrates it in memory and saving writes
-  format v3. Keep the `.rsproj` source file until you have verified the upgraded
-  copy; GraphMatrix also keeps a `.bak` of the previous file on every save.
-- **Downgrade:** older 0.0.x builds refuse format v3 projects if their reader is
+- **Upgrade:** opening a v1/v2/v3 project migrates it in memory and saving
+  writes format v4. v4 adds persisted recipes/provenance plus additive fields
+  for stable row IDs, matrix sheets, date/formula metadata and figure
+  composition/insets. Keep the `.rsproj` source file until you have verified
+  the upgraded copy; GraphMatrix also keeps a `.bak` on every save.
+- **Downgrade:** older 0.x builds refuse format v4 projects if their reader is
   older than the file version. Before downgrading, export the data (CSV/Origin)
   or keep the pre-upgrade `.bak`. The error message names the file version and
   the version the installed build can read.
@@ -28,14 +30,15 @@ reads format versions **1, 2, and 3** through explicit migrations in
 
 | Format | Read | Write | Notes |
 | --- | --- | --- | --- |
-| GraphMatrix `.rsproj` v1 | Yes | via migration to v3 | no named versions |
-| GraphMatrix `.rsproj` v2 | Yes | via migration to v3 | explicit binary `.npy` arrays |
-| GraphMatrix `.rsproj` v3 | Yes | Yes | named versions |
+| GraphMatrix `.rsproj` v1 | Yes | via migration to v4 | no named versions |
+| GraphMatrix `.rsproj` v2 | Yes | via migration to v4 | explicit binary `.npy` arrays |
+| GraphMatrix `.rsproj` v3 | Yes | via migration to v4 | named versions |
+| GraphMatrix `.rsproj` v4 | Yes | Yes | recipes/provenance, stable row IDs, matrix sheets, date/formula metadata, composition/insets |
 | Origin `.opj` / `.opju` | Yes | GraphMatrix round-trip only | exporter covers workbooks, sheets, columns, values, units/comments/designations, graph windows/layers/plots/styles; unsupported Origin-only features are omitted. **Not validated with OriginPro** — `.opju` uses classic record framing with a `CPYUA...#` header rather than Origin's compressed token/LZ4 OPJU framing; use CSV/XLSX for exchange with OriginPro until a real OPJU writer is validated. |
 | CSV/TSV/TXT/DAT | Yes | `.csv` | delimited text |
 | XLSX/XLSM | Yes | No | `.xls` rejected with save-as guidance |
 | Parquet | Yes | No | tabular import |
-| HDF5/NetCDF | Yes (`hdf5` extra) | No | dataset import |
+| HDF5/NetCDF (`.nc`, `.nc4`) | Yes (`xarray` extra optional; h5py/scipy fallback) | No | matrix/raster or long-table import with metadata/mask |
 
 Fixtures for every released `.rsproj` format live under
 `tests/fixtures/projects/` and are opened, upgraded, saved, and reopened in
@@ -44,6 +47,7 @@ Fixtures for every released `.rsproj` format live under
 ## Limits
 
 Project archives are capped at 512 MiB compressed, 16 MiB manifest, 4096
-entries, 256 MiB per array entry, and 1 GiB total uncompressed. Array entries
-must be 1-D, non-object NumPy arrays. Violations fail with a clear error and
-preserve the project that is already open in memory.
+entries, 256 MiB per array entry, and 1 GiB total uncompressed. Column array
+entries must be 1-D and matrix entries 1-D/2-D, all non-object NumPy arrays.
+Matrix imports also enforce a 20,000,000-cell memory limit. Violations fail with
+a clear error and preserve the project that is already open in memory.

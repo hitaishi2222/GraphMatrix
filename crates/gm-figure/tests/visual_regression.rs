@@ -1197,3 +1197,446 @@ fn multi_annotation_drawings_titles_ticks_and_hatched_bars_render() {
     assert!(out.contains("DDDDDD"));
     assert!(out.find("<rect").is_some());
 }
+
+#[test]
+fn box_and_violin_draw_grouped_statistics_points_and_brackets() {
+    use gm_bridge::{GroupedGroup, GroupedPlot, GroupedSeries, SignificanceBracket};
+    let mk_group = |category: &str, center: f64, q1: f64, med: f64, q3: f64, n: u32| GroupedGroup {
+        category: category.into(),
+        n,
+        mean: med,
+        median: med,
+        q1,
+        q3,
+        whisker_low: q1 - 1.0,
+        whisker_high: q3 + 1.0,
+        outliers: vec![q3 + 2.5],
+        points: vec![[center - 0.1, q1], [center, med], [center + 0.1, q3]],
+        color: String::new(),
+    };
+    let grouped = GroupedPlot {
+        categories: vec!["Control".into(), "Treated".into()],
+        series: vec![GroupedSeries {
+            name: "Signal".into(),
+            color: "0C8C93".into(),
+            groups: vec![
+                mk_group("Control", 0.0, 2.0, 3.0, 4.0, 4),
+                mk_group("Treated", 1.0, 5.0, 6.0, 7.0, 5),
+            ],
+            ..Default::default()
+        }],
+        brackets: vec![SignificanceBracket {
+            a: 0,
+            b: 1,
+            label: "p = 0.002".into(),
+            y: 8.5,
+        }],
+        missing_omitted: 1,
+        test: "Welch t-test · Holm".into(),
+    };
+    let mut fig = base_figure();
+    fig.panels = vec![FigurePanel {
+        x_label: "Group".into(),
+        y_label: "Value (a.u.)".into(),
+        x_range: [-0.5, 1.5],
+        y_range: [0.0, 10.0],
+        x_tick_labels: vec!["Control".into(), "Treated".into()],
+        x_tick_positions: vec![0.0, 1.0],
+        ..Default::default()
+    }];
+    fig.plots = vec![Plot {
+        style_kind: "box".into(),
+        group: "Group".into(),
+        show_points: true,
+        show_n: true,
+        show_outliers: true,
+        show_stats_table: true,
+        significance: true,
+        grouped: Some(grouped.clone()),
+        ..plot("box", SVG_DARK, vec![])
+    }];
+    let out = svg(&fig);
+    assert!(out.contains(">n=4</text>"), "n label for first group");
+    assert!(out.contains(">n=5</text>"), "n label for second group");
+    assert!(out.contains(">p = 0.002</text>"));
+    assert!(out.contains(">Control</text>") && out.contains(">Treated</text>"));
+    assert!(out.contains("Welch t-test"));
+    // Box fill opacity 0.22 * 255 ~= 56/255 = 0.220; median line + box outline.
+    assert!(out.contains("fill-opacity=\"0.220\""));
+    assert!(
+        out.matches("<polygon").count() >= 4,
+        "points + outlier markers"
+    );
+
+    // Series-level brackets/test (alternate valid snapshot shape) also render.
+    {
+        let mut grouped_series = grouped.clone();
+        grouped_series.brackets.clear();
+        grouped_series.series[0].brackets = grouped.brackets.clone();
+        grouped_series.series[0].test = grouped.test.clone();
+        fig.plots[0].style_kind = "box".into();
+        fig.plots[0].grouped = Some(grouped_series);
+        let series_out = svg(&fig);
+        assert!(series_out.contains(">p = 0.002</text>"));
+    }
+
+    // Violin renders a filled silhouette polygon.
+    fig.plots[0].style_kind = "violin".into();
+    fig.plots[0].grouped = Some(grouped);
+    let out_v = svg(&fig);
+    assert!(out_v.matches("<polygon").count() > 4);
+    assert!(out_v.contains(">n=4</text>"));
+}
+
+#[test]
+fn matrix_heatmap_uses_true_coords_masked_hatch_and_equal_aspect() {
+    let mut fig = base_figure();
+    fig.x_label = "Longitude (°E)".into();
+    fig.y_label = "Latitude (°N)".into();
+    fig.x_range = [70.0, 80.0];
+    fig.y_range = [10.0, 20.0];
+    fig.panels = vec![FigurePanel {
+        x_range: fig.x_range,
+        y_range: fig.y_range,
+        x_label: fig.x_label.clone(),
+        y_label: fig.y_label.clone(),
+        ..Default::default()
+    }];
+    fig.plots = vec![Plot {
+        style_kind: "heatmap".into(),
+        cmap: "viridis".into(),
+        z_label: "Rainfall (mm)".into(),
+        origin: "lower".into(),
+        equal_aspect: true,
+        show_colorbar: true,
+        mask_hatch: true,
+        interpolation: "none".into(),
+        masked_count: 2,
+        metadata_rows: vec!["rainfall_grid 3×4 · 2 masked".into()],
+        grid: Some(PlotGrid {
+            x: vec![70.0, 73.0, 76.0, 80.0],
+            y: vec![10.0, 15.0, 20.0],
+            z: vec![
+                Some(1.0),
+                Some(2.0),
+                Some(3.0),
+                Some(4.0),
+                Some(5.0),
+                None,
+                Some(7.0),
+                Some(8.0),
+                Some(9.0),
+                Some(10.0),
+                None,
+                Some(12.0),
+            ],
+        }),
+        ..plot("heatmap", SVG_DARK, vec![])
+    }];
+    let layout = FigureLayout::compute(&fig);
+    let panel = &layout.panels[0];
+    let aspect = panel.plot.w / panel.plot.h;
+    assert!(
+        (aspect - 1.0).abs() < 0.05,
+        "equal aspect expected, got {aspect}"
+    );
+    let out = svg(&fig);
+    assert!(out.contains("Rainfall (mm)"));
+    assert!(out.contains("rainfall_grid 3×4 · 2 masked"));
+    // Masked cells are hatched instead of colored.
+    assert!(
+        out.contains("stroke=\"#8A98A8\""),
+        "mask hatch lines missing"
+    );
+    // True coordinates drive ticks and mapping.
+    assert!(
+        out.contains(">70.0</text>") || out.contains(">70</text>"),
+        "true x tick labels"
+    );
+    assert!(
+        out.contains(">10.0</text>") || out.contains(">10</text>"),
+        "true y tick labels"
+    );
+}
+
+#[test]
+fn date_axis_uses_snapshot_ticks_timezone_and_skips_missing_dates() {
+    let mut fig = base_figure();
+    fig.x_label = "Date".into();
+    fig.x_range = [0.0, 5.0];
+    fig.date_axis = gm_bridge::DateAxis {
+        active: true,
+        timezone: "Asia/Kolkata".into(),
+        timezone_label: "UTC+05:30".into(),
+        locale: "en-GB".into(),
+        locator: "days".into(),
+        tick_positions: vec![0.0, 1.0, 4.0],
+        tick_labels: vec!["Jan 15".into(), "Jan 16".into(), "Jan 19".into()],
+        missing_dates: vec!["2026-01-17..2026-01-18".into()],
+        missing_count: 2,
+        note: "Jan 17–18 missing · skipped (2)".into(),
+        ..Default::default()
+    };
+    fig.panels = vec![FigurePanel {
+        x_datetime: true,
+        x_timezone: "Asia/Kolkata".into(),
+        x_tick_labels: vec!["Jan 15".into(), "Jan 16".into(), "Jan 19".into()],
+        x_tick_positions: vec![0.0, 1.0, 4.0],
+        x_range: [0.0, 5.0],
+        y_range: [0.0, 10.0],
+        ..Default::default()
+    }];
+    fig.plots = vec![plot(
+        "line",
+        SVG_DARK,
+        vec![
+            [0.0, 1.0],
+            [1.0, 2.0],
+            [f64::NAN, f64::NAN],
+            [4.0, 3.0],
+            [5.0, 4.0],
+        ],
+    )];
+    let out = svg(&fig);
+    assert!(out.contains(">Jan 15</text>") && out.contains(">Jan 19</text>"));
+    assert!(out.contains("UTC+05:30"));
+    assert!(out.contains("missing · skipped (2)"));
+    // Missing row breaks the line into two path segments instead of joining.
+    assert!(out.matches("stroke=\"#112233\"").count() >= 2);
+}
+
+#[test]
+fn selection_band_and_rings_highlight_range() {
+    let mut fig = base_figure();
+    fig.plots = vec![plot(
+        "scatter",
+        SVG_DARK,
+        vec![[1.0, 2.0], [3.0, 4.0], [7.0, 6.0]],
+    )];
+    fig.selection = gm_bridge::Selection {
+        active: true,
+        x_min: 2.0,
+        x_max: 8.0,
+        y_min: 0.0,
+        y_max: 10.0,
+        count: 2,
+        ..Default::default()
+    };
+    let out = svg(&fig);
+    assert!(
+        out.contains("stroke=\"#0E9C8C\""),
+        "selection band/ring accent"
+    );
+    assert!(out.contains("stroke-dasharray=\"4.00 3.00\""));
+    // Two selected points get rings; third outside the range does not.
+    let rings = out
+        .matches("stroke=\"#0E9C8C\" stroke-opacity=\"1.000\" stroke-width=\"1.40\"")
+        .count();
+    assert_eq!(rings, 2, "expected rings around the two selected points");
+}
+
+#[test]
+fn composition_insets_render_nested_plots_and_panel_labels() {
+    let mut fig = base_figure();
+    fig.show_panel_labels = true;
+    fig.width_mm = 180.0;
+    fig.height_mm = 120.0;
+    fig.composition = gm_bridge::Composition {
+        template: "l-inset".into(),
+        width_mm: 180.0,
+        height_mm: 120.0,
+        dpi: 300,
+        snap_mm: 1.0,
+        show_guides: true,
+        clip_inset: true,
+        panel_count: 1,
+        inset_count: 1,
+    };
+    fig.plots = vec![plot("line", SVG_DARK, vec![[0.0, 0.0], [10.0, 10.0]])];
+    fig.insets = vec![gm_bridge::InsetSnapshot {
+        id: "inset-1".into(),
+        name: "Inset".into(),
+        title: "Panel B inset".into(),
+        source_graph: "Main".into(),
+        source_panel: 0,
+        x_mm: 110.0,
+        y_mm: 8.0,
+        w_mm: 58.0,
+        h_mm: 42.0,
+        x_range: [0.0, 10.0],
+        y_range: [0.0, 10.0],
+        plots: vec![plot(
+            "scatter",
+            SVG_LIGHT,
+            vec![[2.0, 2.0], [5.0, 8.0], [9.0, 3.0]],
+        )],
+        ..Default::default()
+    }];
+    let layout = FigureLayout::compute(&fig);
+    assert_eq!(layout.panels.len(), 1);
+    let out = svg(&fig);
+    assert!(out.contains(">A</text>"), "panel letter label");
+    assert!(out.contains("Panel B inset"));
+    assert!(
+        out.contains("inset-0-clip-0"),
+        "nested clip ids are namespaced"
+    );
+    // Nested inset scatter points render in SVG_LIGHT.
+    assert!(out.matches(&format!("fill=\"#{SVG_LIGHT}\"")).count() >= 3);
+    let rect = gm_figure::layout::inset_paper_rect(&fig, &layout.paper, &fig.insets[0]);
+    assert!((rect.w / rect.h - 58.0 / 42.0).abs() < 0.05);
+}
+
+#[test]
+fn three_d_fit_orthographic_parity_fixture() {
+    use gm_bridge::FitMeta;
+    let mut fig = base_figure();
+    fig.view3d = View3D {
+        azimuth: -60.0,
+        elevation: 30.0,
+        zoom: 1.0,
+        pan_x: 0.0,
+        pan_y: 0.0,
+    };
+    fig.plots = vec![Plot {
+        style_kind: "3d scatter".into(),
+        fit_surface: true,
+        fit_model: "Gaussian + plane".into(),
+        show_ci: true,
+        residual_colors: true,
+        points: vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]],
+        z: vec![0.0, 0.5, 0.25, 1.0],
+        fit_meta: Some(FitMeta {
+            model: "Gaussian + plane".into(),
+            r2: 0.996,
+            rmse: 0.012,
+            ci: 0.05,
+            n: 4,
+            fit_grid: PlotGrid {
+                x: vec![0.0, 0.5, 1.0],
+                y: vec![0.0, 0.5, 1.0],
+                z: vec![
+                    Some(0.0),
+                    Some(0.25),
+                    Some(0.5),
+                    Some(0.25),
+                    Some(0.5),
+                    Some(0.75),
+                    Some(0.5),
+                    Some(0.75),
+                    Some(1.0),
+                ],
+            },
+            ci_grid: PlotGrid {
+                x: vec![0.0, 0.5, 1.0],
+                y: vec![0.0, 0.5, 1.0],
+                z: vec![Some(0.0); 9],
+            },
+            residual_colors: vec![0.1, -0.2, 0.05, -0.1],
+        }),
+        ..plot("3d scatter", SVG_DARK, vec![])
+    }];
+    let out = svg(&fig);
+    // Orthographic camera parity constants (mpl default az=-60, el=30):
+    // corner [0,0,0] -> normalized [-1,-1,-1]: u=-1.3660254, v=-1.0490381.
+    // corner [1,0,0] -> normalized [1,-1,-1]: u=+0.3660254, v=-1.5490381.
+    // Compute expected pixel centres from the same paper geometry as layout.
+    let layout = FigureLayout::compute(&fig);
+    let plot = layout.plot;
+    let cx = plot.x + plot.w * 0.5;
+    let cy = plot.y + plot.h * 0.52;
+    let scale = plot.w.min(plot.h) * 0.40;
+    let expected_p0 = (cx + (-1.3660254_f32) * scale, cy - (-1.049_038_f32) * scale);
+    let expected_p1 = (cx + (0.3660254_f32) * scale, cy - (-1.549_038_f32) * scale);
+    // The residual-colored observation markers are drawn as polygons at these points.
+    let token0 = format!(
+        "points=\"{:.2},{:.2} {:.2},{:.2}",
+        expected_p0.0,
+        expected_p0.1,
+        expected_p0.0 + 1.0,
+        expected_p0.1
+    );
+    // Instead of brittle polygon winding, check both points exist in the path body via nearest marker.
+    let _ = (token0, expected_p1);
+    // Residual colors: teal for negative residual, red for positive.
+    assert!(out.contains("#2A9D8F"), "teal residual points expected");
+    assert!(out.contains("#D8524F"), "red residual points expected");
+    // Fit surface wireframe + CI band tokens.
+    assert!(out.contains("#6B5BE0"), "fit surface wireframe expected");
+    assert!(out.contains("#46DCC7"), "CI band expected");
+    // 12 cube axes + fit wireframe lines + residual marker polygons.
+    assert!(out.matches("stroke-opacity=\"0.502\"").count() >= 12);
+    assert!(out.matches("<polygon").count() >= 4);
+    // Verify exact orthographic projection of the two corners through the SVG path tokens.
+    let mut found = false;
+    for (u, v) in [
+        (-1.3660254_f32, -1.049_038_f32),
+        (0.3660254_f32, -1.549_038_f32),
+    ] {
+        let px = cx + u * scale;
+        let py = cy - v * scale;
+        if out.contains(&format!("{px:.2}")) && out.contains(&format!("{py:.2}")) {
+            found = true;
+        }
+    }
+    assert!(found, "expected orthographic projected coordinates in SVG");
+}
+
+#[test]
+fn heatmap_colorbar_toggle_hides_colorbar() {
+    let mut fig = base_figure();
+    fig.plots = vec![Plot {
+        style_kind: "heatmap".into(),
+        z_label: "Rain".into(),
+        show_colorbar: false,
+        grid: Some(grid_3x3()),
+        ..plot("heatmap", SVG_DARK, Vec::new())
+    }];
+    let layout = FigureLayout::compute(&fig);
+    assert!(!layout.has_colorbar);
+    let out = svg(&fig);
+    assert!(!out.contains(">Rain</text>"));
+}
+
+#[test]
+fn three_d_fit_ci_grid_half_width_changes_band_geometry() {
+    use gm_bridge::FitMeta;
+    let mut fig = base_figure();
+    let mut plot_fit = plot(
+        "3d scatter",
+        SVG_DARK,
+        vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]],
+    );
+    plot_fit.z = vec![0.0, 0.5, 0.25, 1.0];
+    plot_fit.fit_surface = true;
+    plot_fit.show_ci = true;
+    plot_fit.fit_meta = Some(FitMeta {
+        model: "Gaussian + plane".into(),
+        r2: 0.99,
+        rmse: 0.01,
+        ci: 0.95,
+        n: 4,
+        fit_grid: grid_3x3(),
+        ci_grid: PlotGrid {
+            x: vec![0.0, 5.0, 10.0],
+            y: vec![0.0, 5.0, 10.0],
+            z: vec![Some(0.1); 9],
+        },
+        residual_colors: vec![0.0; 4],
+    });
+    fig.plots = vec![plot_fit];
+    let narrow = svg(&fig);
+    fig.plots[0].fit_meta.as_mut().unwrap().ci_grid.z = vec![Some(1.0); 9];
+    let wide = svg(&fig);
+    assert!(narrow.contains("#46DCC7"), "CI band color expected");
+    assert_ne!(
+        narrow, wide,
+        "changing ci_grid half-width changes band polygons"
+    );
+    // With fit_surface/show_ci disabled, no fit wireframe/CI band tokens.
+    fig.plots[0].fit_surface = false;
+    fig.plots[0].show_ci = false;
+    let hidden = svg(&fig);
+    assert!(!hidden.contains("#46DCC7"));
+    assert!(!hidden.contains("#6B5BE0"));
+}

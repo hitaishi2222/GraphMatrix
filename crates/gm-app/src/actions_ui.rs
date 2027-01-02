@@ -10,6 +10,15 @@ use crate::{
     Modal, ModalForm, PickerAction, PickerModal, PreferencesModal, Tool, Workspace,
 };
 
+fn numeric_y_name(ws: &gm_bridge::Worksheet, x_name: &str) -> String {
+    ws.columns
+        .iter()
+        .find(|c| c.name != x_name && c.role == "Y")
+        .or_else(|| ws.columns.iter().find(|c| c.name != x_name))
+        .map(|c| c.name.clone())
+        .unwrap_or_default()
+}
+
 fn analysis_form_for(id: &str, app: &GraphMatrixApp) -> Vec<gm_bridge::FormItem> {
     let ws = &app.snapshot.worksheet;
     let sheet = format!("{} / {}", ws.book, ws.sheet);
@@ -109,6 +118,21 @@ fn analysis_form_for(id: &str, app: &GraphMatrixApp) -> Vec<gm_bridge::FormItem>
             form.push(item("select", "Test", "One-way ANOVA", ""));
             form.push(item("section", "PARAMETERS", "", ""));
             form.push(item("number", "Alpha", "0.05", "level"));
+        }
+        "surface_fit" => {
+            let z_pick = numeric
+                .iter()
+                .copied()
+                .find(|c| c.name != x_name && c.name != numeric_y_name(ws, &x_name))
+                .or_else(|| numeric.last().copied());
+            let z_col = z_pick
+                .map(|c| format!("{} · {}", c.name, c.units))
+                .unwrap_or_else(|| "Z".into());
+            form.push(item("select", "Z column", &z_col, ""));
+            form.push(item("select", "Model", "Gaussian + plane", ""));
+            form.push(item("section", "PARAMETERS", "", ""));
+            form.push(item("number", "Grid points", "21", "pts"));
+            form.push(item("number", "Confidence", "0.95", "level"));
         }
         "batch" => {
             form.push(item("select", "Scope", "All sheets", ""));
@@ -322,9 +346,13 @@ impl GraphMatrixApp {
             }
             Act::Tool(tool) => {
                 self.active_tool = tool;
-                if tool == Tool::Text {
-                    self.selected_annotation = true;
-                }
+                self.selected_annotation = tool == Tool::Text;
+                self.status_message = Some(match tool {
+                    Tool::Range => "Range tool — drag on the plot to select rows".into(),
+                    Tool::Pan => "Pan tool — drag to pan".into(),
+                    Tool::Text => "Text tool — click the plot to place an annotation".into(),
+                    Tool::Select => "Select tool".into(),
+                });
             }
             Act::ToggleInspector => self.inspector_open = !self.inspector_open,
             Act::ToggleReadout => {
@@ -1227,7 +1255,15 @@ impl GraphMatrixApp {
             }
             if matches!(
                 style.as_str(),
-                "line" | "bar" | "area" | "step" | "heatmap" | "contour" | "3d surface"
+                "line"
+                    | "bar"
+                    | "area"
+                    | "step"
+                    | "heatmap"
+                    | "contour"
+                    | "3d surface"
+                    | "box"
+                    | "violin"
             ) {
                 plot.symbol.clear();
             }
@@ -1679,6 +1715,15 @@ impl GraphMatrixApp {
                     mono: true,
                     options: Vec::new(),
                 },
+                FormField {
+                    label: "Date format".into(),
+                    value: self.prefs.date_format.clone(),
+                    mono: false,
+                    options: crate::actions::DATE_FORMAT_OPTIONS
+                        .iter()
+                        .map(|s| (*s).to_string())
+                        .collect(),
+                },
             ],
             toggles: vec![
                 ("Light chrome".to_string(), self.light),
@@ -1793,6 +1838,11 @@ impl GraphMatrixApp {
             .and_then(|f| f.value.trim().parse::<f64>().ok())
             .unwrap_or(self.prefs.axis_label_gap)
             .clamp(0.0, 40.0);
+        self.prefs.date_format = p
+            .fields
+            .get(7)
+            .map(|f| crate::actions::normalize_date_format(&f.value))
+            .unwrap_or_else(|| self.prefs.date_format.clone());
         gm_figure::set_axis_label_gap(self.prefs.axis_label_gap as f32);
         gm_ui::set_ui_zoom_percent(self.prefs.ui_zoom);
         gm_ui::set_high_contrast(self.prefs.high_contrast);
@@ -1816,9 +1866,11 @@ impl GraphMatrixApp {
             "reduced_motion": self.prefs.reduced_motion,
             "color_vision_safe": self.prefs.color_vision_safe,
             "show_live_feed": self.prefs.show_live_feed,
+            "date_format": self.prefs.date_format,
         });
         crate::actions::save_preferences(&self.prefs);
         self.view_sync("prefs.set", payload);
+        self.refresh_snapshot_from_bridge(cx);
         self.modal = None;
         self.status_message = Some("Preferences saved".into());
         cx.notify();
@@ -3622,17 +3674,25 @@ impl GraphMatrixApp {
             && get_val("Window")
                 .map(|v| v.to_lowercase().contains("full"))
                 .unwrap_or(false);
+        let z_col_raw = get_val("Z column").unwrap_or_else(|| y_col.clone());
+        let z_col = strip_units(z_col_raw);
         let mut params = json!({
             "tool": tool,
             "sheet": sheet,
             "x": x_col,
             "y": y_col,
         });
+        if tool == "surface_fit" {
+            params["z"] = json!(z_col);
+        }
         for field in &form {
             if field.kind == "section"
                 || field.kind == "fixed"
                 || field.kind == "select"
-                    && matches!(field.label.as_str(), "Sheet" | "X column" | "Y column")
+                    && matches!(
+                        field.label.as_str(),
+                        "Sheet" | "X column" | "Y column" | "Z column"
+                    )
             {
                 continue;
             }
@@ -3660,6 +3720,7 @@ impl GraphMatrixApp {
                 "Baseline" => Some("baseline"),
                 "Smoothing" => Some("smoothing"),
                 "Model" => Some("model"),
+                "Grid points" => Some("grid_n"),
                 "Loss" => Some("loss"),
                 "Threshold" => Some("threshold"),
                 "Quantiles" => Some("quantiles"),
@@ -5383,6 +5444,7 @@ pub(crate) fn parse_act_name(name: &str, params: &Value) -> Option<Act> {
                 "select" => crate::Tool::Select,
                 "pan" => crate::Tool::Pan,
                 "text" => crate::Tool::Text,
+                "range" => crate::Tool::Range,
                 _ => return None,
             };
             return Some(Act::Tool(tool));

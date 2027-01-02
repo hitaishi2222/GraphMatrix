@@ -51,6 +51,8 @@ _OPS = (
     "shortcuts",
     "set_shortcut",
     "reset_shortcut",
+    "ui",
+    "memory",
 )
 
 #: Client-side default timeout in seconds.

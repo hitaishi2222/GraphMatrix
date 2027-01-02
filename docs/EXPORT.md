@@ -28,6 +28,26 @@ Headless MCP, CLI, and scripting exports use the native GPUI renderer when the
 mode), so agents get the same design as the app; if the binary or
 `rsvg-convert` is missing, they fall back to the matplotlib exporter.
 
+## 0.2.0 export coverage
+
+- **Grouped statistical plots:** box/violin glyphs, jittered individual points,
+  n labels, 1.5×IQR whiskers/outliers, significance brackets (`p = …`) and
+  optional stats table are rendered by matplotlib and native SVG/layout.
+- **Matrix/raster:** heatmap/contour/3-D surface read true X/Y coordinates and
+  value masks; masked cells are left blank/hatched and counted; colorbars
+  include labels/units; equal aspect, interpolation and origin controls apply.
+- **Date/time axes:** tick positions/labels come from the shared core date
+  model (timezone, locale, locator, missing-date policy); exports are
+  timezone-stable and gap/zero policies are shared.
+- **Figure composition:** one panel/inset tree drives native preview, SVG and
+  matplotlib: panel letters, mm insets, shared/independent scales, clipping and
+  template paper size.
+- **3-D parity:** orthographic camera (fixture 3D-04), fitted Gaussian + plane
+  surface, 95% CI band and residual-colored observations share camera/projection
+  fixtures across native preview, SVG and matplotlib.
+- **Parity fixtures:** `contracts/export_parity.json` plus
+  `tests/test_v020_core_features.py` and `crates/gm-figure/tests/visual_regression.rs`.
+
 ## Intentional differences
 
 - **EPS/PDF:** native export delegates to `rsvg-convert` when installed; the
@@ -37,8 +57,9 @@ mode), so agents get the same design as the app; if the binary or
   backend. Pixel-identical output is not guaranteed across OS font stacks;
   semantic structure and layout geometry are verified instead.
 - **3D:** native uses the Scene2D orthographic projection stored in
-  `layout["view3d"]`; matplotlib uses `mpl_toolkits.mplot3d` with the same
-  camera angles. Surface shading/edge details differ.
+  `layout["view3d"]`; matplotlib uses `mpl_toolkits.mplot3d` with orthographic
+  projection and matching azimuth/elevation/zoom. Surface shading/edge details
+  differ; projection parity is checked in fixture 3D-04.
 - **Hero UI chrome:** the native export path can optionally include/exclude UI
   themes through paper/plot themes; Python export always produces standalone
   publication figures (white/transparent/theme-driven background).

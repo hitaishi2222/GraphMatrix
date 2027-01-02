@@ -24,7 +24,7 @@ def _save_sample(path: Path) -> Project:
 
 
 def test_format_fixtures_open_and_upgrade_across_versions(tmp_path):
-    for version in (1, 2, 3):
+    for version in (1, 2, 3, 4):
         fixture = FIXTURES / f"v{version}.rsproj"
         assert fixture.is_file(), fixture
         project = Project.open(fixture)
@@ -39,7 +39,7 @@ def test_format_fixtures_open_and_upgrade_across_versions(tmp_path):
         project.save(upgraded)
         with zipfile.ZipFile(upgraded) as zf:
             manifest = json.loads(zf.read("project.json"))
-        assert manifest["version"] == FORMAT_VERSION == 3
+        assert manifest["version"] == FORMAT_VERSION == 4
         reopened = Project.open(upgraded)
         assert reopened.workbooks[0].sheet("Meas").num_rows == 4
         assert reopened.graphs[0].title == "Linear"
@@ -47,16 +47,22 @@ def test_format_fixtures_open_and_upgrade_across_versions(tmp_path):
 
 def test_migrations_are_explicit_and_reject_future_or_invalid_versions():
     assert (
-        migrate_payload({"format": "graphmatrix-project", "version": 1})["version"] == 3
+        migrate_payload({"format": "graphmatrix-project", "version": 1})["version"] == 4
     )
     assert (
         migrate_payload(
             {"format": "graphmatrix-project", "version": 2, "versions": []}
         )["version"]
-        == 3
+        == 4
+    )
+    assert (
+        migrate_payload(
+            {"format": "graphmatrix-project", "version": 3, "versions": []}
+        )["version"]
+        == 4
     )
     with pytest.raises(ValueError, match="newer GraphMatrix"):
-        migrate_payload({"format": "graphmatrix-project", "version": 4})
+        migrate_payload({"format": "graphmatrix-project", "version": 5})
     with pytest.raises(ValueError, match="invalid project version"):
         migrate_payload({"format": "graphmatrix-project", "version": "abc"})
     with pytest.raises(ValueError, match="unsupported project format"):

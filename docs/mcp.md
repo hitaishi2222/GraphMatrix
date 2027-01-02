@@ -119,6 +119,31 @@ configuration in the app.
 
 Use `live_run` for workflows that the high-level tools do not cover.
 
+## 0.2.0 live tools
+
+- **Formulas:** `live_set_formula(sheet, column, expression, anchor_row=None,
+  auto_recalculate=True, missing_policy="propagate")`,
+  `live_set_formula_options`, `live_revert_formula`.
+- **Dates:** `live_set_date_column(sheet, column, timezone, date_format,
+  date_locale)`, `live_set_date_axis(graph, panel, timezone, date_format,
+  date_locale, tick_locator, missing_date_policy)`.
+- **Matrix/NetCDF:** `live_import_netcdf(path, variable, x, y, time_index,
+  missing_policy, as_matrix, preserve_metadata, sheet, book)`.
+- **Range selection:** `live_select_range(graph, panel, x_min, x_max, sheet, x,
+  y, row_start, row_end)`, `live_clear_selection`, `live_selection_action(
+  action="fit"|"slope"|"stats"|"copy", apply=None, mode="both")`.
+- **Grouped plots:** `live_add_stat_plot(graph, source, x, y, group, style,
+  panel, legend, ...options)`; `live_add_plot`/`live_update_plot` also accept
+  `group`, `show_points`, `show_n`, `show_outliers`, `whisker`,
+  `missing_groups`, `stats_test`, `significance`, `show_stats_table`,
+  `box_opacity`, `palette`.
+- **Composition:** `live_add_inset`, `live_update_inset`, `live_remove_inset`,
+  `live_compose_figures(name, sources, template, width_mm, height_mm, dpi)`.
+- **Recipes:** `live_list_recipes`, `live_save_recipe`, `live_validate_recipe`,
+  `live_run_recipe(recipe, apply=False)`.
+- **3-D fit and diagnostics:** `live_fit_surface(sheet, x, y, z, model)`,
+  `live_memory_stats()`.
+
 ## Keybinding tools
 
 Keybinding tools are **live-only**. They require a running GraphMatrix window

@@ -136,8 +136,30 @@ Plot styles:
 | Family | Styles |
 | --- | --- |
 | 2D | line, scatter, line+symbol, bar, area, step, errorbar |
+| Statistical | box (rendered as Box + points; `box + points` alias accepted), violin |
 | Z/colour | color-mapped scatter, heatmap, contour |
 | 3D (native Rust Scene2D projection and export; no PyVista UI) | 3d scatter, 3d surface |
+
+Grouped statistical plot fields: `group` (grouping column), `show_points`,
+`show_n`, `show_outliers`, `whisker` (default 1.5×IQR), `missing_groups`
+(`omit_report`/`include`), `stats_test` (`welch_holm`), `significance`,
+`show_stats_table`, `box_opacity`, `palette` (`colorblind-8`).
+
+Matrix/render fields on plots: `interpolation` (`none`/`nearest`/`bilinear`),
+`origin` (`lower`/`upper`), `equal_aspect`, `show_colorbar`, `mask_hatch`.
+3-D fit overlay fields: `fit_surface`, `fit_model` (`Gaussian + plane`),
+`show_ci`, `residual_colors`, `surface_opacity`.
+
+Date axis fields on a layer/panel: `x_timezone`, `x_date_format`,
+`x_date_locale`, `x_tick_locator` (`auto`/`days`/`weeks`/`months`),
+`missing_date_policy` (`skip_report`/`gap`/`zero`).
+
+Composition/insets on a graph: `composition` (`template` = `1x1`/`1x2`/`2x2`/
+`l-inset`, `width_mm`, `height_mm`, `dpi`, `snap_mm`, `show_guides`,
+`clip_inset`), `insets[]` (`id`, `name`, `title`, `source_graph`,
+`source_panel`, `linked_panel`, `x_mm`/`y_mm`/`w_mm`/`h_mm`, `x_min`/`x_max`/
+`y_min`/`y_max`, `share_x`/`share_y`, `clip`, `show_axes`, `show_legend`),
+`show_panel_labels`.
 
 Line styles: solid, dash, dot, dashdot, longdash. Marker symbols include common
 marker shapes with a symbol-size field. Plot properties include style, line
@@ -167,12 +189,34 @@ and band pitch. Figure layout overrides and drawings live in
 | Baselines | Polynomial, linear, ALS, rolling ball, rubber band, median |
 | Statistics | Independent t-test, paired t-test, one-sample t-test, one-way ANOVA, Pearson/Spearman correlation, correlation matrix, histogram |
 | Digitizing | Native form uses image and X/Y bounds; API/MCP add anchors, darkness threshold or colour isolation, tolerance, inversion, X range, aggregation, linear/log axes |
-| Recipes | descriptive, regression, fit, peaks, deconvolution, signal, slope, digitize |
+| Surface fit | Gaussian + plane 3-D surface fit with parameter error/CI95, R², RMSE, residual signs, fit grid and CI grid (`surface_fit` tool) |
+| Grouped statistics | Per-group n/mean/median/quartiles/whiskers/outliers; Welch t-tests with Holm step-down p-values and significance brackets |
+| Recipes v2 | Ordered multi-step recipe documents + built-in library/templates; validation, progress/cancel, batch over sheets; legacy single-operation recipes still supported |
 | Batch | Batch import, batch statistics, batch tool over sheets; headless batch recipe/report helpers via core API |
 
 Analysis results can add curves back as columns or plot them on the active
 graph; reports can annotate graphs and export tables. Provenance records
 analysis entries.
+
+## Range selection, formulas and composition
+
+- **Shared selection** (`core.selection`): `select_rows(sheet, start, end)`,
+  `select_x_range(project, source, x, y, x_min, x_max)`, `selection_analysis`,
+  `apply_selection_result`. Selection carries stable `row_ids` from the
+  worksheet (`source_row`) plus X/Y bounds and linked views. Bridge methods:
+  `selection.set_range`, `selection.set_rows`, `selection.clear`,
+  `selection.action` (`fit`/`slope`/`stats`/`copy`, `apply` optional).
+- **Formula evaluator** (`core.model.formula`): column names, positional `C1`
+  aliases and spreadsheet letters; relative `A12` references broadcast from
+  `Column.formula_anchor_row`, `$A$12` pins a row; missing policies `propagate`
+  and `zero`; cycle/error state stored on the worksheet
+  (`formula_errors`, `formula_cycles`, `formula_ms`). Bridge methods:
+  `worksheet.formula` (accepts `anchor_row`, `auto_recalculate`,
+  `missing_policy`), `worksheet.formula_options`, `worksheet.revert_formula`,
+  `worksheet.recalculate`.
+- **Composition:** bridge methods `graph.add_inset`, `graph.update_inset`,
+  `graph.remove_inset`, `graph.compose`; export uses the same panel/inset tree
+  in native SVG and matplotlib.
 
 ## Import and export formats
 

@@ -379,6 +379,27 @@ def _live_api(method: str, **kwargs: Any) -> Any:
         "def _conv(o):\n"
         "    if hasattr(o, 'to_dict'):\n"
         "        return o.to_dict()\n"
+        "    if hasattr(o, 'summary') and hasattr(o, 'kind'):\n"
+        "        return {\n"
+        "            'kind': getattr(o, 'kind', 'analysis'),\n"
+        "            'title': getattr(o, 'title', ''),\n"
+        "            'summary': _conv(getattr(o, 'summary', {})),\n"
+        "            'tables': _conv(getattr(o, 'tables', {})),\n"
+        "            'parameters': [\n"
+        "                {\n"
+        "                    'name': getattr(p, 'name', ''),\n"
+        "                    'value': getattr(p, 'value', None),\n"
+        "                    'error': getattr(p, 'error', None),\n"
+        "                    'ci95': getattr(p, 'ci95', None),\n"
+        "                }\n"
+        "                for p in (getattr(o, 'parameters', []) or [])\n"
+        "            ],\n"
+        "            'curves': _conv(getattr(o, 'curves', {})),\n"
+        "            'surfaces': _conv(getattr(o, 'surfaces', {})),\n"
+        "            'notes': getattr(o, 'notes', ''),\n"
+        "        }\n"
+        "    if hasattr(o, 'tolist'):\n"
+        "        return o.tolist()\n"
         "    if isinstance(o, (list, tuple)):\n"
         "        return [_conv(v) for v in o]\n"
         "    if isinstance(o, dict):\n"
@@ -516,14 +537,64 @@ def live_add_plot(
     edge_color: str = "",
     edge_width: float = 0.0,
     hatch: str = "",
+    group: str = "",
+    show_points: bool | None = None,
+    show_n: bool | None = None,
+    show_outliers: bool | None = None,
+    whisker: float | None = None,
+    missing_groups: str | None = None,
+    stats_test: str | None = None,
+    significance: bool | None = None,
+    show_stats_table: bool | None = None,
+    box_opacity: float | None = None,
+    palette: str | None = None,
+    interpolation: str | None = None,
+    origin: str | None = None,
+    equal_aspect: bool | None = None,
+    show_colorbar: bool | None = None,
+    mask_hatch: bool | None = None,
+    fit_surface: bool | None = None,
+    fit_model: str | None = None,
+    show_ci: bool | None = None,
+    residual_colors: bool | None = None,
+    surface_opacity: float | None = None,
 ) -> dict[str, Any]:
     """Add one series to a panel of an existing graph in the running GUI.
 
     ``panel`` is 1-based; panels that do not exist yet are created, so a stack
     or grid can be filled panel by panel. ``y_axis="right"`` puts the series
     on the secondary axis of a double-Y graph. With ``replace`` the panel's
-    current series are removed first.
+    current series are removed first. v0.2.0 options cover grouped box/violin
+    plots (``style="box"`` / ``"violin"``, ``group``), matrix heatmaps
+    (``z`` = matrix value variable, ``style="heatmap"``) and 3-D surface fits
+    (``fit_surface=True``, ``fit_model="Gaussian + plane"``).
     """
+    extras: dict[str, Any] = {}
+    for key, value in (
+        ("group", group or None),
+        ("show_points", show_points),
+        ("show_n", show_n),
+        ("show_outliers", show_outliers),
+        ("whisker", whisker),
+        ("missing_groups", missing_groups),
+        ("stats_test", stats_test),
+        ("significance", significance),
+        ("show_stats_table", show_stats_table),
+        ("box_opacity", box_opacity),
+        ("palette", palette),
+        ("interpolation", interpolation),
+        ("origin", origin),
+        ("equal_aspect", equal_aspect),
+        ("show_colorbar", show_colorbar),
+        ("mask_hatch", mask_hatch),
+        ("fit_surface", fit_surface),
+        ("fit_model", fit_model),
+        ("show_ci", show_ci),
+        ("residual_colors", residual_colors),
+        ("surface_opacity", surface_opacity),
+    ):
+        if value is not None:
+            extras[key] = value
     return _live_call(
         "add_plot",
         graph_name=graph,
@@ -552,6 +623,7 @@ def live_add_plot(
         edge_color=edge_color,
         edge_width=edge_width,
         hatch=hatch,
+        **extras,
     )
 
 
@@ -673,7 +745,7 @@ def live_save(path: str = "") -> dict[str, Any]:
 
 
 def live_export(
-    graphs: str | None = None,
+    graphs: str | list[str] | None = None,
     out_dir: str = ".",
     format: str = "pdf",
     dpi: int = 300,
@@ -694,7 +766,9 @@ def live_export(
     to override the graph's paper size explicitly.
     """
     names = None
-    if graphs:
+    if isinstance(graphs, (list, tuple)):
+        names = [str(n).strip() for n in graphs if str(n).strip()]
+    elif graphs:
         names = [n.strip() for n in str(graphs).split(",") if n.strip()]
     payload = {
         "graphs": names,
@@ -1222,6 +1296,27 @@ def live_update_plot(
     edge_color: str | None = None,
     edge_width: float | None = None,
     hatch: str | None = None,
+    group: str | None = None,
+    show_points: bool | None = None,
+    show_n: bool | None = None,
+    show_outliers: bool | None = None,
+    whisker: float | None = None,
+    missing_groups: str | None = None,
+    stats_test: str | None = None,
+    significance: bool | None = None,
+    show_stats_table: bool | None = None,
+    box_opacity: float | None = None,
+    palette: str | None = None,
+    interpolation: str | None = None,
+    origin: str | None = None,
+    equal_aspect: bool | None = None,
+    show_colorbar: bool | None = None,
+    mask_hatch: bool | None = None,
+    fit_surface: bool | None = None,
+    fit_model: str | None = None,
+    show_ci: bool | None = None,
+    residual_colors: bool | None = None,
+    surface_opacity: float | None = None,
 ) -> dict[str, Any]:
     """Update plot fields (symbol_size/fill/bar_width/edge_color/hatch/...)."""
     fields: dict[str, Any] = {}
@@ -1241,6 +1336,27 @@ def live_update_plot(
         ("edge_color", edge_color),
         ("edge_width", edge_width),
         ("hatch", hatch),
+        ("group", group),
+        ("show_points", show_points),
+        ("show_n", show_n),
+        ("show_outliers", show_outliers),
+        ("whisker", whisker),
+        ("missing_groups", missing_groups),
+        ("stats_test", stats_test),
+        ("significance", significance),
+        ("show_stats_table", show_stats_table),
+        ("box_opacity", box_opacity),
+        ("palette", palette),
+        ("interpolation", interpolation),
+        ("origin", origin),
+        ("equal_aspect", equal_aspect),
+        ("show_colorbar", show_colorbar),
+        ("mask_hatch", mask_hatch),
+        ("fit_surface", fit_surface),
+        ("fit_model", fit_model),
+        ("show_ci", show_ci),
+        ("residual_colors", residual_colors),
+        ("surface_opacity", surface_opacity),
     ):
         if value is not None:
             fields[key] = value
@@ -1258,6 +1374,365 @@ def live_add_layer(graph: str, name: str | None = None) -> dict[str, Any]:
     """Add a panel/layer (auto-placed in the first free grid cell)."""
     res = _live_api("add_layer", graph_name=graph, name=name)
     return res if isinstance(res, dict) else {"layer": res}
+
+
+# -- v0.2.0 live tools -------------------------------------------------------
+
+
+def live_set_formula(
+    sheet: str = "",
+    column: str = "",
+    expression: str = "",
+    anchor_row: int | None = None,
+    auto_recalculate: bool = True,
+    missing_policy: str = "propagate",
+) -> dict[str, Any]:
+    """Set an auto-recalculating column formula (anchored at a row for A1 refs)."""
+    return _live_api(
+        "set_column_formula",
+        source=sheet,
+        column=column,
+        expression=expression,
+        anchor_row=anchor_row,
+        auto_recalculate=auto_recalculate,
+        missing_policy=missing_policy,
+    )
+
+
+def live_set_formula_options(
+    sheet: str = "",
+    column: str = "",
+    auto_recalculate: bool | None = None,
+    missing_policy: str | None = None,
+) -> dict[str, Any]:
+    """Toggle Auto-recalculate / missing-data policy for a formula column."""
+    kwargs: dict[str, Any] = {}
+    if auto_recalculate is not None:
+        kwargs["auto_recalculate"] = auto_recalculate
+    if missing_policy is not None:
+        kwargs["missing_policy"] = missing_policy
+    return _live_api("set_formula_options", source=sheet, column=column, **kwargs)
+
+
+def live_revert_formula(sheet: str = "", column: str = "") -> dict[str, Any]:
+    """Revert a cycle/error formula to its last valid expression."""
+    return _live_api("revert_formula", source=sheet, column=column)
+
+
+def live_set_date_column(
+    sheet: str = "",
+    column: str = "",
+    timezone: str = "",
+    date_format: str = "",
+    date_locale: str = "",
+) -> dict[str, Any]:
+    """Set durable timezone/format metadata on a Date column."""
+    return _live_api(
+        "set_date_column",
+        source=sheet,
+        column=column,
+        timezone=timezone,
+        date_format=date_format,
+        date_locale=date_locale,
+    )
+
+
+def live_set_date_axis(
+    graph: str,
+    panel: int = 1,
+    timezone: str = "",
+    date_format: str = "",
+    date_locale: str = "",
+    tick_locator: str = "auto",
+    missing_date_policy: str = "skip_report",
+) -> dict[str, Any]:
+    """Configure date/time axis timezone, ticks and missing-date policy."""
+    return _live_api(
+        "set_date_axis",
+        graph_name=graph,
+        panel=max(0, int(panel) - 1),
+        timezone=timezone,
+        date_format=date_format,
+        date_locale=date_locale,
+        tick_locator=tick_locator,
+        missing_date_policy=missing_date_policy,
+    )
+
+
+def live_import_netcdf(
+    path: str,
+    variable: str = "",
+    x: str = "",
+    y: str = "",
+    time_index: int | None = None,
+    missing_policy: str = "mask_nan",
+    as_matrix: bool = True,
+    preserve_metadata: bool = True,
+    sheet: str = "",
+    book: str = "",
+) -> dict[str, Any]:
+    """Import a NetCDF matrix/raster file into the live project (undoable)."""
+    return _live_api(
+        "import_netcdf",
+        path=path,
+        variable=variable or None,
+        x=x or None,
+        y=y or None,
+        time_index=time_index,
+        missing_policy=missing_policy,
+        as_matrix=as_matrix,
+        preserve_metadata=preserve_metadata,
+        book=book or None,
+        sheet=sheet or None,
+    )
+
+
+def live_select_range(
+    graph: str = "",
+    panel: int = 1,
+    x_min: float | None = None,
+    x_max: float | None = None,
+    sheet: str = "",
+    x: str = "",
+    y: str = "",
+    row_start: int | None = None,
+    row_end: int | None = None,
+) -> dict[str, Any]:
+    """Select a shared range on a graph (by X range) or worksheet rows."""
+    kwargs: dict[str, Any] = {
+        "graph_name": graph or None,
+        "panel": max(0, int(panel) - 1),
+    }
+    if sheet:
+        kwargs["sheet"] = sheet
+    if x:
+        kwargs["x"] = x
+    if y:
+        kwargs["y"] = y
+    if row_start is not None or row_end is not None:
+        kwargs["row_start"] = row_start
+        kwargs["row_end"] = row_end
+    else:
+        kwargs["x_min"] = x_min
+        kwargs["x_max"] = x_max
+    return _live_api("select_range", **kwargs)
+
+
+def live_clear_selection() -> dict[str, Any]:
+    """Clear the shared graph/worksheet range selection."""
+    return _live_api("clear_selection")
+
+
+def live_selection_action(
+    action: str = "fit", apply: bool | None = None, mode: str = "both"
+) -> dict[str, Any]:
+    """Run fit/slope/stats/copy on the selected rows (fit/slope apply undoably)."""
+    kwargs: dict[str, Any] = {"kind": action, "mode": mode}
+    if apply is not None:
+        kwargs["apply"] = apply
+    return _live_api("selection_result", **kwargs)
+
+
+def live_add_stat_plot(
+    graph: str,
+    source: str,
+    x: str,
+    y: str,
+    group: str = "",
+    style: str = "box",
+    panel: int = 1,
+    legend: str = "",
+    show_points: bool | None = None,
+    show_n: bool | None = None,
+    show_outliers: bool | None = None,
+    whisker: float | None = None,
+    missing_groups: str | None = None,
+    stats_test: str | None = None,
+    significance: bool | None = None,
+    show_stats_table: bool | None = None,
+    box_opacity: float | None = None,
+    palette: str | None = None,
+) -> dict[str, Any]:
+    """Add a grouped box/violin plot on a panel of a live graph."""
+    return live_add_plot(
+        graph=graph,
+        source=source,
+        x=x,
+        y=y,
+        style=style,
+        legend=legend,
+        panel=panel,
+        group=group,
+        show_points=show_points,
+        show_n=show_n,
+        show_outliers=show_outliers,
+        whisker=whisker,
+        missing_groups=missing_groups,
+        stats_test=stats_test,
+        significance=significance,
+        show_stats_table=show_stats_table,
+        box_opacity=box_opacity,
+        palette=palette,
+    )
+
+
+def live_add_inset(
+    graph: str,
+    source_graph: str = "",
+    linked_panel: int | None = 1,
+    x_mm: float = 0.0,
+    y_mm: float = 0.0,
+    w_mm: float = 40.0,
+    h_mm: float = 30.0,
+    x_min: float | None = None,
+    x_max: float | None = None,
+    y_min: float | None = None,
+    y_max: float | None = None,
+    title: str = "",
+    name: str = "",
+    share_x: bool = True,
+    share_y: bool = False,
+    clip: bool = True,
+    show_axes: bool = True,
+) -> dict[str, Any]:
+    """Add a linked inset axes view to a composed figure."""
+    fields: dict[str, Any] = {
+        "source_graph": source_graph,
+        "x_mm": x_mm,
+        "y_mm": y_mm,
+        "w_mm": w_mm,
+        "h_mm": h_mm,
+        "x_min": x_min,
+        "x_max": x_max,
+        "y_min": y_min,
+        "y_max": y_max,
+        "title": title,
+        "name": name,
+        "share_x": share_x,
+        "share_y": share_y,
+        "clip": clip,
+        "show_axes": show_axes,
+    }
+    if linked_panel is not None:
+        fields["linked_panel"] = max(0, int(linked_panel) - 1)
+    return _live_api("add_inset", graph_name=graph, **fields)
+
+
+def live_update_inset(
+    graph: str,
+    inset: str,
+    name: str | None = None,
+    title: str | None = None,
+    source_graph: str | None = None,
+    source_panel: int | None = None,
+    x_mm: float | None = None,
+    y_mm: float | None = None,
+    w_mm: float | None = None,
+    h_mm: float | None = None,
+    x_min: float | None = None,
+    x_max: float | None = None,
+    y_min: float | None = None,
+    y_max: float | None = None,
+    linked_panel: int | None = None,
+    share_x: bool | None = None,
+    share_y: bool | None = None,
+    clip: bool | None = None,
+    show_axes: bool | None = None,
+    show_legend: bool | None = None,
+) -> dict[str, Any]:
+    """Update position/size/link/scale fields of an inset."""
+    fields: dict[str, Any] = {}
+    for key, value in (
+        ("name", name),
+        ("title", title),
+        ("source_graph", source_graph),
+        ("source_panel", source_panel),
+        ("x_mm", x_mm),
+        ("y_mm", y_mm),
+        ("w_mm", w_mm),
+        ("h_mm", h_mm),
+        ("x_min", x_min),
+        ("x_max", x_max),
+        ("y_min", y_min),
+        ("y_max", y_max),
+        ("share_x", share_x),
+        ("share_y", share_y),
+        ("clip", clip),
+        ("show_axes", show_axes),
+        ("show_legend", show_legend),
+    ):
+        if value is not None:
+            fields[key] = value
+    if linked_panel is not None:
+        fields["linked_panel"] = max(0, linked_panel - 1)
+    return _live_api("update_inset", graph_name=graph, inset_id=inset, **fields)
+
+
+def live_remove_inset(graph: str, inset: str) -> dict[str, Any]:
+    """Remove an inset from a figure."""
+    return _live_api("remove_inset", graph_name=graph, inset_id=inset)
+
+
+def live_compose_figures(
+    name: str,
+    sources: list[str] | None = None,
+    template: str = "l-inset",
+    width_mm: float = 180.0,
+    height_mm: float = 120.0,
+    dpi: int = 300,
+) -> dict[str, Any]:
+    """Compose existing graphs into a multi-panel figure with optional inset."""
+    return _live_api(
+        "compose_figures",
+        name=name,
+        sources=sources or [],
+        template=template,
+        width_mm=width_mm,
+        height_mm=height_mm,
+        dpi=dpi,
+    )
+
+
+def live_list_recipes() -> dict[str, Any]:
+    """List built-in and saved recipes in the live project."""
+    return {"recipes": _live_api("list_recipes")}
+
+
+def live_save_recipe(recipe: dict[str, Any], persist: bool = True) -> dict[str, Any]:
+    """Save (or upsert) an ordered multi-step recipe in the project."""
+    return _live_api("save_recipe", recipe=recipe, persist=persist)
+
+
+def live_validate_recipe(recipe: dict[str, Any] | str) -> dict[str, Any]:
+    """Validate a recipe against the live project's data before running."""
+    return _live_api("validate_recipe", recipe=recipe)
+
+
+def live_run_recipe(
+    recipe: dict[str, Any] | str,
+    apply: bool = False,
+) -> dict[str, Any]:
+    """Run a validated recipe (fit/peaks/stats/surface...) on the live project."""
+    return _live_api("run_recipe", recipe=recipe, apply=apply)
+
+
+def live_fit_surface(
+    sheet: str,
+    x: str,
+    y: str,
+    z: str,
+    model: str = "Gaussian + plane",
+) -> dict[str, Any]:
+    """Fit a 3-D surface (Gaussian + plane) with uncertainty reporting."""
+    return _live_api("fit_surface", source=sheet, x=x, y=y, z=z, model=model)
+
+
+def live_memory_stats() -> dict[str, Any]:
+    """Current GUI/sidecar RSS and cache counts for memory diagnostics."""
+    try:
+        return _gui("memory")
+    except UnsupportedOp:
+        return _live_call("memory_stats")
 
 
 mcp = _make_mcp() if FastMCP is not None else None
@@ -1304,6 +1779,26 @@ if mcp is not None:
     mcp.tool(live_list_drawings)
     mcp.tool(live_update_plot)
     mcp.tool(live_add_layer)
+    mcp.tool(live_set_formula)
+    mcp.tool(live_set_formula_options)
+    mcp.tool(live_revert_formula)
+    mcp.tool(live_set_date_column)
+    mcp.tool(live_set_date_axis)
+    mcp.tool(live_import_netcdf)
+    mcp.tool(live_select_range)
+    mcp.tool(live_clear_selection)
+    mcp.tool(live_selection_action)
+    mcp.tool(live_add_stat_plot)
+    mcp.tool(live_add_inset)
+    mcp.tool(live_update_inset)
+    mcp.tool(live_remove_inset)
+    mcp.tool(live_compose_figures)
+    mcp.tool(live_list_recipes)
+    mcp.tool(live_save_recipe)
+    mcp.tool(live_validate_recipe)
+    mcp.tool(live_run_recipe)
+    mcp.tool(live_fit_surface)
+    mcp.tool(live_memory_stats)
 
 
 def build_parser() -> argparse.ArgumentParser:

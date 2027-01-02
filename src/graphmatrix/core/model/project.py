@@ -40,9 +40,29 @@ def _is_numeric_dtype(dtype: np.dtype) -> bool:
     return np.dtype(dtype).kind in "fiub"
 
 
+def _save_array(array: np.ndarray, arrays: dict[str, bytes], prefix: str) -> str:
+    key = f"arrays/{prefix}_{len(arrays):05d}.npy"
+    buffer = io.BytesIO()
+    np.save(buffer, array)
+    arrays[key] = buffer.getvalue()
+    return key
+
+
 def _externalize(node: Any, arrays: dict[str, bytes]) -> Any:
-    """Replace numeric column data with a reference to a .npy entry."""
+    """Replace numeric column/matrix data with references to .npy entries."""
     if isinstance(node, dict):
+        if node.get("format") == "graphmatrix-matrix":
+            out = dict(node)
+            for key, dtype in (
+                ("x", float),
+                ("y", float),
+                ("values", float),
+                ("mask", bool),
+            ):
+                if key in out:
+                    array = np.asarray(out.pop(key), dtype=dtype)
+                    out[f"{key}_array"] = _save_array(array, arrays, f"matrix_{key}")
+            return out
         if "col_type" in node and "data" in node:
             node = dict(node)
             try:
@@ -51,10 +71,7 @@ def _externalize(node: Any, arrays: dict[str, bytes]) -> Any:
                 dtype = None
             if dtype is not None and _is_numeric_dtype(dtype):
                 array = np.asarray(node["data"], dtype=dtype)
-                key = f"arrays/col_{len(arrays):05d}.npy"
-                buffer = io.BytesIO()
-                np.save(buffer, array)
-                arrays[key] = buffer.getvalue()
+                key = _save_array(array, arrays, "col")
                 del node["data"]
                 node["array"] = key
             return node
@@ -64,35 +81,56 @@ def _externalize(node: Any, arrays: dict[str, bytes]) -> Any:
     return node
 
 
+def _load_array_entry(zf: zipfile.ZipFile, entry: Any) -> np.ndarray:
+    if not isinstance(entry, str) or not entry.startswith("arrays/"):
+        raise ValueError(f"invalid array entry reference: {entry!r}")
+    parts = Path(entry).parts
+    if ".." in parts or entry.startswith("/") or len(parts) != 2:
+        raise ValueError(f"invalid array entry path: {entry!r}")
+    try:
+        raw = zf.read(entry)
+    except KeyError as exc:
+        raise ValueError(f"missing array entry: {entry}") from exc
+    if len(raw) > MAX_ARRAY_BYTES:
+        raise ValueError(f"array entry too large: {entry}")
+    try:
+        array = np.load(io.BytesIO(raw), allow_pickle=False)
+    except (ValueError, OSError, EOFError) as exc:
+        raise ValueError(f"invalid array entry {entry}: {exc}") from exc
+    if not isinstance(array, np.ndarray):
+        raise ValueError(f"array entry {entry} is not an ndarray")
+    if array.dtype.kind == "O":
+        raise ValueError(f"array entry {entry} uses unsupported object dtype")
+    return array
+
+
 def _internalize(node: Any, zf: zipfile.ZipFile) -> Any:
-    """Load numeric column data back from .npy entries with bounds checks."""
+    """Load numeric column/matrix data back from .npy entries with bounds."""
     if isinstance(node, dict):
+        if node.get("format") == "graphmatrix-matrix":
+            out = dict(node)
+            for key in ("x", "y", "values", "mask"):
+                ref_key = f"{key}_array"
+                if ref_key in out:
+                    array = _load_array_entry(zf, out.pop(ref_key))
+                    allowed_ndim = (1,) if key in ("x", "y") else (1, 2)
+                    if array.ndim not in allowed_ndim:
+                        raise ValueError(
+                            f"matrix {key} array must be "
+                            f"{allowed_ndim}-D, got shape {array.shape}"
+                        )
+                    if key == "mask" and array.dtype.kind not in "biuf":
+                        raise ValueError("matrix mask array must be boolean/numeric")
+                    out[key] = array
+            return out
         if "array" in node:
             node = dict(node)
             entry = node["array"]
-            if not isinstance(entry, str) or not entry.startswith("arrays/"):
-                raise ValueError(f"invalid array entry reference: {entry!r}")
-            parts = Path(entry).parts
-            if ".." in parts or entry.startswith("/") or len(parts) != 2:
-                raise ValueError(f"invalid array entry path: {entry!r}")
-            try:
-                raw = zf.read(entry)
-            except KeyError as exc:
-                raise ValueError(f"missing array entry: {entry}") from exc
-            if len(raw) > MAX_ARRAY_BYTES:
-                raise ValueError(f"array entry too large: {entry}")
-            try:
-                array = np.load(io.BytesIO(raw), allow_pickle=False)
-            except (ValueError, OSError, EOFError) as exc:
-                raise ValueError(f"invalid array entry {entry}: {exc}") from exc
-            if not isinstance(array, np.ndarray):
-                raise ValueError(f"array entry {entry} is not an ndarray")
+            array = _load_array_entry(zf, entry)
             if array.ndim != 1:
                 raise ValueError(
                     f"array entry {entry} must be 1-D, got shape {array.shape}"
                 )
-            if array.dtype.kind == "O":
-                raise ValueError(f"array entry {entry} uses unsupported object dtype")
             del node["array"]
             node["data"] = array
             return node
@@ -110,6 +148,9 @@ class Project:
         self.workbooks: list[Workbook] = []
         self.graphs: list[Graph] = []
         self.versions: list[dict[str, Any]] = []
+        #: Saved v0.2.0 recipe documents and the persisted provenance log.
+        self.recipes: list[dict[str, Any]] = []
+        self.provenance: list[dict[str, Any]] = []
 
     # -- workbooks -----------------------------------------------------------
     def add_workbook(self, workbook: Workbook, *, index: int | None = None) -> Workbook:
@@ -256,6 +297,15 @@ class Project:
             i += 1
         return f"{prefix}{i}"
 
+    def remap_graph(self, old: str, new: str) -> None:
+        """Rewrite inset/composition references after renaming a graph."""
+        if old == new:
+            return
+        for graph in self.graphs:
+            for inset in getattr(graph, "insets", []):
+                if inset.source_graph == old:
+                    inset.source_graph = new
+
     def remap_sources(self, old: str, new: str) -> None:
         """Rewrite plot references so ``old``/``old/...`` becomes ``new``.
 
@@ -282,6 +332,8 @@ class Project:
             "workbooks": [b.to_dict() for b in self.workbooks],
             "graphs": [g.to_dict() for g in self.graphs],
             "versions": self.versions,
+            "recipes": [dict(r) for r in self.recipes],
+            "provenance": [dict(p) for p in self.provenance],
         }
 
     @classmethod
@@ -296,6 +348,18 @@ class Project:
         ]
         project.graphs = [Graph.from_dict(g) for g in migrated.get("graphs", [])]
         project.versions = migrated.get("versions", []) or []
+        raw_recipes = migrated.get("recipes", [])
+        project.recipes = (
+            [dict(item) for item in raw_recipes if isinstance(item, dict)]
+            if isinstance(raw_recipes, list)
+            else []
+        )
+        raw_provenance = migrated.get("provenance", [])
+        project.provenance = (
+            [dict(item) for item in raw_provenance if isinstance(item, dict)]
+            if isinstance(raw_provenance, list)
+            else []
+        )
         return project
 
     @staticmethod

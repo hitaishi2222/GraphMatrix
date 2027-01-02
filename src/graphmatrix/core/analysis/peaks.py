@@ -19,10 +19,41 @@ def find_peaks_result(
     distance: float | None = None,
     width: float | None = None,
     integrate: bool = False,
+    baseline: str | bool | None = None,
+    smoothing: int | bool | None = None,
+    subtract_baseline: bool = False,
+    max_peaks: int | None = None,
+    **extra: object,
 ) -> AnalysisResult:
     x = np.asarray(x, float)
     y = np.asarray(y, float)
     result = AnalysisResult(kind="peaks", title="Peak Analysis")
+    del extra  # tolerate optional dialog-only hints
+
+    # Optional preprocessing so recipe steps can smooth/detrend before finding
+    # peaks without duplicating the pipeline.
+    if smoothing not in (None, False, 0, ""):
+        if isinstance(smoothing, dict):
+            window = int(smoothing.get("window", 11) or 11)
+            order = int(smoothing.get("order", 3) or 3)
+        elif isinstance(smoothing, bool):
+            window, order = 11, 3
+        else:
+            window, order = int(smoothing), 3
+        from . import signal as _signal
+
+        smoothed = _signal.smooth_savgol(x, y, window=window, order=order)
+        curve = smoothed.curves.get("Smoothed")
+        if curve is not None:
+            y = np.asarray(curve[1], dtype=float)
+    if subtract_baseline or baseline not in (None, False, ""):
+        from . import signal as _signal
+
+        method = baseline if isinstance(baseline, str) and baseline else "linear"
+        corrected = _signal.baseline_correction(x, y, method=method)
+        curve = corrected.curves.get("Corrected")
+        if curve is not None:
+            y = np.asarray(curve[1], dtype=float)
 
     indices, props = find_peaks(
         y, height=height, prominence=prominence, distance=distance, width=width
@@ -43,6 +74,35 @@ def find_peaks_result(
         )
         if _indices.size:
             indices = _indices
+
+    if max_peaks is not None and indices.size > max(0, int(max_peaks)):
+        limit = max(0, int(max_peaks))
+        original_len = int(indices.size)
+        if limit == 0:
+            indices = indices[:0]
+            props = {}
+        else:
+            heights = y[indices] if indices.size else np.asarray([], float)
+            if (
+                "prominences" in props
+                and np.asarray(props["prominences"]).size == indices.size
+            ):
+                ranking = np.asarray(props["prominences"], dtype=float)
+            else:
+                ranking = heights
+            keep = np.sort(np.argsort(ranking)[-limit:])
+            indices = indices[keep]
+            filtered = {}
+            for key, value in props.items():
+                if (
+                    isinstance(value, np.ndarray)
+                    and value.ndim >= 1
+                    and value.shape[0] == original_len
+                ):
+                    filtered[key] = value[keep]
+                else:
+                    filtered[key] = value
+            props = filtered
 
     if "prominences" in props and np.asarray(props["prominences"]).size == indices.size:
         prominences = np.asarray(props["prominences"], dtype=float)

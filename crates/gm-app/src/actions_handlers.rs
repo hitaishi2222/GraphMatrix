@@ -768,10 +768,15 @@ impl GraphMatrixApp {
                 && let (Ok(idx), Ok(opt_idx)) = (idx.parse::<usize>(), opt.parse::<usize>())
                 && let Some(Modal::Preferences(p)) = self.modal.as_mut()
                 && let Some(field) = p.fields.get_mut(idx)
-                && field.label == "UI refresh rate (Hz)"
             {
-                let options = ["Native", "30", "60", "90"];
-                if let Some(value) = options.get(opt_idx) {
+                if field.label == "UI refresh rate (Hz)" {
+                    let options = ["Native", "30", "60", "90"];
+                    if let Some(value) = options.get(opt_idx) {
+                        field.value = (*value).to_string();
+                    }
+                } else if field.label == "Date format"
+                    && let Some(value) = crate::actions::DATE_FORMAT_OPTIONS.get(opt_idx)
+                {
                     field.value = (*value).to_string();
                 }
             }
@@ -870,7 +875,23 @@ impl GraphMatrixApp {
             Modal::Info(_) => self.modal = None,
             Modal::Form(form) => {
                 let values: Vec<String> = form.fields.iter().map(|f| f.value.clone()).collect();
+                if self.apply_v020_form(&form.action, &values, cx) {
+                    self.modal = None;
+                    cx.notify();
+                    return;
+                }
                 match form.action {
+                    FormAction::ColumnTimezone
+                    | FormAction::ColumnDateFormat
+                    | FormAction::ColumnDateLocale
+                    | FormAction::DateAxisTimezone
+                    | FormAction::DateAxisFormat
+                    | FormAction::DateAxisLocale
+                    | FormAction::DateRange
+                    | FormAction::InsetTitle
+                    | FormAction::CompositionField(_)
+                    | FormAction::ComposeFigure
+                    | FormAction::RecipeEdit => {}
                     FormAction::OpenProject => {
                         self.modal = None;
                         self.open_project_path(
@@ -2016,6 +2037,9 @@ impl GraphMatrixApp {
                 return;
             }
             _ => {}
+        }
+        if self.handle_v020_ui(id, window, cx) {
+            return;
         }
         if let Some(rest) = id.strip_prefix("ws.cell:") {
             let mut parts = rest.split(':');
@@ -4452,6 +4476,24 @@ fn ui_click_requires_sidecar(id: &str) -> bool {
         || id.starts_with("quick.axis_style:")
         || id.starts_with("quick.tick_direction:")
         || id.starts_with("quick.series_line:")
+        || id.starts_with("sel.")
+        || id.starts_with("fig.plot_style:")
+        || id.starts_with("fig.plot_opt:")
+        || id.starts_with("fig.inset_")
+        || id.starts_with("fig.comp_")
+        || id.starts_with("fig.date_axis_")
+        || id == "ws.formula.edit"
+        || id == "ws.formula.revert"
+        || id == "ws.formula.auto"
+        || id == "ws.formula.policy"
+        || id.starts_with("ws.col_date:")
+        || id.starts_with("ana.recipe.validate")
+        || id.starts_with("ana.recipe.run")
+        || id.starts_with("ana.recipe.batch")
+        || id.starts_with("ana.recipe.cancel")
+        || id.starts_with("ana.recipe.save")
+        || id.starts_with("ana.recipe.edit")
+        || id == "netcdf.import"
         || id == "ws.linked"
         || id.starts_with("ws.col:")
         || id.starts_with("ws.field:")

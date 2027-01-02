@@ -59,6 +59,30 @@ graphmatrix-gpui  ──stdin/stdout framed JSON RPC──►  graphmatrix.bridg
   this endpoint to read or mutate the open project through the GUI command
   stack and to send UI actions to the Rust window (`live_ui`).
 
+## 0.2.0 workspace additions
+
+- **Figure:** Range tool in the toolbar, drag-to-select range with a floating
+  `Fit range / Slope / Stats / Copy / Clear` bar, selection range band and
+  linked brushed points, Selection inspector (source, stable `source_row`,
+  highlight rows, X/Y ranges, linked views, actions). Plot inspector sections
+  for grouped box/violin statistics, matrix heatmap/color scale, composition
+  and inset placement, date/time axes, and 3-D surface fit (fit/CI/residual
+  colors/camera parity). Panel letter labels and nested inset rendering use
+  the same DTO geometry as SVG export.
+- **Worksheet:** formula bar state chip (Valid/Cycle/Error), cycle banner with
+  `Edit formula` and `Revert to last valid`, Auto-recalculate toggle,
+  Missing data policy, dependency/dependent/used-in/missing-value metadata,
+  date column timezone/format fields, and a matrix sheet summary/inspector.
+- **Analysis:** recipe library/sidebar, ordered step editor, validation
+  checks, progress/percent + Cancel, result outputs (add columns / plot /
+  annotate), batch queue over sheets, provenance note and reproduce command;
+  `surface_fit` tool form.
+- **Import dialog:** NetCDF variable/dimension mapping, time slice,
+  `_FillValue`/missing policy, matrix vs long-table destination, metadata
+  preview and Import as matrix action.
+- **Live memory diagnostics:** sidecar RSS/cache counts exposed via
+  `diagnostics.memory` and the live IPC `memory` op (MCP `live_memory_stats`).
+
 ## Build, run, and test
 
 ```bash

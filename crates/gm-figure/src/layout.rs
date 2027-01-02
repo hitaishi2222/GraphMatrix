@@ -226,11 +226,15 @@ pub fn base_paper_size_for_test(fig: &Figure) -> (f32, f32) {
 fn base_paper_size(fig: &Figure) -> (f32, f32) {
     let w_mm = if fig.width_mm.is_finite() && fig.width_mm > 0.0 {
         fig.width_mm as f32
+    } else if fig.composition.width_mm.is_finite() && fig.composition.width_mm > 0.0 {
+        fig.composition.width_mm as f32
     } else {
         180.0
     };
     let h_mm = if fig.height_mm.is_finite() && fig.height_mm > 0.0 {
         fig.height_mm as f32
+    } else if fig.composition.height_mm.is_finite() && fig.composition.height_mm > 0.0 {
+        fig.composition.height_mm as f32
     } else {
         120.0
     };
@@ -388,6 +392,39 @@ fn required_paper_scale(fig: &Figure, base_w: f32, base_h: f32) -> f32 {
     let scale_w = required_cw / cw;
     let scale_h = required_ch / ch;
     scale_w.max(scale_h).clamp(1.0, 8.0)
+}
+
+/// Physical page dimensions in millimetres used to map composition geometry.
+pub fn paper_mm(fig: &Figure) -> (f32, f32) {
+    let w = if fig.width_mm.is_finite() && fig.width_mm > 0.0 {
+        fig.width_mm as f32
+    } else if fig.composition.width_mm.is_finite() && fig.composition.width_mm > 0.0 {
+        fig.composition.width_mm as f32
+    } else {
+        180.0
+    };
+    let h = if fig.height_mm.is_finite() && fig.height_mm > 0.0 {
+        fig.height_mm as f32
+    } else if fig.composition.height_mm.is_finite() && fig.composition.height_mm > 0.0 {
+        fig.composition.height_mm as f32
+    } else {
+        120.0
+    };
+    (w, h)
+}
+
+/// Map an inset's millimetre rectangle onto paper-space pixels (top-left
+/// origin, matching the editor geometry).
+pub fn inset_paper_rect(fig: &Figure, paper: &Rect, inset: &gm_bridge::InsetSnapshot) -> Rect {
+    let (w_mm, h_mm) = paper_mm(fig);
+    let sx = paper.w / w_mm.max(1e-6);
+    let sy = paper.h / h_mm.max(1e-6);
+    Rect::new(
+        paper.x + inset.x_mm as f32 * sx,
+        paper.y + inset.y_mm as f32 * sy,
+        inset.w_mm.max(1.0) as f32 * sx,
+        inset.h_mm.max(1.0) as f32 * sy,
+    )
 }
 
 /// Pixel size of the paper page, preserving the requested width/height ratio
@@ -1244,6 +1281,9 @@ impl FigureLayout {
                 if multi && plot_spec.panel as usize != index {
                     continue;
                 }
+                if !plot_spec.show_colorbar {
+                    continue;
+                }
                 if let Some((zlo, zhi)) = plot_colorbar_range(plot_spec) {
                     has_colorbar = true;
                     colorbar_range = [zlo, zhi];
@@ -1267,6 +1307,56 @@ impl FigureLayout {
             }
             if has_colorbar {
                 plot.w = (plot.w - 44.0 * sx).max(18.0);
+            }
+            // Equal data aspect for matrix heatmaps (matplotlib set_aspect('equal')).
+            {
+                let equal_plot = fig.plots.iter().find(|p| {
+                    !p.hidden
+                        && (!multi || p.panel as usize == index)
+                        && matches!(
+                            p.style_kind.trim().to_ascii_lowercase().as_str(),
+                            "heatmap" | "contour"
+                        )
+                        && p.equal_aspect
+                });
+                if let Some(plot_spec) = equal_plot {
+                    let (span_x, span_y) = if let Some(grid) = plot_spec.grid.as_ref() {
+                        if grid.x.len() >= 2 && grid.y.len() >= 2 {
+                            (
+                                (grid.x[grid.x.len() - 1] - grid.x[0]).abs(),
+                                (grid.y[grid.y.len() - 1] - grid.y[0]).abs(),
+                            )
+                        } else {
+                            (
+                                (x_range[1] - x_range[0]).abs(),
+                                (y_range[1] - y_range[0]).abs(),
+                            )
+                        }
+                    } else {
+                        (
+                            (x_range[1] - x_range[0]).abs(),
+                            (y_range[1] - y_range[0]).abs(),
+                        )
+                    };
+                    if span_x > 1e-12 && span_y > 1e-12 {
+                        let target_ratio = (span_x / span_y) as f32;
+                        let desired_w = plot.h * target_ratio;
+                        if desired_w < plot.w {
+                            let new_w = desired_w.max(MIN_PANEL_PLOT_W * 0.5);
+                            let dx = (plot.w - new_w) * 0.5;
+                            plot.x += dx;
+                            plot.w = new_w;
+                        } else if desired_w > plot.w {
+                            let desired_h = plot.w / target_ratio;
+                            if desired_h < plot.h {
+                                let new_h = desired_h.max(MIN_PANEL_PLOT_H * 0.5);
+                                let dy = (plot.h - new_h) * 0.5;
+                                plot.y += dy;
+                                plot.h = new_h;
+                            }
+                        }
+                    }
+                }
             }
             let colorbar = Rect::new(
                 plot.right() + 9.0 * sx,
@@ -1315,6 +1405,17 @@ impl FigureLayout {
                                 .unwrap_or((i + 1) as f64);
                             (value, label.clone())
                         })
+                        .collect();
+                } else if fig.date_axis.active
+                    && !fig.date_axis.tick_labels.is_empty()
+                    && fig.date_axis.tick_positions.len() == fig.date_axis.tick_labels.len()
+                {
+                    x_ticks = fig
+                        .date_axis
+                        .tick_labels
+                        .iter()
+                        .enumerate()
+                        .map(|(i, label)| (fig.date_axis.tick_positions[i], label.clone()))
                         .collect();
                 }
                 if !panel_meta.y_tick_labels.is_empty() {

@@ -30,8 +30,10 @@ def analysis_tool_schemas(runtime: Any) -> list[dict[str, Any]]:
                     sheet.columns[1] if len(sheet.columns) > 1 else x_col,
                 )
                 x_default, y_default = x_col.name, y_col.name
+    seen: set[str] = set()
     for group in groups:
         for tool in group["tools"]:
+            seen.add(str(tool["id"]))
             out.append(
                 analysis_tool_schema(
                     tool["id"],
@@ -43,6 +45,30 @@ def analysis_tool_schemas(runtime: Any) -> list[dict[str, Any]]:
                     y_default=y_default,
                 )
             )
+    # v0.2.0: expose core-owned tools not present in the static demo groups.
+    from graphmatrix.core.schemas import ANALYSIS_TOOL_IDS
+
+    extra_meta = {
+        "surface_fit": ("3D surface fit", "layers", "3D analysis"),
+        "grouped_stats": ("Grouped statistics", "chart-column", "Statistics"),
+    }
+    for tool_id in ANALYSIS_TOOL_IDS:
+        if tool_id in seen:
+            continue
+        title, icon, group_label = extra_meta.get(
+            tool_id, (tool_id.replace("_", " ").title(), "flask-conical", "Analysis")
+        )
+        out.append(
+            analysis_tool_schema(
+                tool_id,
+                title=title,
+                icon=icon,
+                group=group_label,
+                default_sheet=default_sheet,
+                x_default=x_default,
+                y_default=y_default,
+            )
+        )
     return out
 
 

@@ -1,7 +1,16 @@
 """The GraphMatrix data model (Qt-free)."""
 
 from .columns import Column, ColumnType
-from .formula import FormulaError, evaluate_column_formula, generate_values
+from .formula import (
+    FormulaCycleError,
+    FormulaError,
+    column_letter,
+    evaluate_column_formula,
+    formula_functions,
+    generate_values,
+    referenced_columns,
+    rewrite_formula_references,
+)
 from .graph import (
     GRAPH_TYPE_LABELS,
     GRAPH_TYPES,
@@ -13,6 +22,7 @@ from .graph import (
     AxisScale,
     Graph,
     GraphType,
+    Inset,
     Layer,
     PlotSpec,
     PlotStyle,
@@ -21,6 +31,7 @@ from .graph import (
     is_3d_style,
     next_annotation_position,
 )
+from .matrix_data import MATRIX_FORMAT, MatrixData
 from .migrations import CURRENT_VERSION, MIGRATIONS, migrate_payload
 from .project import FORMAT, FORMAT_VERSION, Project
 from .workbook import Workbook
@@ -34,6 +45,7 @@ __all__ = [
     "GRAPH_TYPES",
     "GRAPH_TYPE_LABELS",
     "LINE_STYLES",
+    "MATRIX_FORMAT",
     "MIGRATIONS",
     "SYMBOLS",
     "TICK_DIRECTIONS",
@@ -42,20 +54,27 @@ __all__ = [
     "AxisScale",
     "Column",
     "ColumnType",
+    "FormulaCycleError",
     "FormulaError",
     "Graph",
     "GraphType",
+    "Inset",
     "Layer",
+    "MatrixData",
     "PlotSpec",
     "PlotStyle",
     "Project",
     "ReferenceLine",
     "Workbook",
     "Worksheet",
+    "column_letter",
     "evaluate_column_formula",
+    "formula_functions",
     "generate_values",
     "graph_type_label",
     "is_3d_style",
     "migrate_payload",
     "next_annotation_position",
+    "referenced_columns",
+    "rewrite_formula_references",
 ]

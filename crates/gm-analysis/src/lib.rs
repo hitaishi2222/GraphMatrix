@@ -108,6 +108,7 @@ pub fn select_field_options(tool_id: &str, label: &str) -> Vec<&'static str> {
         ],
         "Baseline" => vec!["None", "SNIP · 32 pts", "Linear", "Polynomial · 3"],
         "Smoothing" => vec!["None", "Savitzky–Golay (11, 3)", "Moving average · 5"],
+        "Model" if tool == "surface_fit" => vec!["Gaussian + plane"],
         "Model" => vec![
             "Exponential Decay",
             "Exponential Growth",
@@ -304,7 +305,148 @@ fn metric_card(metric: &Metric, th: Theme) -> Div {
 
 fn tools_rail(analysis: &Analysis, th: Theme, dispatch: &ActionDispatch) -> Div {
     let mut list = div().flex().flex_col().gap(px(1.0)).pt(px(8.0));
-    for ToolGroup { label, tools } in &analysis.groups {
+    if !analysis.recipes.is_empty() {
+        list = list.child(
+            div()
+                .h(px(26.0))
+                .px(px(16.0))
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .child(micro_small(
+                    &format!("{} RECIPES", analysis.recipes.len()),
+                    th.text_tertiary(),
+                ))
+                .child(
+                    div()
+                        .id("ana-recipe-list")
+                        .cursor_pointer()
+                        .on_click(click_action(dispatch, "ana.recipe.list"))
+                        .child(icon("refresh-cw", 11.0, th.text_tertiary())),
+                )
+                .child(badge(
+                    analysis.recipe_badge.clone(),
+                    BadgeTone::Amber,
+                    th,
+                    18.0,
+                )),
+        );
+        for (index, recipe) in analysis.recipes.iter().enumerate() {
+            let active = recipe.active
+                || analysis
+                    .active_recipe
+                    .as_ref()
+                    .is_some_and(|a| a.name == recipe.name);
+            let mut card = div()
+                .id(gpui::SharedString::from(format!("ana-recipe-{index}")))
+                .cursor_pointer()
+                .hover(move |s| s.bg(th.bg_hover()))
+                .on_click(click_action(dispatch, format!("ana.recipe:{index}")))
+                .mx(px(8.0))
+                .mb(px(4.0))
+                .p(px(8.0))
+                .rounded(px(6.0))
+                .border_1()
+                .border_color(if active {
+                    th.accent_border()
+                } else {
+                    th.border_subtle()
+                })
+                .bg(if active {
+                    th.accent_soft()
+                } else {
+                    th.bg_card()
+                })
+                .flex()
+                .flex_col()
+                .gap(px(3.0))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(5.0))
+                        .child(one_line(
+                            recipe.name.clone(),
+                            10.5,
+                            600.0,
+                            if active {
+                                th.accent_text()
+                            } else {
+                                th.text_primary()
+                            },
+                        ))
+                        .child(div().flex_1())
+                        .when(recipe.saved, |d| {
+                            d.child(badge("saved", BadgeTone::Accent, th, 16.0))
+                        })
+                        .when(recipe.builtin, |d| {
+                            d.child(badge("template", BadgeTone::Neutral, th, 16.0))
+                        }),
+                )
+                .child(one_line(
+                    recipe.summary.clone(),
+                    9.0,
+                    400.0,
+                    th.text_tertiary(),
+                ))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(5.0))
+                        .child(one_line(
+                            format!(
+                                "{} step{}",
+                                recipe.steps.len(),
+                                if recipe.steps.len() == 1 { "" } else { "s" }
+                            ),
+                            8.5,
+                            400.0,
+                            th.text_tertiary(),
+                        ))
+                        .child(div().size(px(5.0)).rounded_full().bg(if recipe.valid {
+                            th.success()
+                        } else {
+                            th.amber()
+                        }))
+                        .child(one_line(
+                            if recipe.valid { "valid" } else { "check" },
+                            8.5,
+                            500.0,
+                            if recipe.valid {
+                                th.success()
+                            } else {
+                                th.amber()
+                            },
+                        )),
+                );
+            if active {
+                card = card.border_1().border_color(th.accent_border());
+            }
+            list = list.child(card);
+        }
+        list = list.child(div().h(px(1.0)).w_full().bg(th.border_subtle()).my(px(4.0)));
+    }
+    let mut tool_groups: Vec<ToolGroup> = analysis.groups.clone();
+    let has_surface = tool_groups
+        .iter()
+        .flat_map(|g| g.tools.iter())
+        .any(|t| t.id == "surface_fit");
+    if !has_surface {
+        tool_groups.push(ToolGroup {
+            label: "SURFACE & 3D".into(),
+            tools: vec![gm_bridge::Tool {
+                id: "surface_fit".into(),
+                name: "Surface fit".into(),
+                icon: "layers".into(),
+                active: analysis.selected_tool.badge == "SURFACE_FIT",
+            }],
+        });
+    }
+    for ToolGroup { label, tools } in &tool_groups {
         list = list.child(
             div()
                 .h(px(26.0))
@@ -365,7 +507,7 @@ fn tools_rail(analysis: &Analysis, th: Theme, dispatch: &ActionDispatch) -> Div 
     }
 
     div()
-        .w(px(228.0))
+        .w(px(244.0))
         .flex_none()
         .h_full()
         .rounded(px(10.0))
@@ -387,7 +529,7 @@ fn tools_rail(analysis: &Analysis, th: Theme, dispatch: &ActionDispatch) -> Div 
                 .border_b_1()
                 .border_color(th.border_subtle())
                 .child(icon("flask-conical", 15.0, th.accent_text()))
-                .child(one_line("Analysis tools", 12.5, 600.0, th.text_primary()))
+                .child(one_line("Recipe library", 12.5, 600.0, th.text_primary()))
                 .child(div().flex_1())
                 .child(badge(
                     analysis.tool_count.to_string(),
@@ -396,7 +538,14 @@ fn tools_rail(analysis: &Analysis, th: Theme, dispatch: &ActionDispatch) -> Div 
                     20.0,
                 )),
         )
-        .child(div().flex_1().overflow_hidden().child(list))
+        .child(
+            div()
+                .id("ana-left-scroll")
+                .flex_1()
+                .min_h(px(0.0))
+                .overflow_y_scroll()
+                .child(list),
+        )
         .child(
             div().flex_none().p(px(8.0)).pt(px(0.0)).child(
                 div()
@@ -467,6 +616,391 @@ fn leak_icon(name: &str) -> &'static str {
     }
 }
 
+fn recipe_step_state_color(state: &str, th: Theme) -> gpui::Rgba {
+    match state.to_ascii_lowercase().as_str() {
+        "done" | "ok" | "valid" => th.success(),
+        "running" | "active" => th.accent(),
+        "error" | "cancelled" => th.danger(),
+        _ => th.text_tertiary(),
+    }
+}
+
+fn recipe_editor_card(
+    recipe: &gm_bridge::ActiveRecipe,
+    th: Theme,
+    dispatch: &ActionDispatch,
+) -> Div {
+    let status = if recipe.status.trim().is_empty() {
+        "idle".to_string()
+    } else {
+        recipe.status.clone()
+    };
+    let percent = if recipe.percent > 0 {
+        recipe.percent
+    } else {
+        (recipe.progress.clamp(0.0, 1.0) * 100.0).round() as u32
+    };
+    let tone = match status.as_str() {
+        "done" => BadgeTone::Accent,
+        "validated" => BadgeTone::Accent,
+        "running" => BadgeTone::Amber,
+        "error" | "cancelled" => BadgeTone::Danger,
+        _ => BadgeTone::Neutral,
+    };
+    let mut steps = div().flex().flex_col().gap(px(3.0));
+    for (idx, step) in recipe.steps.iter().enumerate() {
+        let color = recipe_step_state_color(&step.state, th);
+        steps = steps.child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(6.0))
+                .h(px(20.0))
+                .child(div().size(px(5.0)).rounded_full().bg(color))
+                .child(
+                    div()
+                        .w(px(14.0))
+                        .font_family(FONT_MONO)
+                        .text_size(px(8.5))
+                        .text_color(th.text_tertiary())
+                        .child(format!("{}", idx + 1)),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .font_family(FONT_SANS)
+                        .text_size(px(9.5))
+                        .text_color(if step.state == "done" {
+                            th.text_primary()
+                        } else {
+                            th.text_secondary()
+                        })
+                        .whitespace_nowrap()
+                        .overflow_hidden()
+                        .child(if step.label.trim().is_empty() {
+                            step.tool.clone()
+                        } else {
+                            step.label.clone()
+                        }),
+                )
+                .child(
+                    div()
+                        .font_family(FONT_MONO)
+                        .text_size(px(8.5))
+                        .text_color(color)
+                        .child(format!(
+                            "{} · {:.0} ms",
+                            if step.state.is_empty() {
+                                "pending"
+                            } else {
+                                &step.state
+                            },
+                            step.elapsed_ms
+                        )),
+                ),
+        );
+    }
+    let validation = if recipe.validation.checks.is_empty() && recipe.validation.errors.is_empty() {
+        div()
+    } else {
+        let mut checks = div().flex().flex_col().gap(px(2.0));
+        for check in &recipe.validation.checks {
+            checks = checks.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(5.0))
+                    .child(icon(
+                        if check.ok { "check" } else { "x" },
+                        11.0,
+                        if check.ok { th.success() } else { th.danger() },
+                    ))
+                    .child(one_line(
+                        check.label.clone(),
+                        9.5,
+                        500.0,
+                        th.text_secondary(),
+                    ))
+                    .child(one_line(
+                        check.detail.clone(),
+                        9.0,
+                        400.0,
+                        th.text_tertiary(),
+                    )),
+            );
+        }
+        for err in &recipe.validation.errors {
+            checks = checks.child(one_line(err.clone(), 9.0, 500.0, th.danger()));
+        }
+        checks
+    };
+    let outputs = if recipe.outputs.is_empty() {
+        div()
+    } else {
+        let mut list = div().flex().flex_col().gap(px(2.0));
+        for output in &recipe.outputs {
+            list = list.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(5.0))
+                    .child(icon("table-2", 11.0, th.accent_text()))
+                    .child(one_line(
+                        output.label.clone(),
+                        9.5,
+                        500.0,
+                        th.text_primary(),
+                    ))
+                    .child(one_line(
+                        output.detail.clone(),
+                        9.0,
+                        400.0,
+                        th.text_tertiary(),
+                    )),
+            );
+        }
+        list
+    };
+    let batch = if recipe.batch.is_empty() {
+        div()
+    } else {
+        let mut list = div().flex().flex_col().gap(px(2.0));
+        for item in &recipe.batch {
+            let color = match item.status.as_str() {
+                "done" => th.success(),
+                "running" => th.accent(),
+                "error" => th.danger(),
+                _ => th.text_tertiary(),
+            };
+            list = list.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(5.0))
+                    .child(div().size(px(5.0)).rounded_full().bg(color))
+                    .child(one_line(item.sheet.clone(), 9.5, 500.0, th.text_primary()))
+                    .child(one_line(item.status.clone(), 8.5, 400.0, color))
+                    .child(div().flex_1())
+                    .child(one_line(
+                        item.detail.clone(),
+                        8.5,
+                        400.0,
+                        th.text_tertiary(),
+                    )),
+            );
+        }
+        list
+    };
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(px(7.0))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(6.0))
+                .child(icon("book-open", 13.0, th.accent_text()))
+                .child(one_line(
+                    if recipe.name.trim().is_empty() {
+                        "Recipe".into()
+                    } else {
+                        recipe.name.clone()
+                    },
+                    11.5,
+                    600.0,
+                    th.text_primary(),
+                ))
+                .child(div().flex_1())
+                .child(badge(status.clone(), tone, th, 18.0))
+                .child(badge(format!("{percent}%"), BadgeTone::Neutral, th, 18.0)),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .gap(px(4.0))
+                .child(badge(recipe.source.clone(), BadgeTone::Neutral, th, 18.0))
+                .child(badge(
+                    format!("X · {}", recipe.x),
+                    BadgeTone::Neutral,
+                    th,
+                    18.0,
+                ))
+                .child(badge(
+                    format!("Y · {}", recipe.y),
+                    BadgeTone::Neutral,
+                    th,
+                    18.0,
+                ))
+                .child(badge(
+                    if recipe.range.row_start > 0 || recipe.range.row_end > 0 {
+                        format!("rows {}–{}", recipe.range.row_start, recipe.range.row_end)
+                    } else {
+                        "full range".into()
+                    },
+                    BadgeTone::Neutral,
+                    th,
+                    18.0,
+                )),
+        )
+        .child(
+            div()
+                .h(px(6.0))
+                .w_full()
+                .rounded_full()
+                .bg(th.bg_elevated())
+                .child(
+                    div()
+                        .h(px(6.0))
+                        .w(px(340.0 * (percent.min(100) as f32 / 100.0)))
+                        .rounded_full()
+                        .bg(if status == "error" {
+                            th.danger()
+                        } else {
+                            th.accent()
+                        }),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(6.0))
+                .child(one_line(
+                    format!(
+                        "Step {} of {} · {:.0} ms",
+                        recipe.step_index, recipe.step_count, recipe.elapsed_ms
+                    ),
+                    9.0,
+                    400.0,
+                    th.text_tertiary(),
+                ))
+                .child(div().flex_1())
+                .child(action_link(
+                    "recipe-validate",
+                    "Validate",
+                    th,
+                    dispatch,
+                    "ana.recipe.validate",
+                ))
+                .child(action_link(
+                    "recipe-run",
+                    "Run",
+                    th,
+                    dispatch,
+                    "ana.recipe.batch",
+                ))
+                .child(action_link(
+                    "recipe-cancel",
+                    "Cancel",
+                    th,
+                    dispatch,
+                    "ana.recipe.cancel",
+                ))
+                .child(action_link(
+                    "recipe-reset",
+                    "Reset",
+                    th,
+                    dispatch,
+                    "ana.recipe.reset",
+                ))
+                .child(action_link(
+                    "recipe-edit",
+                    "Edit",
+                    th,
+                    dispatch,
+                    "ana.recipe.edit",
+                ))
+                .child(action_link(
+                    "recipe-save",
+                    "Save",
+                    th,
+                    dispatch,
+                    "ana.recipe.save",
+                ))
+                .child(action_link(
+                    "recipe-del",
+                    "Delete",
+                    th,
+                    dispatch,
+                    "ana.recipe.delete",
+                )),
+        )
+        .child(steps)
+        .child(validation)
+        .child(outputs)
+        .child(batch)
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(5.0))
+                .child(icon("terminal", 11.0, th.text_tertiary()))
+                .child(
+                    div()
+                        .id("recipe-reproduce")
+                        .flex_1()
+                        .font_family(FONT_MONO)
+                        .text_size(px(8.5))
+                        .text_color(th.text_tertiary())
+                        .whitespace_nowrap()
+                        .overflow_hidden()
+                        .on_click(click_action(dispatch, "ana.recipe.reproduce"))
+                        .child(if recipe.reproduce_command.trim().is_empty() {
+                            "graphmatrix pipeline run recipes/recipe.json --project project.gmproj"
+                                .into()
+                        } else {
+                            recipe.reproduce_command.clone()
+                        }),
+                ),
+        )
+        .when(!recipe.provenance_note.trim().is_empty(), |d| {
+            d.child(one_line(
+                recipe.provenance_note.clone(),
+                9.0,
+                400.0,
+                th.text_tertiary(),
+            ))
+        })
+}
+
+fn action_link(
+    id: &'static str,
+    label: &'static str,
+    th: Theme,
+    dispatch: &ActionDispatch,
+    action: &str,
+) -> gpui::Stateful<Div> {
+    div()
+        .id(id)
+        .cursor_pointer()
+        .hover(move |s| s.bg(th.bg_hover()))
+        .on_click(click_action(dispatch, action))
+        .h(px(22.0))
+        .px(px(7.0))
+        .rounded(px(5.0))
+        .border_1()
+        .border_color(th.border_subtle())
+        .bg(th.bg_input())
+        .flex()
+        .items_center()
+        .font_family(FONT_SANS)
+        .text_size(px(9.0))
+        .font_weight(FontWeight(500.0))
+        .text_color(th.text_primary())
+        .child(label)
+}
+
 fn setup_panel(
     analysis: &Analysis,
     th: Theme,
@@ -476,6 +1010,12 @@ fn setup_panel(
 ) -> Div {
     let tool = &analysis.selected_tool;
     let mut body = div().flex().flex_col();
+    if let Some(recipe) = analysis.active_recipe.as_ref() {
+        body = body.child(recipe_editor_card(recipe, th, dispatch));
+        body = body.child(div().h(px(10.0)));
+        body = body.child(div().h(px(1.0)).w_full().bg(th.border_subtle()));
+        body = body.child(div().h(px(10.0)));
+    }
     for (idx, item) in analysis.form.iter().enumerate() {
         let control_kind = form_control_kind(&item.kind);
         if control_kind == FormControlKind::Section {
@@ -634,7 +1174,7 @@ fn setup_panel(
         );
 
     div()
-        .w(px(308.0))
+        .w(px(356.0))
         .flex_none()
         .h_full()
         .rounded(px(10.0))
@@ -685,11 +1225,13 @@ fn setup_panel(
         )
         .child(
             div()
+                .id("ana-center-scroll")
                 .flex_1()
+                .min_h(px(0.0))
                 .px(px(14.0))
                 .pt(px(10.0))
                 .pb(px(8.0))
-                .overflow_hidden()
+                .overflow_y_scroll()
                 .child(body),
         )
 }
@@ -939,8 +1481,81 @@ fn preview_panel(analysis: &Analysis, th: Theme) -> Div {
         )
 }
 
+fn value_text(value: &serde_json::Value) -> String {
+    match value {
+        serde_json::Value::String(text) => text.clone(),
+        serde_json::Value::Number(number) => number
+            .as_f64()
+            .map(|f| {
+                if f.fract() == 0.0 {
+                    format!("{f:.0}")
+                } else {
+                    format!("{f:.4}")
+                }
+            })
+            .unwrap_or_else(|| number.to_string()),
+        serde_json::Value::Null => "—".into(),
+        other => other.to_string(),
+    }
+}
+
+fn normalize_recipe_results(base: &gm_bridge::AnalysisResults) -> gm_bridge::AnalysisResults {
+    let mut out = base.clone();
+    if out.title.trim().is_empty() {
+        out.title = "Recipe result".into();
+    }
+    if out.metrics.is_empty() && !out.summary.is_empty() {
+        for (key, value) in out.summary.iter().take(4) {
+            out.metrics.push(Metric {
+                label: key.to_uppercase(),
+                value: value_text(value),
+                caption: String::new(),
+            });
+        }
+    }
+    if out.rows.is_empty() && !out.tables.is_empty() {
+        let table = out
+            .tables
+            .values()
+            .find_map(|value| value.as_array())
+            .cloned()
+            .unwrap_or_default();
+        let mut rows_iter = table.iter().filter_map(|row| row.as_array().cloned());
+        if let Some(header) = rows_iter.next() {
+            let indexed = header
+                .first()
+                .map(|v| value_text(v).trim() == "#")
+                .unwrap_or(false);
+            out.columns = header.iter().map(value_text).collect();
+            for (idx, row) in rows_iter.enumerate() {
+                let values: Vec<String> = if indexed {
+                    row.iter().skip(1).map(value_text).collect()
+                } else {
+                    row.iter().map(value_text).collect()
+                };
+                let n = if indexed {
+                    row.first()
+                        .and_then(|v| v.as_f64().or_else(|| value_text(v).parse::<f64>().ok()))
+                        .map(|v| v as u32)
+                        .unwrap_or((idx + 1) as u32)
+                } else {
+                    (idx + 1) as u32
+                };
+                out.rows.push(gm_bridge::AnalysisRow { n, values });
+            }
+        }
+    }
+    out
+}
+
 fn results_panel(analysis: &Analysis, th: Theme, dispatch: &ActionDispatch) -> Div {
-    let res = &analysis.results;
+    let recipe_result = analysis
+        .active_recipe
+        .as_ref()
+        .and_then(|a| a.results.as_ref())
+        .map(normalize_recipe_results);
+    let base_res = recipe_result.as_ref().unwrap_or(&analysis.results);
+    let res = base_res;
     let mut metrics = div().flex().flex_row().gap(px(8.0));
     for metric in &res.metrics {
         metrics = metrics.child(metric_card(metric, th));
@@ -1263,6 +1878,85 @@ fn results_panel(analysis: &Analysis, th: Theme, dispatch: &ActionDispatch) -> D
                     th.text_tertiary(),
                 )),
         )
+        .when(analysis.active_recipe.is_some(), |d| {
+            let recipe = analysis.active_recipe.as_ref().unwrap();
+            let mut extras = div().flex().flex_col().gap(px(4.0)).child(one_line(
+                "Outputs",
+                9.0,
+                700.0,
+                th.text_tertiary(),
+            ));
+            for output in &recipe.outputs {
+                extras = extras.child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(icon("table-2", 11.0, th.accent_text()))
+                        .child(one_line(
+                            output.label.clone(),
+                            10.0,
+                            500.0,
+                            th.text_primary(),
+                        ))
+                        .child(one_line(
+                            output.detail.clone(),
+                            9.0,
+                            400.0,
+                            th.text_tertiary(),
+                        )),
+                );
+            }
+            for item in &recipe.batch {
+                extras = extras.child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(one_line(
+                            format!("Batch · {}", item.sheet),
+                            9.5,
+                            500.0,
+                            th.text_secondary(),
+                        ))
+                        .child(one_line(
+                            item.status.clone(),
+                            9.0,
+                            400.0,
+                            th.text_tertiary(),
+                        ))
+                        .child(one_line(
+                            item.detail.clone(),
+                            9.0,
+                            400.0,
+                            th.text_tertiary(),
+                        )),
+                );
+            }
+            if !recipe.reproduce_command.trim().is_empty() {
+                extras = extras.child(
+                    div()
+                        .id("ana-reproduce")
+                        .cursor_pointer()
+                        .on_click(click_action(dispatch, "ana.recipe.reproduce"))
+                        .font_family(FONT_MONO)
+                        .text_size(px(8.5))
+                        .text_color(th.text_tertiary())
+                        .child(recipe.reproduce_command.clone()),
+                );
+            }
+            d.child(
+                div()
+                    .flex_none()
+                    .px(px(16.0))
+                    .py(px(8.0))
+                    .border_t_1()
+                    .border_color(th.border_subtle())
+                    .child(extras),
+            )
+        })
 }
 
 pub fn render(analysis: &Analysis, th: Theme, dispatch: &ActionDispatch) -> Div {

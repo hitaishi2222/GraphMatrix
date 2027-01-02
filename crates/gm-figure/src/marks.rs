@@ -53,6 +53,24 @@ pub enum Mark {
     Marker(MarkerMark),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextAnchor {
+    Start,
+    Middle,
+    End,
+}
+
+#[derive(Clone, Debug)]
+pub struct SceneText {
+    pub x: f32,
+    pub y: f32,
+    pub text: String,
+    pub size: f32,
+    pub color: u32,
+    pub anchor: TextAnchor,
+    pub bold: bool,
+}
+
 fn hex(value: &str, fallback: u32) -> u32 {
     u32::from_str_radix(value.trim().trim_start_matches('#'), 16).unwrap_or(fallback)
 }
@@ -215,6 +233,28 @@ fn mapped_points(plot: &Plot, layout: &FigureLayout) -> Vec<(f32, f32)> {
         .collect()
 }
 
+/// Map points into screen space, splitting the series wherever a missing
+/// value (`NaN`) breaks the line (used for date gap / missing-data policy).
+fn mapped_segments(plot: &Plot, layout: &FigureLayout) -> Vec<Vec<(f32, f32)>> {
+    let mut segments: Vec<Vec<(f32, f32)>> = Vec::new();
+    let mut current: Vec<(f32, f32)> = Vec::new();
+    for p in &plot.points {
+        if !finite(p[0]) || !finite(p[1]) {
+            if current.len() > 1 {
+                segments.push(std::mem::take(&mut current));
+            } else {
+                current.clear();
+            }
+            continue;
+        }
+        current.push(map_point(plot, layout, p[0], p[1]));
+    }
+    if !current.is_empty() {
+        segments.push(current);
+    }
+    segments
+}
+
 fn dashes_for(plot: &Plot, z: f32) -> Option<Vec<f32>> {
     line_style_dashes(&plot.line_style).map(|pattern| pattern.iter().map(|v| v * z).collect())
 }
@@ -252,6 +292,20 @@ fn add_polyline(
             alpha,
             dashes,
         }));
+    }
+}
+
+fn add_series_polyline(
+    marks: &mut Vec<Mark>,
+    plot: &Plot,
+    layout: &FigureLayout,
+    width: f32,
+    color: u32,
+    alpha: u8,
+    dashes: &Option<Vec<f32>>,
+) {
+    for segment in mapped_segments(plot, layout) {
+        add_polyline(marks, segment, width, color, alpha, dashes.clone());
     }
 }
 
@@ -535,6 +589,22 @@ fn grid_cell_rect(
     ))
 }
 
+fn heatmap_cell_rect(
+    grid: &PlotGrid,
+    layout: &FigureLayout,
+    col: usize,
+    row: usize,
+    origin_upper: bool,
+) -> Option<(f32, f32, f32, f32)> {
+    let (x, y, w, h) = grid_cell_rect(grid, layout, col, row)?;
+    if origin_upper && layout.y_range[1] >= layout.y_range[0] {
+        let ny = grid.y.len();
+        let flipped_row = ny.saturating_sub(1).saturating_sub(row);
+        return grid_cell_rect(grid, layout, col, flipped_row);
+    }
+    Some((x, y, w, h))
+}
+
 fn add_heatmap(marks: &mut Vec<Mark>, plot: &Plot, layout: &FigureLayout, contour: bool, z: f32) {
     let Some(grid) = plot.grid.as_ref() else {
         add_markers(
@@ -560,15 +630,50 @@ fn add_heatmap(marks: &mut Vec<Mark>, plot: &Plot, layout: &FigureLayout, contou
     };
     let nx = grid.x.len();
     let ny = grid.y.len();
+    let origin_upper = plot.origin.eq_ignore_ascii_case("upper");
+    let interpolation = plot.interpolation.trim().to_ascii_lowercase();
+    let smooth = matches!(interpolation.as_str(), "bilinear" | "bicubic" | "linear");
+    let mask_hatch = plot.mask_hatch;
+    let mask_bg = 0xE8EDF2u32;
     for row in 0..ny {
         for col in 0..nx {
-            let Some(Some(value)) = grid.z.get(row * nx + col) else {
+            let value = grid.z.get(row * nx + col).copied().flatten();
+            let Some((x, y, w, h)) = heatmap_cell_rect(grid, layout, col, row, origin_upper) else {
                 continue;
             };
-            let Some((x, y, w, h)) = grid_cell_rect(grid, layout, col, row) else {
+            let Some(value) = value else {
+                if plot.mask_hatch {
+                    marks.push(Mark::Rect(RectMark {
+                        x,
+                        y,
+                        w,
+                        h,
+                        color: mask_bg,
+                        alpha: 0x66,
+                    }));
+                    if mask_hatch && w > 1.5 && h > 1.5 {
+                        let spacing = (5.0 * z).max(2.5);
+                        let mut d = -h;
+                        while d < w {
+                            let x0 = x + d.max(0.0);
+                            let y0 = if d < 0.0 { y - d } else { y };
+                            let len = (h - (y0 - y)).min(w - (x0 - x));
+                            if len > 0.6 {
+                                marks.push(Mark::Polyline(Polyline {
+                                    pts: vec![(x0, y0), (x0 + len, y0 + len)],
+                                    width: (0.7 * z).max(0.4),
+                                    color: 0x8A98A8,
+                                    alpha: 0xA0,
+                                    dashes: None,
+                                }));
+                            }
+                            d += spacing;
+                        }
+                    }
+                }
                 continue;
             };
-            let frac = ((*value - lo) / span) as f32;
+            let frac = ((value - lo) / span) as f32;
             marks.push(Mark::Rect(RectMark {
                 x,
                 y,
@@ -577,6 +682,64 @@ fn add_heatmap(marks: &mut Vec<Mark>, plot: &Plot, layout: &FigureLayout, contou
                 color: cmap_color(&plot.cmap, frac),
                 alpha: 0xFF,
             }));
+        }
+    }
+    if smooth && nx >= 2 && ny >= 2 {
+        // Overlay a bilinearly interpolated surface at 3x resolution so dense
+        // matrices read as continuous fields rather than flat cells.
+        let sub = 3usize;
+        for row in 0..ny - 1 {
+            for col in 0..nx - 1 {
+                let corners = [
+                    grid.z.get(row * nx + col).copied().flatten(),
+                    grid.z.get(row * nx + col + 1).copied().flatten(),
+                    grid.z.get((row + 1) * nx + col + 1).copied().flatten(),
+                    grid.z.get((row + 1) * nx + col).copied().flatten(),
+                ];
+                let [Some(z00), Some(z10), Some(z11), Some(z01)] = corners else {
+                    continue;
+                };
+                for sy in 0..sub {
+                    for sx in 0..sub {
+                        let tx = (sx as f64 + 0.5) / sub as f64;
+                        let ty = (sy as f64 + 0.5) / sub as f64;
+                        let v = z00 * (1.0 - tx) * (1.0 - ty)
+                            + z10 * tx * (1.0 - ty)
+                            + z01 * (1.0 - tx) * ty
+                            + z11 * tx * ty;
+                        let x0 =
+                            grid.x[col] + (grid.x[col + 1] - grid.x[col]) * sx as f64 / sub as f64;
+                        let x1 = grid.x[col]
+                            + (grid.x[col + 1] - grid.x[col]) * (sx + 1) as f64 / sub as f64;
+                        let y0 =
+                            grid.y[row] + (grid.y[row + 1] - grid.y[row]) * sy as f64 / sub as f64;
+                        let y1 = grid.y[row]
+                            + (grid.y[row + 1] - grid.y[row]) * (sy + 1) as f64 / sub as f64;
+                        let (mut xa, mut ya) = (layout.map_x(x0), layout.map_y(y0));
+                        let (mut xb, mut yb) = (layout.map_x(x1), layout.map_y(y1));
+                        if origin_upper && layout.y_range[1] >= layout.y_range[0] {
+                            let ylo = layout.y_range[0];
+                            let yhi = layout.y_range[1];
+                            ya = layout.map_y(ylo + yhi - y0);
+                            yb = layout.map_y(ylo + yhi - y1);
+                        }
+                        if xb < xa {
+                            std::mem::swap(&mut xa, &mut xb);
+                        }
+                        if yb < ya {
+                            std::mem::swap(&mut ya, &mut yb);
+                        }
+                        marks.push(Mark::Rect(RectMark {
+                            x: xa,
+                            y: ya,
+                            w: (xb - xa).max(0.6),
+                            h: (yb - ya).max(0.6),
+                            color: cmap_color(&plot.cmap, ((v - lo) / span) as f32),
+                            alpha: 0xFF,
+                        }));
+                    }
+                }
+            }
         }
     }
     if contour {
@@ -661,22 +824,43 @@ fn view3d_frame(view: &View3D, plot_rect: crate::layout::Rect) -> (f32, f32, f32
 }
 
 #[allow(clippy::type_complexity)]
-fn project_3d(
+fn project_3d_with_frame(
     xs: &[f64],
     ys: &[f64],
     zs: &[f64],
-    plot_rect: crate::layout::Rect,
     view: &View3D,
-) -> (Vec<(f32, f32)>, Vec<f32>, Option<(f64, f64)>) {
+    plot_rect: crate::layout::Rect,
+    fixed: Option<((f64, f64, f64), (f64, f64, f64))>,
+) -> (
+    Vec<(f32, f32)>,
+    Vec<f32>,
+    Option<((f64, f64, f64), (f64, f64, f64))>,
+) {
     if xs.is_empty() || ys.is_empty() || zs.is_empty() {
-        return (Vec::new(), Vec::new(), None);
+        return (Vec::new(), Vec::new(), fixed);
     }
-    let min_x = xs.iter().cloned().fold(f64::INFINITY, f64::min);
-    let max_x = xs.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
-    let min_y = ys.iter().cloned().fold(f64::INFINITY, f64::min);
-    let max_y = ys.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
-    let min_z = zs.iter().cloned().fold(f64::INFINITY, f64::min);
-    let max_z = zs.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
+    let (min_x, max_x, min_y, max_y, min_z, max_z) = match fixed {
+        Some((mins, maxs)) => (mins.0, maxs.0, mins.1, maxs.1, mins.2, maxs.2),
+        None => {
+            let clean = |vals: &[f64]| -> (f64, f64) {
+                let mut lo = f64::INFINITY;
+                let mut hi = f64::NEG_INFINITY;
+                for v in vals.iter().copied().filter(|v| finite(*v)) {
+                    lo = lo.min(v);
+                    hi = hi.max(v);
+                }
+                if !lo.is_finite() || !hi.is_finite() {
+                    (0.0, 1.0)
+                } else {
+                    (lo, hi)
+                }
+            };
+            let (xmin, xmax) = clean(xs);
+            let (ymin, ymax) = clean(ys);
+            let (zmin, zmax) = clean(zs);
+            (xmin, xmax, ymin, ymax, zmin, zmax)
+        }
+    };
     let span_x = (max_x - min_x).max(1e-12);
     let span_y = (max_y - min_y).max(1e-12);
     let span_z = (max_z - min_z).max(1e-12);
@@ -690,14 +874,46 @@ fn project_3d(
         let nx = ((xs[i] - min_x) / span_x * 2.0 - 1.0) as f32;
         let ny = ((ys[i] - min_y) / span_y * 2.0 - 1.0) as f32;
         let nz = ((zs[i] - min_z) / span_z * 2.0 - 1.0) as f32;
-        let xr = nx * cos_az - ny * sin_az;
-        let yr = nx * sin_az + ny * cos_az;
-        let sx = cx + xr * scale;
-        let sy = cy - (nz * cos_el - yr * sin_el) * scale;
-        points.push((sx, sy));
-        depths.push(yr * cos_el + nz * sin_el);
+        // Matplotlib orthographic camera convention (proj_type='ortho'):
+        // u = screen-right, v = screen-up, w = towards viewer.
+        let sx_unit = -sin_az * nx + cos_az * ny;
+        let sy_unit = -sin_el * cos_az * nx - sin_el * sin_az * ny + cos_el * nz;
+        let depth = cos_el * cos_az * nx + cos_el * sin_az * ny + sin_el * nz;
+        points.push((cx + sx_unit * scale, cy - sy_unit * scale));
+        depths.push(depth);
     }
-    (points, depths, Some((min_z, max_z)))
+    (
+        points,
+        depths,
+        Some(((min_x, min_y, min_z), (max_x, max_y, max_z))),
+    )
+}
+
+#[allow(clippy::type_complexity)]
+fn project_3d(
+    xs: &[f64],
+    ys: &[f64],
+    zs: &[f64],
+    plot_rect: crate::layout::Rect,
+    view: &View3D,
+) -> (Vec<(f32, f32)>, Vec<f32>, Option<(f64, f64)>) {
+    let (pts, depths, bounds) = project_3d_with_frame(xs, ys, zs, view, plot_rect, None);
+    let zrange = bounds.map(|(_, maxs)| (0.0, maxs.2));
+    (
+        pts,
+        depths,
+        zrange.map(|_| {
+            let zs_clean: Vec<f64> = zs.iter().copied().filter(|v| finite(*v)).collect();
+            if zs_clean.is_empty() {
+                (0.0, 1.0)
+            } else {
+                (
+                    zs_clean.iter().cloned().fold(f64::INFINITY, f64::min),
+                    zs_clean.iter().cloned().fold(f64::NEG_INFINITY, f64::max),
+                )
+            }
+        }),
+    )
 }
 
 fn add_3d_axes(
@@ -715,9 +931,9 @@ fn add_3d_axes(
     let (sin_az, cos_az) = az.sin_cos();
     let (sin_el, cos_el) = el.sin_cos();
     let project = |nx: f32, ny: f32, nz: f32| -> (f32, f32) {
-        let xr = nx * cos_az - ny * sin_az;
-        let yr = nx * sin_az + ny * cos_az;
-        (cx + xr * scale, cy - (nz * cos_el - yr * sin_el) * scale)
+        let sx = -sin_az * nx + cos_az * ny;
+        let sy = -sin_el * cos_az * nx - sin_el * sin_az * ny + cos_el * nz;
+        (cx + sx * scale, cy - sy * scale)
     };
     let pts: Vec<(f32, f32)> = (0..8)
         .map(|i| {
@@ -751,6 +967,556 @@ fn add_3d_axes(
             None,
         );
     }
+}
+
+fn resolved_category_x(plot: &Plot, layout: &FigureLayout) -> Vec<f64> {
+    let Some(grouped) = plot.grouped.as_ref() else {
+        return Vec::new();
+    };
+    let count = grouped.categories.len().max(1);
+    let mut centers: Vec<Option<f64>> = vec![None; count];
+    for series in &grouped.series {
+        for (index, group) in series.groups.iter().enumerate() {
+            if index >= count || centers[index].is_some() {
+                continue;
+            }
+            let pts = &group.points;
+            if !pts.is_empty() {
+                let valid: Vec<f64> = pts.iter().map(|p| p[0]).filter(|v| finite(*v)).collect();
+                if !valid.is_empty() {
+                    centers[index] = Some(valid.iter().sum::<f64>() / valid.len() as f64);
+                }
+            }
+        }
+    }
+    let span = (layout.x_range[1] - layout.x_range[0]).abs();
+    let one_based =
+        layout.x_range[0] >= 0.5 && layout.x_range[1] <= count as f64 + 0.5 && span >= count as f64;
+    (0..count)
+        .map(|i| centers[i].unwrap_or_else(|| if one_based { (i + 1) as f64 } else { i as f64 }))
+        .collect()
+}
+
+fn grouped_category_width(plot: &Plot, layout: &FigureLayout, count: usize) -> f64 {
+    if count < 2 {
+        return (layout.x_range[1] - layout.x_range[0]).abs().max(1.0) * 0.5;
+    }
+    let centers = resolved_category_x(plot, layout);
+    let mut min_gap = f64::INFINITY;
+    for pair in centers.windows(2) {
+        let gap = (pair[1] - pair[0]).abs();
+        if gap > 1e-9 {
+            min_gap = min_gap.min(gap);
+        }
+    }
+    if min_gap.is_finite() { min_gap } else { 1.0 }
+}
+
+fn add_grouped(
+    marks: &mut Vec<Mark>,
+    plot: &Plot,
+    layout: &FigureLayout,
+    style: &FigureStyle,
+    z: f32,
+    violin: bool,
+) {
+    let Some(grouped) = plot.grouped.as_ref() else {
+        return;
+    };
+    if grouped.categories.is_empty() || grouped.series.is_empty() {
+        return;
+    }
+    let centers = resolved_category_x(plot, layout);
+    let category_w = grouped_category_width(plot, layout, centers.len());
+    let series_count = grouped.series.len().max(1) as f64;
+    let series_slot = category_w * 0.78 / series_count;
+    let box_w = (series_slot * 0.72).max(category_w * 0.10);
+    let alpha = ((plot.box_opacity.clamp(0.05, 1.0)) * 255.0).round() as u8;
+    for (series_index, series) in grouped.series.iter().enumerate() {
+        let series_color = series
+            .groups
+            .iter()
+            .find_map(|g| (!g.color.trim().is_empty()).then(|| hex(&g.color, 0x1F77B4)))
+            .or_else(|| (!series.color.trim().is_empty()).then(|| hex(&series.color, 0x1F77B4)))
+            .unwrap_or_else(|| hex(&plot.color, 0x1F77B4));
+        let offset = (series_index as f64 - (series_count - 1.0) * 0.5) * series_slot;
+        for (cat_index, group) in series.groups.iter().enumerate() {
+            let Some(center) = centers.get(cat_index).copied() else {
+                continue;
+            };
+            if group.n == 0 {
+                continue;
+            }
+            let x_center = center + offset;
+            let color = if group.color.trim().is_empty() {
+                series_color
+            } else {
+                hex(&group.color, series_color)
+            };
+            let (px, py_q3) = layout.map(x_center, group.q3);
+            let (_px_mid, py_med) = layout.map(x_center, group.median);
+            let (_px_low, py_q1) = layout.map(x_center, group.q1);
+            let (_px_wh, py_wh_hi) = layout.map(x_center, group.whisker_high);
+            let (_px_wl, py_wh_lo) = layout.map(x_center, group.whisker_low);
+            let (x_data0, x_data1) = (x_center - box_w * 0.5, x_center + box_w * 0.5);
+            let (px0, _) = layout.map(x_data0, group.q3);
+            let (px1, _) = layout.map(x_data1, group.q3);
+            let box_left = px0.min(px1);
+            let box_right = px0.max(px1);
+            let q3_y = py_q3.min(py_q1);
+            let q1_y = py_q3.max(py_q1);
+            if violin {
+                // Violin silhouette from the raw points (or quartile diamond).
+                let mut density: Vec<(f64, f64)> = Vec::new();
+                let ys: Vec<f64> = group
+                    .points
+                    .iter()
+                    .map(|p| p[1])
+                    .filter(|v| finite(*v))
+                    .collect();
+                let lo = group.whisker_low;
+                let hi = group.whisker_high;
+                let steps = 28usize;
+                let span = (hi - lo).max(1e-9);
+                let bw = (span / 8.0).max(1e-9);
+                for step in 0..=steps {
+                    let yv = lo + span * step as f64 / steps as f64;
+                    let d = if ys.is_empty() {
+                        let d2 = ((yv - group.median) / bw).powi(2);
+                        (-0.5 * d2).exp()
+                    } else {
+                        ys.iter()
+                            .map(|p| {
+                                let d = (yv - p) / bw;
+                                (-0.5 * d * d).exp()
+                            })
+                            .sum::<f64>()
+                            / ys.len().max(1) as f64
+                    };
+                    density.push((yv, d));
+                }
+                let max_d = density
+                    .iter()
+                    .map(|(_, d)| *d)
+                    .fold(0.0_f64, f64::max)
+                    .max(1e-12);
+                let half_data = box_w * 0.62;
+                let mut right_pts: Vec<(f32, f32)> = Vec::new();
+                let mut left_pts: Vec<(f32, f32)> = Vec::new();
+                for (yv, d) in &density {
+                    let half = half_data * (d / max_d).clamp(0.03, 1.0);
+                    let (xr, py) = layout.map(x_center + half, *yv);
+                    let (xl, _) = layout.map(x_center - half, *yv);
+                    right_pts.push((xr, py));
+                    left_pts.push((xl, py));
+                }
+                left_pts.reverse();
+                let mut poly = right_pts;
+                poly.extend(left_pts);
+                if poly.len() >= 3 {
+                    marks.push(Mark::Polygon(Polygon {
+                        pts: poly.clone(),
+                        color,
+                        alpha: alpha.max(40),
+                    }));
+                    poly.push(poly[0]);
+                    marks.push(Mark::Polyline(Polyline {
+                        pts: poly,
+                        width: (1.1 * z).max(0.6),
+                        color,
+                        alpha: 0xFF,
+                        dashes: None,
+                    }));
+                }
+                // Median marker inside the violin.
+                add_polyline(
+                    marks,
+                    vec![
+                        (
+                            layout.map(x_center - half_data * 0.45, group.median).0,
+                            py_med,
+                        ),
+                        (
+                            layout.map(x_center + half_data * 0.45, group.median).0,
+                            py_med,
+                        ),
+                    ],
+                    1.4 * z,
+                    color,
+                    0xFF,
+                    None,
+                );
+            } else {
+                marks.push(Mark::Rect(RectMark {
+                    x: box_left,
+                    y: q3_y,
+                    w: (box_right - box_left).max(1.0),
+                    h: (q1_y - q3_y).max(1.0),
+                    color,
+                    alpha: alpha.max(24),
+                }));
+                let box_outline = vec![
+                    (box_left, q3_y),
+                    (box_right, q3_y),
+                    (box_right, q1_y),
+                    (box_left, q1_y),
+                    (box_left, q3_y),
+                ];
+                add_polyline(marks, box_outline, 1.2 * z, color, 0xFF, None);
+                let med_left = layout.map(x_center - box_w * 0.45, group.median).0;
+                let med_right = layout.map(x_center + box_w * 0.45, group.median).0;
+                add_polyline(
+                    marks,
+                    vec![(med_left, py_med), (med_right, py_med)],
+                    1.6 * z,
+                    color,
+                    0xFF,
+                    None,
+                );
+                // Whiskers + caps.
+                let cap = (box_w * 0.22).max(category_w * 0.05);
+                let cap_l = layout.map(x_center - cap, group.whisker_high).0;
+                let cap_r = layout.map(x_center + cap, group.whisker_high).0;
+                add_polyline(
+                    marks,
+                    vec![(px, q3_y), (px, py_wh_hi)],
+                    1.1 * z,
+                    color,
+                    0xFF,
+                    None,
+                );
+                add_polyline(
+                    marks,
+                    vec![(cap_l, py_wh_hi), (cap_r, py_wh_hi)],
+                    1.1 * z,
+                    color,
+                    0xFF,
+                    None,
+                );
+                add_polyline(
+                    marks,
+                    vec![(px, q1_y), (px, py_wh_lo)],
+                    1.1 * z,
+                    color,
+                    0xFF,
+                    None,
+                );
+                add_polyline(
+                    marks,
+                    vec![(cap_l, py_wh_lo), (cap_r, py_wh_lo)],
+                    1.1 * z,
+                    color,
+                    0xFF,
+                    None,
+                );
+            }
+            if plot.show_outliers {
+                for outlier in &group.outliers {
+                    if !finite(*outlier) {
+                        continue;
+                    }
+                    let (ox, oy) = layout.map(x_center, *outlier);
+                    marks.push(Mark::Marker(MarkerMark {
+                        x: ox,
+                        y: oy,
+                        radius: (2.4 * z).max(1.0),
+                        shape: MarkerShape::Circle,
+                        stroke: color,
+                        fill: color,
+                        stroke_width: (0.8 * z).max(0.4),
+                    }));
+                }
+            }
+            if plot.show_points {
+                let radius = (1.5 * z).max(0.8);
+                let jitter_scale = (box_w * 0.22).max(category_w * 0.04);
+                for (i, pt) in group.points.iter().enumerate() {
+                    if !finite(pt[0]) || !finite(pt[1]) {
+                        continue;
+                    }
+                    // Deterministic horizontal jitter when points share the box center.
+                    let dx = if (pt[0] - x_center).abs() < 1e-9 {
+                        let t = ((i as f64 * 0.61803398875).fract() - 0.5) * 2.0;
+                        t * jitter_scale
+                    } else {
+                        0.0
+                    };
+                    let (ppx, ppy) = if dx == 0.0 {
+                        layout.map(pt[0], pt[1])
+                    } else {
+                        layout.map(x_center + dx, pt[1])
+                    };
+                    marks.push(Mark::Marker(MarkerMark {
+                        x: ppx,
+                        y: ppy,
+                        radius,
+                        shape: MarkerShape::Circle,
+                        stroke: color,
+                        fill: color,
+                        stroke_width: (0.6 * z).max(0.3),
+                    }));
+                }
+            }
+            let _ = (py_wh_hi.min(py_wh_lo), style.paper_bg);
+        }
+    }
+    // Significance brackets.
+    if plot.significance && !grouped.categories.is_empty() {
+        let bracket_color = 0x4C5B6D;
+        for bracket in &grouped.brackets {
+            let (Some(a), Some(b)) = (
+                centers.get(bracket.a as usize).copied(),
+                centers.get(bracket.b as usize).copied(),
+            ) else {
+                continue;
+            };
+            let (x0, y0) = layout.map(a - category_w * 0.28, bracket.y);
+            let (x1, _) = layout.map(b - category_w * 0.28 + category_w * 0.56, bracket.y);
+            let tick_down = 5.0 * z;
+            add_polyline(
+                marks,
+                vec![
+                    (x0, y0 + tick_down),
+                    (x0, y0),
+                    (x1, y0),
+                    (x1, y0 + tick_down),
+                ],
+                1.1 * z,
+                bracket_color,
+                0xFF,
+                None,
+            );
+        }
+    }
+    if plot.show_stats_table
+        && let Some(rect) = stats_table_rect(plot, layout)
+    {
+        marks.push(Mark::Rect(RectMark {
+            x: rect.0,
+            y: rect.1,
+            w: rect.2,
+            h: rect.3,
+            color: style.paper_bg,
+            alpha: 0xE6,
+        }));
+        marks.push(Mark::Polyline(Polyline {
+            pts: vec![
+                (rect.0, rect.1),
+                (rect.0 + rect.2, rect.1),
+                (rect.0 + rect.2, rect.1 + rect.3),
+                (rect.0, rect.1 + rect.3),
+                (rect.0, rect.1),
+            ],
+            width: (0.8 * z).max(0.4),
+            color: style.ink_secondary,
+            alpha: 0x99,
+            dashes: None,
+        }));
+    }
+}
+
+pub fn grouped_texts(plot: &Plot, layout: &FigureLayout) -> Vec<SceneText> {
+    let mut out = Vec::new();
+    let Some(grouped) = plot.grouped.as_ref() else {
+        return out;
+    };
+    let centers = resolved_category_x(plot, layout);
+    let category_w = grouped_category_width(plot, layout, centers.len());
+    let series_count = grouped.series.len().max(1) as f64;
+    let series_slot = category_w * 0.78 / series_count;
+    let label_color = 0x4C5B6D;
+    for (series_index, series) in grouped.series.iter().enumerate() {
+        let offset = (series_index as f64 - (series_count - 1.0) * 0.5) * series_slot;
+        for (cat_index, group) in series.groups.iter().enumerate() {
+            let Some(center) = centers.get(cat_index).copied() else {
+                continue;
+            };
+            let x_center = center + offset;
+            if plot.show_n && group.n > 0 {
+                let top = group.whisker_high.max(group.q3);
+                let (px, py) = layout.map(x_center, top);
+                out.push(SceneText {
+                    x: px,
+                    y: (py - 4.0).max(layout.plot.y + 8.0),
+                    text: format!("n={}", group.n),
+                    size: 7.5,
+                    color: label_color,
+                    anchor: TextAnchor::Middle,
+                    bold: false,
+                });
+            }
+        }
+    }
+    let all_brackets = grouped
+        .brackets
+        .iter()
+        .chain(grouped.series.iter().flat_map(|s| s.brackets.iter()));
+    for bracket in all_brackets {
+        let (Some(center_a), Some(center_b)) = (
+            centers.get(bracket.a as usize).copied(),
+            centers.get(bracket.b as usize).copied(),
+        ) else {
+            continue;
+        };
+        let x_mid = (center_a + center_b) * 0.5;
+        let (px, py) = layout.map(x_mid, bracket.y);
+        out.push(SceneText {
+            x: px,
+            y: (py - 3.0).max(layout.plot.y + 8.0),
+            text: bracket.label.clone(),
+            size: 8.5,
+            color: 0x18222F,
+            anchor: TextAnchor::Middle,
+            bold: true,
+        });
+    }
+    if plot.show_stats_table
+        && let Some((rx, ry, _rw, _rh)) = stats_table_rect(plot, layout)
+    {
+        let mut row = 0usize;
+        out.push(SceneText {
+            x: rx + 4.0,
+            y: ry + 11.0,
+            text: {
+                let test_name = if !grouped.test.is_empty() {
+                    grouped.test.as_str()
+                } else {
+                    grouped
+                        .series
+                        .iter()
+                        .find(|s| !s.test.is_empty())
+                        .map(|s| s.test.as_str())
+                        .unwrap_or("summary")
+                };
+                format!("stats · {test_name}")
+            },
+            size: 7.5,
+            color: 0x18222F,
+            anchor: TextAnchor::Start,
+            bold: true,
+        });
+        row += 1;
+        for series in &grouped.series {
+            for (cat_index, group) in series.groups.iter().enumerate() {
+                let category = grouped
+                    .categories
+                    .get(cat_index)
+                    .cloned()
+                    .unwrap_or_else(|| group.category.clone());
+                out.push(SceneText {
+                    x: rx + 4.0,
+                    y: ry + 11.0 + row as f32 * 11.0,
+                    text: format!(
+                        "{} · {}: med {:.3} · n={}",
+                        category, series.name, group.median, group.n
+                    ),
+                    size: 7.0,
+                    color: 0x4C5B6D,
+                    anchor: TextAnchor::Start,
+                    bold: false,
+                });
+                row += 1;
+                if row > 5 {
+                    break;
+                }
+            }
+            if row > 5 {
+                break;
+            }
+        }
+    }
+    out
+}
+
+pub fn stats_table_rect(plot: &Plot, layout: &FigureLayout) -> Option<(f32, f32, f32, f32)> {
+    let grouped = plot.grouped.as_ref()?;
+    let max_rows = grouped
+        .series
+        .iter()
+        .map(|s| s.groups.len())
+        .max()
+        .unwrap_or(0)
+        .min(5)
+        + 1;
+    let w = (layout.plot.w * 0.38).clamp(110.0, 190.0);
+    let h = (max_rows as f32 * 11.0 + 8.0).max(26.0);
+    let x = layout.plot.x + 6.0;
+    let y = layout.plot.y + 6.0;
+    Some((x, y, w, h))
+}
+
+fn add_selection_marks(marks: &mut Vec<Mark>, fig: &Figure, layout: &FigureLayout, z: f32) {
+    if !fig.selection.active {
+        return;
+    }
+    let sel = &fig.selection;
+    let plot_rect = layout.plot;
+    let accent = 0x0E9C8C;
+    let x0 = layout
+        .map_x(sel.x_min.min(sel.x_max))
+        .clamp(plot_rect.x, plot_rect.right());
+    let x1 = layout
+        .map_x(sel.x_min.max(sel.x_max))
+        .clamp(plot_rect.x, plot_rect.right());
+    if (x1 - x0).abs() > 0.5 {
+        marks.push(Mark::Rect(RectMark {
+            x: x0.min(x1),
+            y: plot_rect.y,
+            w: (x1 - x0).abs(),
+            h: plot_rect.h,
+            color: accent,
+            alpha: 0x26,
+        }));
+        for x in [x0.min(x1), x0.max(x1)] {
+            marks.push(Mark::Polyline(Polyline {
+                pts: vec![(x, plot_rect.y), (x, plot_rect.bottom())],
+                width: (1.2 * z).max(0.6),
+                color: accent,
+                alpha: 0xCC,
+                dashes: Some(vec![4.0 * z, 3.0 * z]),
+            }));
+        }
+    }
+    // Highlight plotted points inside the selected box.
+    for plot in fig.plots.iter().filter(|p| !p.hidden) {
+        let sel_y = |y: f64| {
+            if sel.y_max > sel.y_min {
+                y >= sel.y_min && y <= sel.y_max
+            } else {
+                true
+            }
+        };
+        for pt in &plot.points {
+            if !finite(pt[0]) || !finite(pt[1]) {
+                continue;
+            }
+            if pt[0] < sel.x_min || pt[0] > sel.x_max || !sel_y(pt[1]) {
+                continue;
+            }
+            let (px, py) = map_point(plot, layout, pt[0], pt[1]);
+            if px < plot_rect.x - 1.0 || px > plot_rect.right() + 1.0 {
+                continue;
+            }
+            marks.push(Mark::Polyline(Polyline {
+                pts: ring_points(px, py, 5.5 * z, 16),
+                width: (1.4 * z).max(0.6),
+                color: accent,
+                alpha: 0xFF,
+                dashes: None,
+            }));
+        }
+    }
+    let _ = accent;
+    let _ = (layout.map_y(sel.y_min), layout.map_y(sel.y_max));
+}
+
+fn ring_points(cx: f32, cy: f32, radius: f32, segments: usize) -> Vec<(f32, f32)> {
+    (0..=segments)
+        .map(|i| {
+            let angle = i as f32 / segments as f32 * std::f32::consts::TAU;
+            (cx + radius * angle.cos(), cy + radius * angle.sin())
+        })
+        .collect()
 }
 
 fn add_3d(
@@ -790,8 +1556,15 @@ fn add_3d(
         let shape = marker_for(plot, &style_name).unwrap_or(MarkerShape::Circle);
         let stride = (order.len() / 1200).max(1);
         for &idx in order.iter().step_by(stride) {
-            let frac = ((zs[idx] - zmin) / zspan) as f32;
-            let c = cmap_color(&plot.cmap, frac);
+            let c = if plot.residual_colors
+                && let Some(meta) = plot.fit_meta.as_ref()
+                && let Some(residual) = meta.residual_colors.get(idx)
+            {
+                if *residual >= 0.0 { 0xD8524F } else { 0x2A9D8F }
+            } else {
+                let frac = ((zs[idx] - zmin) / zspan) as f32;
+                cmap_color(&plot.cmap, frac)
+            };
             marks.push(Mark::Marker(MarkerMark {
                 x: pts[idx].0,
                 y: pts[idx].1,
@@ -802,12 +1575,29 @@ fn add_3d(
                 stroke_width: (0.7 * z).max(0.4),
             }));
         }
-        return;
+    } else {
+        // 3D surface from the interpolated grid.
+        if let Some(grid) = plot.grid.as_ref() {
+            add_3d_surface_grid(marks, plot, grid, layout, view, z, &color);
+        }
     }
-    // 3D surface from the interpolated grid.
-    let Some(grid) = plot.grid.as_ref() else {
-        return;
-    };
+    // Fit surface, 95% CI band and residual-colored observations overlay.
+    if let Some(meta) = plot.fit_meta.as_ref()
+        && (plot.fit_surface || plot.show_ci)
+    {
+        add_3d_fit_overlay(marks, plot, meta, layout, view, z);
+    }
+}
+
+fn add_3d_surface_grid(
+    marks: &mut Vec<Mark>,
+    plot: &Plot,
+    grid: &PlotGrid,
+    layout: &FigureLayout,
+    view: &View3D,
+    z: f32,
+    _color: &u32,
+) {
     let nx = grid.x.len();
     let ny = grid.y.len();
     if nx < 2 || ny < 2 {
@@ -838,20 +1628,19 @@ fn add_3d(
     } else {
         zhi - zlo
     };
-    let fill_nan = |zs: &mut Vec<f64>| {
-        for v in zs.iter_mut() {
-            if !finite(*v) {
-                *v = zlo;
-            }
-        }
-    };
     let mut fill_zs = zs.clone();
-    fill_nan(&mut fill_zs);
-    let (pts, _depths, _zrange) = project_3d(&xs, &ys, &fill_zs, layout.plot, view);
+    for v in fill_zs.iter_mut() {
+        if !finite(*v) {
+            *v = zlo;
+        }
+    }
+    let (pts, _depths, _bounds) =
+        project_3d_with_frame(&xs, &ys, &fill_zs, view, layout.plot, None);
     if pts.len() != n {
         return;
     }
     let width = (plot.line_width.clamp(0.25, 30.0) as f32 * 0.55 * z).max(0.7 * z);
+    // Fill quads translucent for a surface look when opacity is meaningful.
     // Rows.
     for row in 0..ny {
         let mut segment = Vec::new();
@@ -934,7 +1723,236 @@ fn add_3d(
             );
         }
     }
-    let _ = color;
+}
+
+fn add_3d_fit_overlay(
+    marks: &mut Vec<Mark>,
+    plot: &Plot,
+    meta: &gm_bridge::FitMeta,
+    layout: &FigureLayout,
+    view: &View3D,
+    z: f32,
+) {
+    let grid = &meta.fit_grid;
+    let nx = grid.x.len();
+    let ny = grid.y.len();
+    if nx < 2 || ny < 2 {
+        return;
+    }
+    // Use the observation grid's bounds so the fit overlay aligns with the
+    // observation surface when both are present.
+    let fixed_bounds = plot
+        .grid
+        .as_ref()
+        .and_then(|obs| {
+            let zs: Vec<f64> = obs
+                .z
+                .iter()
+                .flatten()
+                .copied()
+                .filter(|v| finite(*v))
+                .collect();
+            if obs.x.is_empty() || obs.y.is_empty() || zs.is_empty() {
+                return None;
+            }
+            let xmin = obs.x.iter().cloned().fold(f64::INFINITY, f64::min);
+            let xmax = obs.x.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
+            let ymin = obs.y.iter().cloned().fold(f64::INFINITY, f64::min);
+            let ymax = obs.y.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
+            let zmin = zs.iter().cloned().fold(f64::INFINITY, f64::min);
+            let zmax = zs.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
+            Some(((xmin, ymin, zmin), (xmax, ymax, zmax)))
+        })
+        .or_else(|| {
+            let fx = &meta.fit_grid.x;
+            let fy = &meta.fit_grid.y;
+            let fz: Vec<f64> = meta
+                .fit_grid
+                .z
+                .iter()
+                .flatten()
+                .copied()
+                .filter(|v| finite(*v))
+                .collect();
+            if fx.is_empty() || fy.is_empty() || fz.is_empty() {
+                return None;
+            }
+            Some((
+                (
+                    fx.iter().cloned().fold(f64::INFINITY, f64::min),
+                    fy.iter().cloned().fold(f64::INFINITY, f64::min),
+                    fz.iter().cloned().fold(f64::INFINITY, f64::min),
+                ),
+                (
+                    fx.iter().cloned().fold(f64::NEG_INFINITY, f64::max),
+                    fy.iter().cloned().fold(f64::NEG_INFINITY, f64::max),
+                    fz.iter().cloned().fold(f64::NEG_INFINITY, f64::max),
+                ),
+            ))
+        });
+    let n = nx * ny;
+    let mut xs = Vec::with_capacity(n);
+    let mut ys = Vec::with_capacity(n);
+    let mut zs = Vec::with_capacity(n);
+    for row in 0..ny {
+        for col in 0..nx {
+            xs.push(grid.x[col]);
+            ys.push(grid.y[row]);
+            zs.push(
+                grid.z
+                    .get(row * nx + col)
+                    .copied()
+                    .flatten()
+                    .unwrap_or(f64::NAN),
+            );
+        }
+    }
+    let finite_zs: Vec<f64> = zs.iter().copied().filter(|v| finite(*v)).collect();
+    if finite_zs.is_empty() {
+        return;
+    }
+    let zfill = finite_zs.iter().cloned().fold(f64::INFINITY, f64::min);
+    let mut fill_zs = zs.clone();
+    for v in fill_zs.iter_mut() {
+        if !finite(*v) {
+            *v = zfill;
+        }
+    }
+    let (pts, _depths, _bounds) =
+        project_3d_with_frame(&xs, &ys, &fill_zs, view, layout.plot, fixed_bounds);
+    if pts.len() != n {
+        return;
+    }
+    let fit_color = 0x6B5BE0u32;
+    // Fit surface wireframe.
+    if plot.fit_surface {
+        for row in 0..ny {
+            let mut seg = Vec::new();
+            for col in 0..nx {
+                let idx = row * nx + col;
+                if finite(zs[idx]) {
+                    seg.push(pts[idx]);
+                } else if seg.len() >= 2 {
+                    add_polyline(
+                        marks,
+                        std::mem::take(&mut seg),
+                        1.3 * z,
+                        fit_color,
+                        0xE6,
+                        None,
+                    );
+                } else {
+                    seg.clear();
+                }
+            }
+            if seg.len() >= 2 {
+                add_polyline(marks, seg, 1.3 * z, fit_color, 0xE6, None);
+            }
+        }
+        for col in 0..nx {
+            let mut seg = Vec::new();
+            for row in 0..ny {
+                let idx = row * nx + col;
+                if finite(zs[idx]) {
+                    seg.push(pts[idx]);
+                } else if seg.len() >= 2 {
+                    add_polyline(
+                        marks,
+                        std::mem::take(&mut seg),
+                        1.2 * z,
+                        fit_color,
+                        0xE6,
+                        None,
+                    );
+                } else {
+                    seg.clear();
+                }
+            }
+            if seg.len() >= 2 {
+                add_polyline(marks, seg, 1.2 * z, fit_color, 0xE6, None);
+            }
+        }
+    }
+    // 95% CI band: upper/lower surfaces from fit z ± ci_grid half-widths.
+    if plot.show_ci && !meta.ci_grid.x.is_empty() && !meta.ci_grid.y.is_empty() {
+        let ci_nx = meta.ci_grid.x.len();
+        let ci_ny = meta.ci_grid.y.len();
+        let mut upper_xs = Vec::with_capacity(ci_nx * ci_ny);
+        let mut upper_ys = Vec::with_capacity(ci_nx * ci_ny);
+        let mut upper_zs = Vec::with_capacity(ci_nx * ci_ny);
+        let mut lower_xs = Vec::with_capacity(ci_nx * ci_ny);
+        let mut lower_ys = Vec::with_capacity(ci_nx * ci_ny);
+        let mut lower_zs = Vec::with_capacity(ci_nx * ci_ny);
+        let same_grid = meta.fit_grid.x.len() == ci_nx && meta.fit_grid.y.len() == ci_ny;
+        for row in 0..ci_ny {
+            for col in 0..ci_nx {
+                let x = meta.ci_grid.x[col];
+                let y = meta.ci_grid.y[row];
+                let half = if same_grid {
+                    meta.ci_grid
+                        .z
+                        .get(row * ci_nx + col)
+                        .copied()
+                        .flatten()
+                        .unwrap_or(0.0)
+                } else {
+                    meta.ci
+                };
+                let fit_z = meta.fit_grid.z.get(row * ci_nx + col).copied().flatten();
+                if let Some(fit_z) = fit_z {
+                    upper_xs.push(x);
+                    upper_ys.push(y);
+                    upper_zs.push(fit_z + half);
+                    lower_xs.push(x);
+                    lower_ys.push(y);
+                    lower_zs.push(fit_z - half);
+                }
+            }
+        }
+        let nvalid = upper_zs.len();
+        if nvalid == ci_nx * ci_ny {
+            let (up_pts, _, _) = project_3d_with_frame(
+                &upper_xs,
+                &upper_ys,
+                &upper_zs,
+                view,
+                layout.plot,
+                fixed_bounds,
+            );
+            let (lo_pts, _, _) = project_3d_with_frame(
+                &lower_xs,
+                &lower_ys,
+                &lower_zs,
+                view,
+                layout.plot,
+                fixed_bounds,
+            );
+            if up_pts.len() == nvalid && lo_pts.len() == nvalid {
+                let band_color = 0x46DCC7u32;
+                for row in 0..ci_ny.saturating_sub(1) {
+                    for col in 0..ci_nx.saturating_sub(1) {
+                        let i00 = row * ci_nx + col;
+                        let i10 = row * ci_nx + col + 1;
+                        let i11 = (row + 1) * ci_nx + col + 1;
+                        let i01 = (row + 1) * ci_nx + col;
+                        let quad = vec![up_pts[i00], up_pts[i10], up_pts[i11], up_pts[i01]];
+                        marks.push(Mark::Polygon(Polygon {
+                            pts: quad,
+                            color: band_color,
+                            alpha: 0x24,
+                        }));
+                        let quad_lo = vec![lo_pts[i00], lo_pts[i10], lo_pts[i11], lo_pts[i01]];
+                        marks.push(Mark::Polygon(Polygon {
+                            pts: quad_lo,
+                            color: band_color,
+                            alpha: 0x24,
+                        }));
+                    }
+                }
+            }
+        }
+    }
+    let _ = z;
 }
 
 /// Build the ordered data marks for one panel.
@@ -1136,6 +2154,7 @@ fn add_drawing_marks(fig: &Figure, layout: &FigureLayout, marks: &mut Vec<Mark>,
     }
 }
 
+#[allow(clippy::collapsible_match)]
 pub fn build_panel_marks(
     fig: &Figure,
     layout: &FigureLayout,
@@ -1171,12 +2190,20 @@ pub fn build_panel_marks(
         }
         match kind.as_str() {
             "line" => {
-                let pts = mapped_points(plot, layout);
-                add_polyline(&mut marks, pts, width, color, 0xFF, dashes);
+                if plot.points.iter().any(|p| !finite(p[0]) || !finite(p[1])) {
+                    add_series_polyline(&mut marks, plot, layout, width, color, 0xFF, &dashes);
+                } else {
+                    let pts = mapped_points(plot, layout);
+                    add_polyline(&mut marks, pts, width, color, 0xFF, dashes);
+                }
             }
             "line+symbol" => {
-                let pts = mapped_points(plot, layout);
-                add_polyline(&mut marks, pts, width, color, 0xFF, dashes);
+                if plot.points.iter().any(|p| !finite(p[0]) || !finite(p[1])) {
+                    add_series_polyline(&mut marks, plot, layout, width, color, 0xFF, &dashes);
+                } else {
+                    let pts = mapped_points(plot, layout);
+                    add_polyline(&mut marks, pts, width, color, 0xFF, dashes);
+                }
                 add_markers(
                     &mut marks,
                     plot,
@@ -1218,8 +2245,10 @@ pub fn build_panel_marks(
                 }
             }
             "step" => {
-                let pts = step_mid_points(&mapped_points(plot, layout));
-                add_polyline(&mut marks, pts, width, color, 0xFF, dashes);
+                for segment in mapped_segments(plot, layout) {
+                    let pts = step_mid_points(&segment);
+                    add_polyline(&mut marks, pts, width, color, 0xFF, dashes.clone());
+                }
             }
             "bar" => add_bars(&mut marks, plot, layout, color, z),
             "errorbar" => {
@@ -1260,6 +2289,10 @@ pub fn build_panel_marks(
             }
             "heatmap" => add_heatmap(&mut marks, plot, layout, false, z),
             "contour" => add_heatmap(&mut marks, plot, layout, true, z),
+            "box" | "box + points" | "box+points" => {
+                add_grouped(&mut marks, plot, layout, style, z, false)
+            }
+            "violin" => add_grouped(&mut marks, plot, layout, style, z, true),
             "3d scatter" | "3d surface" => add_3d(&mut marks, plot, layout, style, &fig.view3d, z),
             _ => {
                 let pts = mapped_points(plot, layout);
@@ -1267,7 +2300,148 @@ pub fn build_panel_marks(
             }
         }
     }
+    add_selection_marks(&mut marks, fig, layout, z);
     marks
+}
+
+/// Text annotations shared by the native canvas and SVG export (grouped plot
+/// n labels, significance brackets, stats tables, panel letters and date/time
+/// metadata).
+pub fn scene_texts(fig: &Figure, layout: &FigureLayout, style: &FigureStyle) -> Vec<SceneText> {
+    let mut texts = Vec::new();
+    let multi = layout.panels.len() > 1;
+    let default_labels = ["A", "B", "C", "D", "E", "F", "G", "H"];
+    for (index, panel) in layout.panels.iter().enumerate() {
+        if fig.show_panel_labels
+            || fig
+                .panels
+                .get(index)
+                .is_some_and(|p| !p.panel_label.trim().is_empty())
+        {
+            let label = fig
+                .panels
+                .get(index)
+                .map(|p| p.panel_label.trim())
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| {
+                    default_labels
+                        .get(index)
+                        .copied()
+                        .unwrap_or("?")
+                        .to_string()
+                });
+            let x = if multi {
+                panel.plot.x
+            } else {
+                panel.title_rect.x
+            };
+            let y = if multi {
+                (panel.title_rect.y + style.label_pt * 0.95).max(panel.plot.y + style.label_pt)
+            } else {
+                (panel.plot.y - 6.0).max(style.label_pt + 2.0)
+            };
+            let y = if multi && !panel.title.trim().is_empty() {
+                panel.title_rect.y + style.label_pt * 0.95
+            } else {
+                y
+            };
+            texts.push(SceneText {
+                x,
+                y,
+                text: label,
+                size: (style.label_pt * 1.05).max(8.0),
+                color: style.ink,
+                anchor: TextAnchor::Start,
+                bold: true,
+            });
+        }
+    }
+    if fig.date_axis.active {
+        let panel = layout.panels.first();
+        if let Some(panel) = panel {
+            let label = if fig.date_axis.timezone_label.trim().is_empty() {
+                fig.date_axis.timezone.clone()
+            } else {
+                format!(
+                    "{} ({})",
+                    fig.date_axis.timezone, fig.date_axis.timezone_label
+                )
+            };
+            if !label.trim().is_empty() {
+                texts.push(SceneText {
+                    x: panel.plot.right(),
+                    y: (panel.x_label.y + style.label_pt)
+                        .max(panel.plot.bottom() + style.tick_pt * 2.4),
+                    text: label,
+                    size: (style.tick_pt * 0.9).max(6.5),
+                    color: style.ink_secondary,
+                    anchor: TextAnchor::End,
+                    bold: false,
+                });
+            }
+            if !fig.date_axis.note.trim().is_empty() {
+                texts.push(SceneText {
+                    x: panel.plot.x,
+                    y: panel.plot.y + style.tick_pt * 1.0,
+                    text: fig.date_axis.note.clone(),
+                    size: (style.tick_pt * 0.85).max(6.0),
+                    color: style.ink_secondary,
+                    anchor: TextAnchor::Start,
+                    bold: false,
+                });
+            }
+        }
+    }
+    for plot in fig.plots.iter().filter(|p| !p.hidden) {
+        let kind = plot_style(plot);
+        if matches!(
+            kind.as_str(),
+            "box" | "box + points" | "box+points" | "violin"
+        ) {
+            let panel_index = if multi {
+                (plot.panel as usize).min(layout.panels.len().saturating_sub(1))
+            } else {
+                0
+            };
+            if let Some(panel) = layout.panels.get(panel_index) {
+                let mut panel_layout = layout.clone();
+                panel_layout.plot = panel.plot;
+                panel_layout.x_range = panel.x_range;
+                panel_layout.y_range = panel.y_range;
+                panel_layout.x_log = panel.x_log;
+                panel_layout.y_log = panel.y_log;
+                // Only include labels that fall inside this panel.
+                for text in grouped_texts(plot, &panel_layout) {
+                    if text.y >= panel.plot.y - 4.0 && text.y <= panel.plot.bottom() + 4.0 {
+                        texts.push(text);
+                    }
+                }
+            }
+        }
+        // Matrix plot metadata rows (small footer lines) when present.
+        if matches!(kind.as_str(), "heatmap" | "contour") && !plot.metadata_rows.is_empty() {
+            let panel_index = if multi {
+                (plot.panel as usize).min(layout.panels.len().saturating_sub(1))
+            } else {
+                0
+            };
+            if let Some(panel) = layout.panels.get(panel_index) {
+                for (row_index, row) in plot.metadata_rows.iter().take(3).enumerate() {
+                    texts.push(SceneText {
+                        x: panel.plot.x,
+                        y: panel.plot.y + style.tick_pt * (1.0 + row_index as f32 * 1.2),
+                        text: row.clone(),
+                        size: (style.tick_pt * 0.78).max(6.0),
+                        color: style.ink_secondary,
+                        anchor: TextAnchor::Start,
+                        bold: false,
+                    });
+                }
+            }
+        }
+    }
+    texts
 }
 
 #[cfg(test)]

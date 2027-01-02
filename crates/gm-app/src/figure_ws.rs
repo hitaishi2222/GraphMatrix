@@ -133,14 +133,6 @@ pub(crate) fn calibration_figure(base: &Figure) -> Figure {
     fig
 }
 
-fn tick_value(v: f64) -> String {
-    if v < 0.0 {
-        format!("−{:.1}", -v)
-    } else {
-        format!("{v:.1}")
-    }
-}
-
 fn toggle_btn(
     cx: &mut gpui::Context<GraphMatrixApp>,
     id: impl Into<SharedString>,
@@ -282,6 +274,54 @@ fn editable_range_row(
         )
 }
 
+fn date_range_row(
+    label: &'static str,
+    cx: &mut gpui::Context<GraphMatrixApp>,
+    app: &GraphMatrixApp,
+    a: String,
+    b: String,
+    th: Theme,
+) -> Div {
+    div()
+        .h(px(28.0))
+        .w_full()
+        .flex()
+        .flex_row()
+        .items_center()
+        .child(
+            div()
+                .w(px(74.0))
+                .flex_none()
+                .font_family(FONT_SANS)
+                .text_size(px(11.0))
+                .line_height(px(13.0))
+                .text_color(th.text_secondary())
+                .child(label),
+        )
+        .child(
+            div()
+                .flex_1()
+                .flex()
+                .flex_row()
+                .child(
+                    div()
+                        .id(SharedString::from(format!("{label}-date-min")))
+                        .w(px(100.0))
+                        .cursor_pointer()
+                        .on_click(on_ui(cx, "fig.date_range_edit"))
+                        .child(boxed_input(app, a, th, false, true)),
+                )
+                .child(
+                    div()
+                        .id(SharedString::from(format!("{label}-date-max")))
+                        .w(px(100.0))
+                        .cursor_pointer()
+                        .on_click(on_ui(cx, "fig.date_range_edit"))
+                        .child(boxed_input(app, b, th, false, true)),
+                ),
+        )
+}
+
 fn inspector_section_fields() -> Div {
     div().flex().flex_col().gap(px(5.0)).pt(px(7.0)).pb(px(6.0))
 }
@@ -303,11 +343,18 @@ fn editing(app: &GraphMatrixApp, target: &EditTarget) -> bool {
 }
 
 fn fmt_num(v: f64) -> String {
-    if (v - v.round()).abs() < 1e-9 {
-        format!("{}", v.round() as i64)
-    } else {
-        format!("{v:.3}")
+    if !v.is_finite() {
+        return "—".into();
     }
+    if (v - v.round()).abs() < 1e-9 {
+        return format!("{}", v.round() as i64);
+    }
+    let abs = v.abs();
+    if !(1e-3..1000.0).contains(&abs) {
+        return format!("{v:.4e}");
+    }
+    let text = format!("{v:.4}");
+    text.trim_end_matches('0').trim_end_matches('.').to_string()
 }
 
 impl GraphMatrixApp {
@@ -692,6 +739,9 @@ impl GraphMatrixApp {
             );
         }
         canvas_area = canvas_area.child(paper);
+        if let Some(selection_bar) = self.render_selection_bar(cx, th) {
+            canvas_area = canvas_area.child(selection_bar);
+        }
 
         let hints = div()
             .absolute()
@@ -1537,8 +1587,23 @@ impl GraphMatrixApp {
                     .on_click(on(cx, Act::ToggleYScale))
                     .child(segmented("Linear", "Log", y_linear, th)),
                 th,
-            ))
-            .child(editable_range_row(
+            ));
+        let date_axis_active = fig.date_axis.active || panel_meta.is_some_and(|p| p.x_datetime);
+        if date_axis_active {
+            let date_min = if fig.date_axis.range_min_text.trim().is_empty() {
+                fmt_num(fig.x_range[0])
+            } else {
+                fig.date_axis.range_min_text.clone()
+            };
+            let date_max = if fig.date_axis.range_max_text.trim().is_empty() {
+                fmt_num(fig.x_range[1])
+            } else {
+                fig.date_axis.range_max_text.clone()
+            };
+            axes_fields =
+                axes_fields.child(date_range_row("X range", cx, self, date_min, date_max, th));
+        } else {
+            axes_fields = axes_fields.child(editable_range_row(
                 "X range",
                 cx,
                 self,
@@ -1547,15 +1612,17 @@ impl GraphMatrixApp {
                 fmt_num(fig.x_range[0]),
                 fmt_num(fig.x_range[1]),
                 th,
-            ))
+            ));
+        }
+        axes_fields = axes_fields
             .child(editable_range_row(
                 "Y range",
                 cx,
                 self,
                 &EditTarget::FigureYMin,
                 &EditTarget::FigureYMax,
-                tick_value(fig.y_range[0]),
-                tick_value(fig.y_range[1]),
+                fmt_num(fig.y_range[0]),
+                fmt_num(fig.y_range[1]),
                 th,
             ))
             .child(
@@ -1753,6 +1820,8 @@ impl GraphMatrixApp {
             );
 
         let selection_fields = inspector_section_fields()
+            .child(self.render_range_selection_fields(cx, th))
+            .child(div().h(px(1.0)).w_full().bg(th.border_subtle()))
             .child(selection_header)
             .child(field_row("Text", text_input, th))
             .child(field_row("Style", style_row, th))
@@ -2581,6 +2650,76 @@ impl GraphMatrixApp {
                             .child(section_header("LEGEND", self.fig_sections[5], th)),
                     )
                     .when(self.fig_sections[5], |d| d.child(legend_fields)),
+            )
+            .child(div().h(px(1.0)).w_full().flex_none().bg(th.border_subtle()))
+            .child(
+                div()
+                    .px(px(14.0))
+                    .child(
+                        div()
+                            .id("fig-sec-6")
+                            .cursor_pointer()
+                            .on_click(on_ui(cx, "fig.section:6"))
+                            .child(section_header(
+                                "COMPOSITION & INSETS",
+                                self.fig_sections[6],
+                                th,
+                            )),
+                    )
+                    .when(self.fig_sections[6], |d| {
+                        d.child(self.render_composition_inspector(cx, th))
+                    }),
+            )
+            .child(div().h(px(1.0)).w_full().flex_none().bg(th.border_subtle()))
+            .child(
+                div()
+                    .px(px(14.0))
+                    .child(
+                        div()
+                            .id("fig-sec-7")
+                            .cursor_pointer()
+                            .on_click(on_ui(cx, "fig.section:7"))
+                            .child(section_header(
+                                "GROUPED STATS & 3D FIT",
+                                self.fig_sections[7],
+                                th,
+                            )),
+                    )
+                    .when(self.fig_sections[7], |d| {
+                        d.child(self.render_grouped_inspector(cx, th))
+                            .child(div().h(px(8.0)))
+                            .child(self.render_surface_inspector(cx, th))
+                    }),
+            )
+            .child(div().h(px(1.0)).w_full().flex_none().bg(th.border_subtle()))
+            .child(
+                div()
+                    .px(px(14.0))
+                    .child(
+                        div()
+                            .id("fig-sec-8")
+                            .cursor_pointer()
+                            .on_click(on_ui(cx, "fig.section:8"))
+                            .child(section_header("MATRIX HEATMAP", self.fig_sections[8], th)),
+                    )
+                    .when(self.fig_sections[8], |d| {
+                        d.child(self.render_matrix_inspector(cx, th))
+                    }),
+            )
+            .child(div().h(px(1.0)).w_full().flex_none().bg(th.border_subtle()))
+            .child(
+                div()
+                    .px(px(14.0))
+                    .child(
+                        div()
+                            .id("fig-sec-9")
+                            .cursor_pointer()
+                            .on_click(on_ui(cx, "fig.section:9"))
+                            .child(section_header("DATE / TIME AXES", self.fig_sections[9], th)),
+                    )
+                    .when(self.fig_sections[9], |d| {
+                        d.child(self.render_date_axes_inspector(cx, th))
+                    }),
             );
 
         div()

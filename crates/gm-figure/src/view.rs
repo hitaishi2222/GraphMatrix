@@ -14,8 +14,8 @@ use crate::layout::{
     line_style_dashes, uses_panels,
 };
 use crate::marker::{MarkerShape, marker_is_solid, marker_polygon, marker_segments, marker_shape};
-use crate::marks::{Mark, build_panel_marks, cmap_color, panel_is_3d};
-use crate::math::render_math;
+use crate::marks::{Mark, build_panel_marks, cmap_color, panel_is_3d, scene_texts};
+use crate::math::{render_math, render_tick_label};
 
 #[derive(Clone, Debug)]
 pub struct FigureRenderOptions {
@@ -383,6 +383,154 @@ fn paint_panels(
             scale,
             window,
         );
+    }
+}
+
+fn inset_synthetic_figure(fig: &Figure, inset: &gm_bridge::InsetSnapshot) -> Figure {
+    let mut out = fig.clone();
+    out.id = inset.id.clone();
+    out.name = inset.name.clone();
+    out.title = inset.title.clone();
+    out.subtitle = String::new();
+    out.show_title = false;
+    out.show_subtitle = false;
+    out.graph_type = "simple".into();
+    out.layout_rows = 1;
+    out.layout_cols = 1;
+    out.panels.clear();
+    out.annotations.clear();
+    out.annotation.text.clear();
+    out.drawings.clear();
+    out.reflines.clear();
+    out.legend.clear();
+    out.insets.clear();
+    out.composition = gm_bridge::Composition {
+        width_mm: inset.w_mm,
+        height_mm: inset.h_mm,
+        ..Default::default()
+    };
+    out.show_panel_labels = false;
+    out.selection = Default::default();
+    out.show_x_axis = inset.show_axes;
+    out.show_y_axis = inset.show_axes;
+    out.show_legend = inset.show_legend;
+    out.show_grid = false;
+    out.width_mm = inset.w_mm.max(1.0);
+    out.height_mm = inset.h_mm.max(1.0);
+    out.x_range = if inset.x_range[1] != inset.x_range[0] {
+        inset.x_range
+    } else {
+        fig.x_range
+    };
+    out.y_range = if inset.y_range[1] != inset.y_range[0] {
+        inset.y_range
+    } else {
+        fig.y_range
+    };
+    out.x_label = inset.title.clone();
+    out.y_label = String::new();
+    out.y2_label.clear();
+    out.plots = inset
+        .plots
+        .iter()
+        .cloned()
+        .map(|mut p| {
+            p.panel = 0;
+            p
+        })
+        .collect();
+    out
+}
+
+fn paint_insets(
+    origin: Point<Pixels>,
+    fig: &Figure,
+    layout: &FigureLayout,
+    opts: &FigureRenderOptions,
+    scale: f32,
+    window: &mut Window,
+) {
+    if fig.insets.is_empty() {
+        return;
+    }
+    let z = scale.clamp(0.1, 8.0);
+    let paper_unscaled = Rect::new(
+        layout.paper.x / z,
+        layout.paper.y / z,
+        layout.paper.w / z,
+        layout.paper.h / z,
+    );
+    for inset in &fig.insets {
+        let base_rect = crate::layout::inset_paper_rect(fig, &paper_unscaled, inset);
+        let rect = Rect::new(
+            base_rect.x * z,
+            base_rect.y * z,
+            base_rect.w * z,
+            base_rect.h * z,
+        );
+        if rect.w <= 1.0 || rect.h <= 1.0 {
+            continue;
+        }
+        let synthetic = inset_synthetic_figure(fig, inset);
+        let style = figure_style(&synthetic);
+        let syn_layout = FigureLayout::compute(&synthetic);
+        if syn_layout.panels.is_empty() {
+            continue;
+        }
+        let inset_scale = rect.w / syn_layout.paper.w.max(1.0);
+        let scaled = syn_layout.scaled(inset_scale);
+        let panel = scaled.panels[0].clone();
+        let mut panel_fig = panel_figure(&synthetic, 0, false);
+        panel_fig.plots = synthetic.plots.clone();
+        let panel_layout = panel_layout(&scaled, &panel);
+        let inner_opts = FigureRenderOptions {
+            selected: false,
+            show_readout: false,
+            editing: false,
+            edit_text: None,
+            handle_labels: false,
+            page_scale: opts.page_scale,
+            transparent: false,
+        };
+        let inset_origin = point_at(origin, rect.x, rect.y);
+        let clip_bounds = Bounds {
+            origin: inset_origin,
+            size: size(px(rect.w), px(rect.h)),
+        };
+        window.with_content_mask(
+            Some(ContentMask {
+                bounds: clip_bounds,
+            }),
+            |window| {
+                let bg = Bounds {
+                    origin: inset_origin,
+                    size: size(px(rect.w), px(rect.h)),
+                };
+                window.paint_quad(gpui::fill(bg, rgb(style.paper_bg)));
+                paint_plot(
+                    inset_origin,
+                    &panel_fig,
+                    &panel_layout,
+                    &inner_opts,
+                    inset_scale,
+                    window,
+                );
+            },
+        );
+        // Inset frame / guide.
+        let frame = rgb(if fig.composition.show_guides || inset.show_axes {
+            style.ink_secondary
+        } else {
+            style.grid_color
+        });
+        let x0 = rect.x;
+        let y0 = rect.y;
+        let x1 = rect.right();
+        let y1 = rect.bottom();
+        stroke_line(window, origin, (x0, y0), (x1, y0), 0.9 * z, frame);
+        stroke_line(window, origin, (x1, y0), (x1, y1), 0.9 * z, frame);
+        stroke_line(window, origin, (x1, y1), (x0, y1), 0.9 * z, frame);
+        stroke_line(window, origin, (x0, y1), (x0, y0), 0.9 * z, frame);
     }
 }
 
@@ -829,6 +977,14 @@ pub fn render_paper(fig: &Figure, _theme: Theme, opts: &FigureRenderOptions) -> 
                 z,
                 window,
             );
+            paint_insets(
+                bounds.origin,
+                &paint_fig,
+                &paint_layout,
+                &paint_opts,
+                z,
+                window,
+            );
         },
     )
     .absolute()
@@ -953,7 +1109,7 @@ pub fn render_paper(fig: &Figure, _theme: Theme, opts: &FigureRenderOptions) -> 
                             .line_height(px(style.tick_pt * 1.2 * z))
                             .text_color(rgb(style.ink_secondary))
                             .whitespace_nowrap()
-                            .child(render_math(&format!("${label}$"))),
+                            .child(render_tick_label(label)),
                     );
                 }
             }
@@ -974,7 +1130,7 @@ pub fn render_paper(fig: &Figure, _theme: Theme, opts: &FigureRenderOptions) -> 
                             .line_height(px(style.tick_pt * 1.2 * z))
                             .text_color(rgb(style.ink_secondary))
                             .whitespace_nowrap()
-                            .child(render_math(&format!("${label}$"))),
+                            .child(render_tick_label(label)),
                     );
                 }
             }
@@ -995,7 +1151,7 @@ pub fn render_paper(fig: &Figure, _theme: Theme, opts: &FigureRenderOptions) -> 
                             .line_height(px(style.tick_pt * 1.2 * z))
                             .text_color(rgb(style.ink_secondary))
                             .whitespace_nowrap()
-                            .child(render_math(&format!("${label}$"))),
+                            .child(render_tick_label(label)),
                     );
                 }
             }
@@ -1455,6 +1611,59 @@ pub fn render_paper(fig: &Figure, _theme: Theme, opts: &FigureRenderOptions) -> 
                 .text_color(color)
                 .whitespace_nowrap()
                 .child(render_math(&drawing.text)),
+        );
+    }
+
+    // Shared scene text annotations (grouped stats labels, brackets, panel
+    // letters, date metadata and matrix footers).
+    let base_layout_for_text = FigureLayout::compute(fig);
+    for text in scene_texts(fig, &base_layout_for_text, &style) {
+        let size = text.size.max(5.0) * z;
+        let approx_chars = text.text.chars().count() as f32;
+        let width = approx_chars * size * 0.62 + 4.0;
+        let left = match text.anchor {
+            crate::marks::TextAnchor::Start => text.x * z,
+            crate::marks::TextAnchor::Middle => text.x * z - width * 0.5,
+            crate::marks::TextAnchor::End => text.x * z - width,
+        };
+        paper = paper.child(
+            div()
+                .absolute()
+                .left(px(left))
+                .top(px(text.y * z - size))
+                .w(px(width.max(8.0)))
+                .font_family(FONT_SANS)
+                .text_size(px(size))
+                .font_weight(FontWeight(if text.bold { 700.0 } else { 400.0 }))
+                .line_height(px(size * 1.2))
+                .text_color(rgb(text.color))
+                .whitespace_nowrap()
+                .child(text.text.clone()),
+        );
+    }
+
+    // Inset titles above their frames.
+    for inset in &fig.insets {
+        if inset.title.trim().is_empty() && inset.name.trim().is_empty() {
+            continue;
+        }
+        let rect = crate::layout::inset_paper_rect(fig, &base_layout_for_text.paper, inset);
+        let label = if inset.title.trim().is_empty() {
+            inset.name.clone()
+        } else {
+            inset.title.clone()
+        };
+        paper = paper.child(
+            div()
+                .absolute()
+                .left(px(rect.x * z))
+                .top(px((rect.y - 2.0) * z - style.tick_pt * z))
+                .font_family(FONT_SANS)
+                .text_size(px((style.tick_pt * 0.9).max(6.5) * z))
+                .font_weight(FontWeight(600.0))
+                .text_color(rgb(style.ink))
+                .whitespace_nowrap()
+                .child(render_math(&label)),
         );
     }
 

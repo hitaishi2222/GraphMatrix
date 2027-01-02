@@ -61,13 +61,13 @@ def test_core_schemas_are_owned_by_core_and_match_runtime():
     for tool in runtime_tools:
         assert tool["choices"] == analysis_tool_choices(tool["id"])
     caps = plot_capabilities()
-    assert len(caps["plot_styles"]) == 12
+    assert len(caps["plot_styles"]) == 14
     assert len(caps["graph_layouts"]) == 6
     assert "Pseudo-Voigt" in analysis_tool_choices("nls")
     assert "Derivative" in analysis_tool_choices("signals")
     assert "plot-colorblind" in caps["plot_themes"]
-    assert project_rules()["format_version"] == 3
-    assert project_rules()["readable_versions"] == [1, 2, 3]
+    assert project_rules()["format_version"] == 4
+    assert project_rules()["readable_versions"] == [1, 2, 3, 4]
     assert formula_schema()["arbitrary_python"] is False
     assert "sin" in formula_schema()["functions"]
     assert core_schemas()["plots"]["journals"]
@@ -222,9 +222,9 @@ def test_010_docs_and_release_metadata_exist():
         assert len(text) > 200, name
     from graphmatrix import __version__
 
-    assert __version__ == "0.1.2"
+    assert __version__ == "0.2.0"
     cargo = (ROOT / "Cargo.toml").read_text(encoding="utf-8")
-    assert 'version = "0.1.2"' in cargo
+    assert 'version = "0.2.0"' in cargo
     release = (ROOT / ".github" / "workflows" / "release.yml").read_text(
         encoding="utf-8"
     )

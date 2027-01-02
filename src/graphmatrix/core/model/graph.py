@@ -27,6 +27,8 @@ class PlotStyle(str, Enum):
     CONTOUR = "contour"
     SCATTER3D = "3d scatter"
     SURFACE3D = "3d surface"
+    BOX = "box"
+    VIOLIN = "violin"
 
     def __str__(self) -> str:  # pragma: no cover - cosmetic
         return self.value
@@ -185,6 +187,30 @@ class PlotSpec:
     edge_color: str = ""
     edge_width: float = 0.0
     hatch: str = ""
+    #: Grouped statistical plots (box/violin): grouping column and options.
+    group: str = ""
+    show_points: bool = True
+    show_n: bool = True
+    show_outliers: bool = False
+    whisker: float = 1.5
+    missing_groups: str = "omit_report"
+    stats_test: str = "welch_holm"
+    significance: bool = True
+    show_stats_table: bool = False
+    box_opacity: float = 0.22
+    palette: str = "colorblind-8"
+    #: Matrix/raster rendering options.
+    interpolation: str = "none"
+    origin: str = "lower"
+    equal_aspect: bool = True
+    show_colorbar: bool = True
+    mask_hatch: bool = True
+    #: 3-D surface fit overlay options.
+    fit_surface: bool = False
+    fit_model: str = ""
+    show_ci: bool = False
+    residual_colors: bool = False
+    surface_opacity: float = 0.85
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -211,17 +237,45 @@ class PlotSpec:
             "edge_color": self.edge_color,
             "edge_width": float(self.edge_width),
             "hatch": self.hatch,
+            "group": self.group,
+            "show_points": bool(self.show_points),
+            "show_n": bool(self.show_n),
+            "show_outliers": bool(self.show_outliers),
+            "whisker": float(self.whisker),
+            "missing_groups": self.missing_groups,
+            "stats_test": self.stats_test,
+            "significance": bool(self.significance),
+            "show_stats_table": bool(self.show_stats_table),
+            "box_opacity": float(self.box_opacity),
+            "palette": self.palette,
+            "interpolation": self.interpolation,
+            "origin": self.origin,
+            "equal_aspect": bool(self.equal_aspect),
+            "show_colorbar": bool(self.show_colorbar),
+            "mask_hatch": bool(self.mask_hatch),
+            "fit_surface": bool(self.fit_surface),
+            "fit_model": self.fit_model,
+            "show_ci": bool(self.show_ci),
+            "residual_colors": bool(self.residual_colors),
+            "surface_opacity": float(self.surface_opacity),
         }
 
     @classmethod
     def from_dict(cls, payload: dict[str, Any]) -> PlotSpec:
+        style_raw = payload.get("style", PlotStyle.LINE_SYMBOL)
+        if isinstance(style_raw, str) and style_raw.strip().lower() in (
+            "box + points",
+            "box+points",
+            "box-points",
+        ):
+            style_raw = PlotStyle.BOX
         return cls(
             source=payload["source"],
             x=payload["x"],
             y=payload["y"],
             yerr=payload.get("yerr"),
             xerr=payload.get("xerr"),
-            style=PlotStyle(payload.get("style", PlotStyle.LINE_SYMBOL)),
+            style=PlotStyle(style_raw),
             color=payload.get("color", ""),
             line_width=payload.get("line_width", 2.0),
             symbol=payload.get("symbol", "o"),
@@ -243,6 +297,29 @@ class PlotSpec:
             edge_color=str(payload.get("edge_color", "") or ""),
             edge_width=float(payload.get("edge_width", 0.0) or 0.0),
             hatch=str(payload.get("hatch", "") or ""),
+            group=str(payload.get("group", "") or ""),
+            show_points=bool(payload.get("show_points", True)),
+            show_n=bool(payload.get("show_n", True)),
+            show_outliers=bool(payload.get("show_outliers", False)),
+            whisker=float(payload.get("whisker", 1.5) or 1.5),
+            missing_groups=str(
+                payload.get("missing_groups", "omit_report") or "omit_report"
+            ),
+            stats_test=str(payload.get("stats_test", "welch_holm") or "welch_holm"),
+            significance=bool(payload.get("significance", True)),
+            show_stats_table=bool(payload.get("show_stats_table", False)),
+            box_opacity=float(payload.get("box_opacity", 0.22) or 0.22),
+            palette=str(payload.get("palette", "colorblind-8") or "colorblind-8"),
+            interpolation=str(payload.get("interpolation", "none") or "none"),
+            origin=str(payload.get("origin", "lower") or "lower"),
+            equal_aspect=bool(payload.get("equal_aspect", True)),
+            show_colorbar=bool(payload.get("show_colorbar", True)),
+            mask_hatch=bool(payload.get("mask_hatch", True)),
+            fit_surface=bool(payload.get("fit_surface", False)),
+            fit_model=str(payload.get("fit_model", "") or ""),
+            show_ci=bool(payload.get("show_ci", False)),
+            residual_colors=bool(payload.get("residual_colors", False)),
+            surface_opacity=float(payload.get("surface_opacity", 0.85) or 0.85),
         )
 
 
@@ -393,6 +470,12 @@ class Layer:
     legend_anchor: str = "auto"
     legend_x: float | None = None
     legend_y: float | None = None
+    #: Date/time-aware X axis settings (applied when the X column is a Date).
+    x_timezone: str = ""
+    x_date_format: str = ""
+    x_date_locale: str = ""
+    x_tick_locator: str = "auto"
+    missing_date_policy: str = "skip_report"
 
     def __setattr__(self, name: str, value: Any) -> None:
         """Keep axis scales as :class:`AxisScale` even when set from UI strings.
@@ -524,6 +607,11 @@ class Layer:
             "legend_anchor": str(self.legend_anchor or "auto"),
             "legend_x": self.legend_x,
             "legend_y": self.legend_y,
+            "x_timezone": str(self.x_timezone or ""),
+            "x_date_format": str(self.x_date_format or ""),
+            "x_date_locale": str(self.x_date_locale or ""),
+            "x_tick_locator": str(self.x_tick_locator or "auto"),
+            "missing_date_policy": str(self.missing_date_policy or "skip_report"),
         }
 
     @classmethod
@@ -580,10 +668,100 @@ class Layer:
         ly = payload.get("legend_y")
         layer.legend_x = None if lx is None else float(lx)
         layer.legend_y = None if ly is None else float(ly)
+        layer.x_timezone = str(payload.get("x_timezone", "") or "")
+        layer.x_date_format = str(payload.get("x_date_format", "") or "")
+        layer.x_date_locale = str(payload.get("x_date_locale", "") or "")
+        layer.x_tick_locator = str(payload.get("x_tick_locator", "auto") or "auto")
+        layer.missing_date_policy = str(
+            payload.get("missing_date_policy", "skip_report") or "skip_report"
+        )
         return layer
 
     def __repr__(self) -> str:  # pragma: no cover - cosmetic
         return f"Layer(name={self.name!r}, plots={len(self.plots)})"
+
+
+@dataclass
+class Inset:
+    """A nested axes view placed on a composed figure (mm page coordinates).
+
+    ``source_graph`` names another graph to render inside the inset; when empty
+    the inset is a zoomed view of ``linked_panel`` (or the first panel) in the
+    owning graph. ``linked_panel`` shares the X (and optionally Y) range with a
+    main panel; ``x_min/x_max/y_min/y_max`` override limits when set.
+    """
+
+    id: str = ""
+    name: str = ""
+    source_graph: str = ""
+    source_panel: int = 0
+    title: str = ""
+    x_mm: float = 0.0
+    y_mm: float = 0.0
+    w_mm: float = 40.0
+    h_mm: float = 30.0
+    x_min: float | None = None
+    x_max: float | None = None
+    y_min: float | None = None
+    y_max: float | None = None
+    linked_panel: int | None = None
+    share_x: bool = True
+    share_y: bool = False
+    clip: bool = True
+    show_axes: bool = True
+    show_legend: bool = False
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "name": self.name,
+            "source_graph": self.source_graph,
+            "source_panel": int(self.source_panel),
+            "title": self.title,
+            "x_mm": float(self.x_mm),
+            "y_mm": float(self.y_mm),
+            "w_mm": float(self.w_mm),
+            "h_mm": float(self.h_mm),
+            "x_min": self.x_min,
+            "x_max": self.x_max,
+            "y_min": self.y_min,
+            "y_max": self.y_max,
+            "linked_panel": self.linked_panel,
+            "share_x": bool(self.share_x),
+            "share_y": bool(self.share_y),
+            "clip": bool(self.clip),
+            "show_axes": bool(self.show_axes),
+            "show_legend": bool(self.show_legend),
+        }
+
+    @classmethod
+    def from_dict(cls, payload: dict[str, Any]) -> Inset:
+        def _opt_float(key: str) -> float | None:
+            value = payload.get(key)
+            return None if value is None else float(value)
+
+        raw_panel = payload.get("linked_panel")
+        return cls(
+            id=str(payload.get("id", "") or ""),
+            name=str(payload.get("name", "") or ""),
+            source_graph=str(payload.get("source_graph", "") or ""),
+            source_panel=int(payload.get("source_panel", 0) or 0),
+            title=str(payload.get("title", "") or ""),
+            x_mm=float(payload.get("x_mm", 0.0) or 0.0),
+            y_mm=float(payload.get("y_mm", 0.0) or 0.0),
+            w_mm=float(payload.get("w_mm", 40.0) or 40.0),
+            h_mm=float(payload.get("h_mm", 30.0) or 30.0),
+            x_min=_opt_float("x_min"),
+            x_max=_opt_float("x_max"),
+            y_min=_opt_float("y_min"),
+            y_max=_opt_float("y_max"),
+            linked_panel=None if raw_panel is None else int(raw_panel),
+            share_x=bool(payload.get("share_x", True)),
+            share_y=bool(payload.get("share_y", False)),
+            clip=bool(payload.get("clip", True)),
+            show_axes=bool(payload.get("show_axes", True)),
+            show_legend=bool(payload.get("show_legend", False)),
+        )
 
 
 class Graph:
@@ -617,6 +795,10 @@ class Graph:
         #: as plain JSON-compatible data so projects round-trip without the
         #: frontend installed; empty for projects created elsewhere.
         self.layout: dict[str, Any] = {}
+        #: Nested inset panels and page-level composition template.
+        self.insets: list[Inset] = []
+        self.composition: dict[str, Any] = {}
+        self.show_panel_labels: bool = False
 
     def add_layer(self, layer: Layer | None = None) -> Layer:
         layer = layer or Layer(f"Layer {len(self.layers) + 1}")
@@ -688,6 +870,9 @@ class Graph:
             "journal_preset": self.journal_preset,
             "plot_theme": self.plot_theme,
             "layout": copy.deepcopy(self.layout),
+            "insets": [inset.to_dict() for inset in self.insets],
+            "composition": copy.deepcopy(self.composition),
+            "show_panel_labels": bool(self.show_panel_labels),
         }
 
     @classmethod
@@ -715,6 +900,16 @@ class Graph:
         graph.plot_theme = payload.get("plot_theme", "")
         raw_layout = payload.get("layout", {})
         graph.layout = copy.deepcopy(raw_layout) if isinstance(raw_layout, dict) else {}
+        graph.insets = [
+            Inset.from_dict(item)
+            for item in (payload.get("insets") or [])
+            if isinstance(item, dict)
+        ]
+        raw_composition = payload.get("composition", {})
+        graph.composition = (
+            copy.deepcopy(raw_composition) if isinstance(raw_composition, dict) else {}
+        )
+        graph.show_panel_labels = bool(payload.get("show_panel_labels", False))
         return graph
 
     def __repr__(self) -> str:  # pragma: no cover - cosmetic

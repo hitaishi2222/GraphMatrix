@@ -5,6 +5,9 @@ Format version history:
 * **v1** — initial GraphMatrix project manifest (no named versions).
 * **v2** — binary `.npy` arrays externalized for numeric columns.
 * **v3** — named project versions added; array storage unchanged.
+* **v4** — persisted analysis recipes and provenance log; matrix/raster sheets,
+  stable worksheet row IDs, date/formula metadata and figure composition
+  (insets) are additive fields.
 
 Migrations operate on the decoded manifest dictionary and are idempotent. A
 manifest with no ``version`` field is treated as the current version for
@@ -17,7 +20,7 @@ import copy
 from collections.abc import Callable
 from typing import Any
 
-CURRENT_VERSION = 3
+CURRENT_VERSION = 4
 MIN_SUPPORTED_VERSION = 1
 
 
@@ -42,9 +45,21 @@ def _v2_to_v3(payload: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def _v3_to_v4(payload: dict[str, Any]) -> dict[str, Any]:
+    """Add persisted recipes and provenance introduced in format v4."""
+    out = copy.deepcopy(payload)
+    if not isinstance(out.get("recipes"), list):
+        out["recipes"] = []
+    if not isinstance(out.get("provenance"), list):
+        out["provenance"] = []
+    out["version"] = 4
+    return out
+
+
 MIGRATIONS: dict[int, Callable[[dict[str, Any]], dict[str, Any]]] = {
     1: _v1_to_v2,
     2: _v2_to_v3,
+    3: _v3_to_v4,
 }
 
 

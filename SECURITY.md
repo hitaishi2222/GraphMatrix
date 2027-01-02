@@ -2,13 +2,13 @@
 
 ## Supported versions
 
-GraphMatrix is pre-1.0 beta software. Only the latest 0.1.x release receives
+GraphMatrix is pre-1.0 beta software. Only the latest 0.2.x release receives
 security fixes. Older releases, development snapshots, and forks are
 unsupported.
 
 | Version | Supported |
 | --- | --- |
-| 0.1.2 (latest beta) | Yes — security fixes on a best-effort basis |
+| 0.2.0 (latest beta) | Yes — security fixes on a best-effort basis |
 | Older 0.0.x / 0.1.x releases | No |
 | Unreleased branches / development builds | No |
 

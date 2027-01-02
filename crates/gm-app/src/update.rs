@@ -156,42 +156,42 @@ mod tests {
     fn compares_versions() {
         let release = |tag: &str| json!({"tag_name": tag, "html_url": "https://example.test"});
         assert!(
-            parse_latest_release(&release("v0.2.0"), "0.1.2", None)
+            parse_latest_release(&release("v0.3.0"), "0.2.0", None)
                 .unwrap()
                 .is_some()
         );
         assert!(
-            parse_latest_release(&release("v0.1.2"), "0.1.2", None)
+            parse_latest_release(&release("v0.2.0"), "0.2.0", None)
                 .unwrap()
                 .is_none()
         );
         assert!(
-            parse_latest_release(&release("0.1.0"), "0.1.2", None)
+            parse_latest_release(&release("0.1.0"), "0.2.0", None)
                 .unwrap()
                 .is_none()
         );
-        assert!(parse_latest_release(&release("nightly"), "0.1.2", None).is_err());
+        assert!(parse_latest_release(&release("nightly"), "0.2.0", None).is_err());
     }
 
     #[test]
     fn selects_requested_asset() {
         let release = json!({
-            "tag_name": "v0.2.0",
+            "tag_name": "v0.3.0",
             "html_url": "https://example.test/release",
             "assets": [
                 {"name": "GraphMatrix-linux-x86_64.AppImage", "browser_download_url": "https://example.test/linux"},
                 {"name": WINDOWS_INSTALLER_ASSET, "browser_download_url": "https://example.test/win"}
             ]
         });
-        let update = parse_latest_release(&release, "0.1.2", Some(WINDOWS_INSTALLER_ASSET))
+        let update = parse_latest_release(&release, "0.2.0", Some(WINDOWS_INSTALLER_ASSET))
             .unwrap()
             .unwrap();
-        assert_eq!(update.version, "0.2.0");
+        assert_eq!(update.version, "0.3.0");
         assert_eq!(
             update.download_url.as_deref(),
             Some("https://example.test/win")
         );
-        let no_asset = parse_latest_release(&release, "0.1.2", Some("missing.exe"))
+        let no_asset = parse_latest_release(&release, "0.2.0", Some("missing.exe"))
             .unwrap()
             .unwrap();
         assert_eq!(no_asset.download_url, None);

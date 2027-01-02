@@ -18,6 +18,7 @@ from ..commands import (
     AddAnnotationCommand,
     AddColumnCommand,
     AddGraphCommand,
+    AddInsetCommand,
     AddLayerCommand,
     AddReferenceLineCommand,
     AddWorkbookCommand,
@@ -26,10 +27,12 @@ from ..commands import (
     CommandStack,
     DeleteRowsCommand,
     InsertRowsCommand,
+    MacroCommand,
     MoveLayerCommand,
     RemoveAnnotationCommand,
     RemoveColumnCommand,
     RemoveGraphCommand,
+    RemoveInsetCommand,
     RemoveLayerCommand,
     RemovePlotCommand,
     RemoveReferenceLineCommand,
@@ -43,7 +46,9 @@ from ..commands import (
     SetCellsCommand,
     SetCellValueCommand,
     SetColumnDataCommand,
+    SetColumnFormulaCommand,
     SetColumnInfoCommand,
+    SetFormulaOptionsCommand,
     SetReferenceLineFieldsCommand,
 )
 from ..io.importer import import_file
@@ -54,6 +59,7 @@ from ..model import (
     Column,
     ColumnType,
     Graph,
+    Inset,
     Layer,
     PlotSpec,
     PlotStyle,
@@ -205,6 +211,12 @@ class GraphMatrixAPI:
         formula: str = "",
         decimal: int | None = None,
         index: int | None = None,
+        timezone: str = "",
+        date_format: str = "",
+        date_locale: str = "",
+        formula_auto: bool = True,
+        formula_anchor_row: int = 1,
+        missing_policy: str = "propagate",
     ) -> Column:
         sheet = self.sheet(source)
         column = Column(
@@ -216,6 +228,12 @@ class GraphMatrixAPI:
             formula=formula,
             decimal=decimal,
             mask=mask,
+            timezone=timezone,
+            date_format=date_format,
+            date_locale=date_locale,
+            formula_auto=formula_auto,
+            formula_anchor_row=formula_anchor_row,
+            missing_policy=missing_policy,
         )
         self._push(
             AddColumnCommand(
@@ -242,6 +260,7 @@ class GraphMatrixAPI:
         rows: int | None = None,
         cols: int | None = None,
         strict: bool = False,
+        **kwargs: Any,
     ) -> Graph:
         """Create a graph, optionally with its first plot.
 
@@ -267,6 +286,7 @@ class GraphMatrixAPI:
             rows=rows,
             cols=cols,
             strict=strict,
+            **kwargs,
         )
         return self.graph(result["graph"])
 
@@ -529,6 +549,28 @@ class GraphMatrixAPI:
         edge_color: str = "",
         edge_width: float = 0.0,
         hatch: str = "",
+        group: str = "",
+        show_points: bool = True,
+        show_n: bool = True,
+        show_outliers: bool = False,
+        whisker: float = 1.5,
+        missing_groups: str = "omit_report",
+        stats_test: str = "welch_holm",
+        significance: bool = True,
+        show_stats_table: bool = False,
+        box_opacity: float = 0.22,
+        palette: str = "colorblind-8",
+        interpolation: str = "none",
+        origin: str = "lower",
+        equal_aspect: bool = True,
+        show_colorbar: bool = True,
+        mask_hatch: bool = True,
+        fit_surface: bool = False,
+        fit_model: str = "",
+        show_ci: bool = False,
+        residual_colors: bool = False,
+        surface_opacity: float = 0.85,
+        **plot_options: Any,
     ) -> PlotSpec:
         """Add a series to a graph; ``panel`` is 1-based.
 
@@ -567,6 +609,28 @@ class GraphMatrixAPI:
             edge_color=edge_color,
             edge_width=edge_width,
             hatch=hatch,
+            group=group,
+            show_points=show_points,
+            show_n=show_n,
+            show_outliers=show_outliers,
+            whisker=whisker,
+            missing_groups=missing_groups,
+            stats_test=stats_test,
+            significance=significance,
+            show_stats_table=show_stats_table,
+            box_opacity=box_opacity,
+            palette=palette,
+            interpolation=interpolation,
+            origin=origin,
+            equal_aspect=equal_aspect,
+            show_colorbar=show_colorbar,
+            mask_hatch=mask_hatch,
+            fit_surface=fit_surface,
+            fit_model=fit_model,
+            show_ci=show_ci,
+            residual_colors=residual_colors,
+            surface_opacity=surface_opacity,
+            **plot_options,
         )
         graph = self.graph(graph_name)
         layer = graph.layers[min(panel, len(graph.layers)) - 1]
@@ -1034,6 +1098,855 @@ class GraphMatrixAPI:
         from ..analysis import descriptive
 
         return descriptive.batch_summary(self.project)
+
+    # -- v0.2.0 formulas / dates --------------------------------------------
+    def set_column_formula(
+        self,
+        source: str,
+        column: str,
+        expression: str,
+        *,
+        anchor_row: int | None = None,
+        auto_recalculate: bool = True,
+        missing_policy: str = "propagate",
+    ) -> dict[str, Any]:
+        """Assign a column formula (undoable) and auto-recalculate dependents."""
+        sheet = self.sheet(source)
+        col = sheet.column(column)
+        if col is None:
+            raise KeyError(f"no column {column!r} in {source!r}")
+        command = SetColumnFormulaCommand(
+            sheet,
+            col,
+            expression,
+            anchor_row=anchor_row,
+            auto_recalculate=auto_recalculate,
+            missing_policy=missing_policy,
+        )
+        self._push(command)
+        return dict(command.result)
+
+    def recalculate_formulas(self, source: str) -> dict[str, Any]:
+        """Recalculate every formula column on ``source``."""
+        sheet = self.sheet(source)
+        changed = sheet.recalculate_formulas()
+        return {
+            "changed": list(changed),
+            "errors": dict(getattr(sheet, "formula_errors", {}) or {}),
+            "cycles": dict(getattr(sheet, "formula_cycles", {}) or {}),
+            "ms": float(getattr(sheet, "formula_ms", 0.0) or 0.0),
+            "state": (
+                "cycle"
+                if getattr(sheet, "formula_cycles", None)
+                else ("error" if getattr(sheet, "formula_errors", None) else "valid")
+            ),
+        }
+
+    def set_formula_options(
+        self,
+        source: str,
+        column: str,
+        *,
+        auto_recalculate: bool | None = None,
+        missing_policy: str | None = None,
+    ) -> dict[str, Any]:
+        """Toggle auto-recalculation / missing-data policy (undoable)."""
+        sheet = self.sheet(source)
+        col = sheet.column(column)
+        if col is None:
+            raise KeyError(f"no column {column!r} in {source!r}")
+        self._push(
+            SetFormulaOptionsCommand(
+                sheet,
+                col,
+                auto_recalculate=auto_recalculate,
+                missing_policy=missing_policy,
+            )
+        )
+        return {
+            "auto_recalculate": bool(col.formula_auto),
+            "missing_policy": str(col.missing_policy),
+            "formula": str(col.formula),
+            "state": (
+                "cycle"
+                if col.name in (getattr(sheet, "formula_cycles", {}) or {})
+                else (
+                    "error"
+                    if col.name in (getattr(sheet, "formula_errors", {}) or {})
+                    else ("valid" if col.formula else "")
+                )
+            ),
+        }
+
+    def revert_formula(self, source: str, column: str) -> dict[str, Any]:
+        """Revert a failed formula to its last valid expression (undoable)."""
+        sheet = self.sheet(source)
+        col = sheet.column(column)
+        if col is None:
+            raise KeyError(f"no column {column!r} in {source!r}")
+        last = str(getattr(col, "formula_last_valid", "") or "").strip()
+        if not last:
+            return {"reverted": False, "formula": col.formula, "state": "unchanged"}
+        command = SetColumnFormulaCommand(
+            sheet,
+            col,
+            last,
+            anchor_row=col.formula_anchor_row,
+            auto_recalculate=col.formula_auto,
+            missing_policy=col.missing_policy,
+        )
+        self._push(command)
+        return {
+            "reverted": True,
+            "formula": col.formula,
+            "state": command.result.get("state", ""),
+        }
+
+    def set_date_column(
+        self,
+        source: str,
+        column: str,
+        *,
+        timezone: str = "",
+        date_format: str = "",
+        date_locale: str = "",
+    ) -> Column:
+        """Set date/time metadata (and Date column type) on a column."""
+        from .. import dates
+
+        if timezone:
+            dates.resolve_timezone(timezone)
+        sheet = self.sheet(source)
+        col = sheet.column(column)
+        if col is None:
+            raise KeyError(f"no column {column!r} in {source!r}")
+        self._push(
+            SetAttributesCommand(
+                col,
+                "Set date column",
+                col_type=ColumnType.DATE,
+                timezone=str(timezone or ""),
+                date_format=str(date_format or ""),
+                date_locale=str(date_locale or ""),
+            )
+        )
+        return col
+
+    def set_date_axis(
+        self,
+        graph_name: str,
+        *,
+        panel: int = 0,
+        timezone: str = "",
+        date_format: str = "",
+        date_locale: str = "",
+        tick_locator: str = "auto",
+        missing_date_policy: str = "skip_report",
+    ) -> dict[str, Any]:
+        """Configure date/time axis options on a panel."""
+        from .. import dates
+
+        if timezone:
+            dates.resolve_timezone(timezone)
+        if tick_locator not in dates.DATE_TICK_LOCATORS:
+            raise ValueError(
+                f"unknown tick locator {tick_locator!r} "
+                f"(have: {', '.join(dates.DATE_TICK_LOCATORS)})"
+            )
+        if missing_date_policy not in dates.MISSING_DATE_POLICIES:
+            raise ValueError(
+                f"unknown missing date policy {missing_date_policy!r} "
+                f"(have: {', '.join(dates.MISSING_DATE_POLICIES)})"
+            )
+        graph = self.graph(graph_name)
+        if panel <= 0:
+            index = max(0, min(int(panel), len(graph.layers) - 1))
+        else:
+            index = max(0, min(int(panel) - 1, len(graph.layers) - 1))
+        layer = graph.layers[index]
+        self._push(
+            SetAttributesCommand(
+                layer,
+                "Set date axis",
+                x_timezone=str(timezone or ""),
+                x_date_format=str(date_format or ""),
+                x_date_locale=str(date_locale or ""),
+                x_tick_locator=str(tick_locator or "auto"),
+                missing_date_policy=str(missing_date_policy or "skip_report"),
+            )
+        )
+        return {
+            "graph": graph.name,
+            "panel": index + 1,
+            "timezone": layer.x_timezone,
+            "timezone_label": (
+                dates.timezone_label(layer.x_timezone) if layer.x_timezone else ""
+            ),
+            "date_format": layer.x_date_format,
+            "date_locale": layer.x_date_locale,
+            "tick_locator": layer.x_tick_locator,
+            "missing_date_policy": layer.missing_date_policy,
+        }
+
+    # -- v0.2.0 composition / insets ----------------------------------------
+    def _inset_coerce(self, fields: dict[str, Any]) -> dict[str, Any]:
+        out: dict[str, Any] = {}
+        float_keys = {
+            "x_mm",
+            "y_mm",
+            "w_mm",
+            "h_mm",
+            "x_min",
+            "x_max",
+            "y_min",
+            "y_max",
+        }
+        bool_keys = {"share_x", "share_y", "clip", "show_axes", "show_legend"}
+        int_keys = {"source_panel", "linked_panel"}
+        text_keys = {"id", "name", "source_graph", "title"}
+        for key, value in fields.items():
+            if key in text_keys:
+                out[key] = "" if value is None else str(value)
+            elif key in bool_keys:
+                out[key] = bool(value)
+            elif key in int_keys:
+                out[key] = None if value is None else int(value)
+            elif key in float_keys:
+                out[key] = None if value is None else float(value)
+        return out
+
+    def add_inset(self, graph_name: str, **fields: Any) -> Inset:
+        graph = self.graph(graph_name)
+        nested = fields.pop("inset", None)
+        if isinstance(nested, dict):
+            fields = {**nested, **fields}
+        inset = Inset.from_dict(self._inset_coerce(fields))
+        if not inset.id:
+            inset.id = f"inset-{len(graph.insets) + 1}"
+        if not inset.name:
+            inset.name = inset.title or f"Inset {len(graph.insets) + 1}"
+        if not inset.source_graph and inset.linked_panel is None:
+            inset.linked_panel = 0
+        self._push(AddInsetCommand(graph, inset))
+        return inset
+
+    def update_inset(self, graph_name: str, inset_id: str, **fields: Any) -> Inset:
+        graph = self.graph(graph_name)
+        target = None
+        for inset in graph.insets:
+            if inset.id == inset_id or inset.name == inset_id:
+                target = inset
+                break
+        if target is None:
+            try:
+                target = graph.insets[int(inset_id)]
+            except (TypeError, ValueError, IndexError) as exc:
+                raise KeyError(f"no inset {inset_id!r} on {graph_name!r}") from exc
+        coerced = self._inset_coerce(fields)
+        if coerced:
+            self._push(SetAttributesCommand(target, "Edit Inset", **coerced))
+        return target
+
+    def remove_inset(self, graph_name: str, inset_id: str) -> dict[str, Any]:
+        graph = self.graph(graph_name)
+        target = None
+        for inset in graph.insets:
+            if inset.id == inset_id or inset.name == inset_id:
+                target = inset
+                break
+        if target is None:
+            try:
+                target = graph.insets[int(inset_id)]
+            except (TypeError, ValueError, IndexError) as exc:
+                raise KeyError(f"no inset {inset_id!r} on {graph_name!r}") from exc
+        self._push(RemoveInsetCommand(graph, target))
+        return {"removed": target.id}
+
+    def compose_figures(
+        self,
+        name: str,
+        sources: Sequence[str] | str = (),
+        template: str = "l-inset",
+        width_mm: float = 180.0,
+        height_mm: float = 120.0,
+        dpi: int = 300,
+        **fields: Any,
+    ) -> Graph:
+        """Compose existing graphs into a new page-layout figure."""
+        import copy as _copy
+
+        from ..model import Graph as _Graph
+        from ..model import Layer as _Layer
+
+        source_items = (
+            [sources]
+            if isinstance(sources, str) or hasattr(sources, "layers")
+            else list(sources)
+        )
+        if not source_items:
+            raise ValueError("compose_figures requires at least one source graph")
+        source_layers = []
+        for source_item in source_items:
+            if hasattr(source_item, "layers"):
+                source = source_item
+            else:
+                source = self.project.graph(str(source_item))
+            if source is None:
+                raise KeyError(f"no graph {source_item!r}")
+            for layer in source.layers:
+                source_layers.append(layer)
+        graph = _Graph(self.project.unique_name(name), str(fields.get("title") or name))
+        for position, layer in enumerate(source_layers):
+            target = (
+                graph.layers[0] if position == 0 else _Layer(f"Layer {position + 1}")
+            )
+            target.plots = [_copy.deepcopy(spec) for spec in layer.plots]
+            for attr in (
+                "x_label",
+                "y_label",
+                "y2_label",
+                "x_scale",
+                "y_scale",
+                "x_min",
+                "x_max",
+                "y_min",
+                "y_max",
+                "title",
+                "subtitle",
+                "x_timezone",
+                "x_date_format",
+                "x_date_locale",
+                "x_tick_locator",
+                "missing_date_policy",
+            ):
+                if hasattr(layer, attr):
+                    setattr(target, attr, _copy.deepcopy(getattr(layer, attr)))
+            if position > 0:
+                graph.layers.append(target)
+        if template == "2x2":
+            graph.graph_type = "grid"
+            graph.layout_rows = max(1, (len(graph.layers) + 1) // 2)
+            graph.layout_cols = 2
+        elif template == "1x2":
+            graph.graph_type = "x-twin"
+            graph.layout_rows = 1
+            graph.layout_cols = max(1, len(graph.layers))
+        elif template == "1x1":
+            graph.graph_type = "simple"
+        elif template == "l-inset":
+            graph.graph_type = "grid" if len(graph.layers) > 1 else "simple"
+            if len(graph.layers) > 1:
+                graph.layout_rows = 2
+                graph.layout_cols = 2
+        else:
+            raise ValueError(f"unknown composition template {template!r}")
+        graph.sync_layout()
+        graph.show_panel_labels = bool(
+            fields.get("show_panel_labels", template != "1x1")
+        )
+        graph.composition = {
+            "template": str(template),
+            "width_mm": float(width_mm),
+            "height_mm": float(height_mm),
+            "dpi": int(dpi),
+            "snap_mm": float(fields.get("snap_mm", 1.0)),
+            "show_guides": bool(fields.get("show_guides", True)),
+            "clip_inset": bool(fields.get("clip_inset", True)),
+        }
+        inset_fields = fields.get("inset")
+        if template == "l-inset" or inset_fields:
+            raw = dict(inset_fields or {})
+            raw.setdefault("id", "inset-1")
+            raw.setdefault("name", "Inset")
+            raw.setdefault("title", "Zoom · linked range")
+            raw.setdefault("linked_panel", 0)
+            raw.setdefault("source_graph", graph.name)
+            raw.setdefault("x_mm", 92.0)
+            raw.setdefault("y_mm", 16.0)
+            raw.setdefault("w_mm", 74.0)
+            raw.setdefault("h_mm", 48.0)
+            raw.setdefault("share_x", True)
+            graph.insets.append(Inset.from_dict(self._inset_coerce(raw)))
+        self._push(AddGraphCommand(self.project, graph))
+        return graph
+
+    def set_composition(self, graph_name: str, **fields: Any) -> dict[str, Any]:
+        graph = self.graph(graph_name)
+        composition = dict(getattr(graph, "composition", {}) or {})
+        if "template" in fields:
+            composition["template"] = str(fields["template"])
+        for key in ("width_mm", "height_mm", "snap_mm"):
+            if key in fields and fields[key] is not None:
+                composition[key] = float(fields[key])
+        if "dpi" in fields and fields["dpi"] is not None:
+            composition["dpi"] = int(fields["dpi"])
+        for key in ("show_guides", "clip_inset"):
+            if key in fields:
+                composition[key] = bool(fields[key])
+        self._push(
+            SetAttributesCommand(graph, "Set composition", composition=composition)
+        )
+        return dict(composition)
+
+    def add_stat_plot(
+        self,
+        graph_name: str,
+        source: str,
+        x: str,
+        y: str,
+        *,
+        group: str | None = None,
+        style: str = "box",
+        panel: int = 1,
+        **opts: Any,
+    ) -> PlotSpec:
+        """Add a grouped box/violin plot on ``graph_name``."""
+        return self.add_plot(
+            graph_name,
+            source,
+            x,
+            y,
+            style=style,
+            panel=panel,
+            group=group or "",
+            **opts,
+        )
+
+    # -- v0.2.0 matrix import / selection / recipes / surface fit ------------
+    def import_netcdf(
+        self,
+        path: str,
+        *,
+        variable: str | None = None,
+        x: str | None = None,
+        y: str | None = None,
+        time_index: int | None = None,
+        missing_policy: str = "mask_nan",
+        as_matrix: bool = True,
+        preserve_metadata: bool = True,
+        book: str | None = None,
+        sheet: str | None = None,
+    ) -> Workbook:
+        """Import a NetCDF dataset as a matrix (or long table) workbook."""
+        from ..matrix import load_netcdf_workbook
+
+        options: dict[str, Any] = {
+            "variable": variable,
+            "x": x,
+            "y": y,
+            "time_index": time_index,
+            "missing_policy": missing_policy,
+            "as_matrix": as_matrix,
+            "preserve_metadata": preserve_metadata,
+        }
+        workbook = load_netcdf_workbook(path, options)
+        if sheet and workbook.sheets:
+            workbook.sheets[0].name = str(sheet)
+        if book:
+            workbook.name = self.project.unique_name(str(book))
+        else:
+            workbook.name = self.project.unique_name(workbook.name)
+        self._push(AddWorkbookCommand(self.project, workbook))
+        return workbook
+
+    def _selection_state(self) -> Any:
+        selection = getattr(self, "_selection", None)
+        if selection is None:
+            from ..selection import Selection
+
+            selection = Selection()
+            self._selection = selection
+        return selection
+
+    def select_range(
+        self,
+        graph_name: str | None = None,
+        panel: int = 0,
+        x_min: float | None = None,
+        x_max: float | None = None,
+        sheet: str | None = None,
+        x: str | None = None,
+        y: str | None = None,
+        row_start: int | None = None,
+        row_end: int | None = None,
+    ) -> Any:
+        """Select rows by X range or inclusive 1-based row range."""
+        from .. import selection as selection_mod
+
+        source = str(sheet or "")
+        x_column = str(x or "")
+        y_column = str(y or "")
+        graph_name_value = str(graph_name or "")
+        if graph_name_value or (not source and self.project.graphs):
+            if not graph_name_value and self.project.graphs:
+                graph_name_value = self.project.graphs[0].name
+            graph = self.graph(graph_name_value)
+            layers = list(graph.layers) or [graph.first_layer]
+            layer = layers[max(0, min(int(panel), len(layers) - 1))]
+            if layer.plots:
+                spec = layer.plots[0]
+                source = source or spec.source
+                x_column = x_column or spec.x
+                y_column = y_column or spec.y
+        if not source and self.project.workbooks:
+            first_book = self.project.workbooks[0]
+            if first_book.sheets:
+                source = f"{first_book.name}/{first_book.sheets[0].name}"
+        if not source:
+            raise ValueError("select_range requires a sheet or a graph with data")
+        sheet_obj = self.sheet(source)
+        source = self.project.source_for(sheet_obj)
+        if not x_column:
+            xcol = next(
+                (c for c in sheet_obj.columns if c.col_type == ColumnType.X),
+                sheet_obj.columns[0] if sheet_obj.columns else None,
+            )
+            x_column = xcol.name if xcol is not None else ""
+        if not y_column:
+            ycol = next(
+                (
+                    c
+                    for c in sheet_obj.columns
+                    if c.col_type == ColumnType.Y and c.name != x_column
+                ),
+                next(
+                    (c for c in sheet_obj.columns if c.name != x_column),
+                    None,
+                ),
+            )
+            y_column = ycol.name if ycol is not None else x_column
+        if row_start is not None or row_end is not None:
+            sel = selection_mod.select_rows(
+                sheet_obj,
+                int(row_start if row_start is not None else row_end or 1),
+                int(row_end if row_end is not None else row_start or 1),
+                source=source,
+                x_column=x_column,
+                y_column=y_column,
+                graph=graph_name_value,
+                panel=int(panel),
+                project=self.project,
+            )
+        else:
+            sel = selection_mod.select_x_range(
+                self.project,
+                source,
+                x_column,
+                y_column,
+                x_min,
+                x_max,
+                graph=graph_name_value,
+                panel=int(panel),
+            )
+        self._selection = sel
+        return sel
+
+    def clear_selection(self) -> dict[str, Any]:
+        from ..selection import Selection
+
+        self._selection = Selection()
+        return self._selection.to_dict()
+
+    def selection_result(
+        self,
+        kind: str = "fit",
+        apply: bool | None = None,
+        mode: str = "both",
+        **params: Any,
+    ):
+        from .. import selection as selection_mod
+
+        sel = self._selection_state()
+        if not sel.active:
+            raise ValueError("no active selection")
+        action = str(kind or "fit").strip().lower()
+        if action == "copy":
+            arrays = selection_mod.selection_arrays(self.project, sel)
+            return {
+                "kind": "copy",
+                "rows": [int(r) + 1 for r in sel.rows],
+                "row_ids": list(sel.row_ids),
+                "x": [float(v) for v in arrays["x"].tolist()],
+                "y": [float(v) for v in arrays["y"].tolist()],
+            }
+        result = selection_mod.selection_analysis(
+            self.project, sel, kind=action, **params
+        )
+        if apply is None:
+            apply = action in ("fit", "slope")
+        if apply:
+            applied = self.apply_selection_result(result, mode=mode)
+            result.applied = True  # type: ignore[attr-defined]
+            result.applied_columns = list(applied.get("columns", []))  # type: ignore[attr-defined]
+            result.command_label = str(applied.get("label", ""))  # type: ignore[attr-defined]
+        else:
+            result.applied = False  # type: ignore[attr-defined]
+            result.applied_columns = []  # type: ignore[attr-defined]
+            result.command_label = ""  # type: ignore[attr-defined]
+        return result
+
+    def apply_selection_result(self, result: Any, mode: str = "both") -> dict[str, Any]:
+        from .. import selection as selection_mod
+
+        sel = self._selection_state()
+        if not sel.active:
+            raise ValueError("no active selection")
+        macro = selection_mod.apply_selection_result(self, sel, result, mode=mode)
+        return {
+            "columns": list(getattr(macro, "columns", []) or []),
+            "annotation": str(getattr(macro, "annotation", "") or ""),
+            "graph": str(getattr(macro, "graph", "") or ""),
+            "label": macro.label,
+        }
+
+    def selection_fit(self, **params: Any):
+        params.setdefault("apply", False)
+        return self.selection_result("fit", **params)
+
+    def selection_slope(self, **params: Any):
+        params.setdefault("apply", False)
+        return self.selection_result("slope", **params)
+
+    def selection_stats(self, **params: Any):
+        params.setdefault("apply", False)
+        return self.selection_result("stats", **params)
+
+    def fit_surface(
+        self,
+        source: str,
+        x: str,
+        y: str,
+        z: str,
+        model: str = "Gaussian + plane",
+        **options: Any,
+    ):
+        """Fit a Gaussian + plane surface to three columns."""
+        from ..analysis import surface
+
+        sheet = self.sheet(source)
+        for name in (x, y, z):
+            if sheet.column(name) is None:
+                raise KeyError(f"no column {name!r} in {source!r}")
+        return surface.fit_surface(
+            sheet.column(x).float_data(),
+            sheet.column(y).float_data(),
+            sheet.column(z).float_data(),
+            model=model,
+            **options,
+        )
+
+    # -- v0.2.0 reproducible recipes ----------------------------------------
+    def recipe_library(self) -> list[dict[str, Any]]:
+        """The built-in recipe cards and templates."""
+        from ..recipes import builtin_recipes
+
+        return builtin_recipes()
+
+    def list_recipes(self) -> list[dict[str, Any]]:
+        """Saved + built-in recipes with validation state."""
+        from ..recipes import builtin_recipes, validate_recipe
+
+        saved = [
+            dict(item)
+            for item in (getattr(self.project, "recipes", []) or [])
+            if isinstance(item, dict)
+        ]
+        saved_names = {str(item.get("name", "")) for item in saved}
+        docs: list[tuple[dict[str, Any], bool, bool]] = [
+            (doc, False, True) for doc in saved
+        ] + [
+            (dict(doc), True, False)
+            for doc in builtin_recipes()
+            if str(doc.get("name", "")) not in saved_names
+        ]
+        cards: list[dict[str, Any]] = []
+        for doc, builtin, is_saved in docs:
+            validation = validate_recipe(self.project, doc)
+            steps = list(doc.get("steps", []) or [])
+            cards.append(
+                {
+                    "name": str(doc.get("name", "")),
+                    "summary": str(
+                        doc.get("summary")
+                        or f"{len(steps)} steps · "
+                        + " + ".join(
+                            str(s.get("label") or s.get("tool") or "step")
+                            for s in steps[:3]
+                        )
+                    ),
+                    "steps": [
+                        {
+                            "id": str(s.get("id") or f"step-{i + 1}"),
+                            "tool": str(s.get("tool") or ""),
+                            "label": str(s.get("label") or s.get("tool") or ""),
+                        }
+                        for i, s in enumerate(steps)
+                    ],
+                    "builtin": bool(builtin),
+                    "saved": bool(is_saved),
+                    "valid": bool(validation.get("valid", True)),
+                    "active": False,
+                    "doc": doc,
+                }
+            )
+        return cards
+
+    def save_recipe(self, recipe: Any, persist: bool = True) -> dict[str, Any]:
+        """Normalize and optionally persist a recipe document in the project."""
+        from ..recipes import Recipe, RecipeDocument, _coerce_document
+
+        if isinstance(recipe, RecipeDocument):
+            doc = recipe.to_dict()
+        elif isinstance(recipe, Recipe):
+            doc = RecipeDocument.from_dict(recipe.to_dict()).to_dict()
+        elif isinstance(recipe, dict):
+            doc = RecipeDocument.from_dict(recipe).to_dict()
+        elif isinstance(recipe, str):
+            # Treat a bare string as a built-in/saved recipe name to save.
+            existing = next(
+                (item for item in self.list_recipes() if item["name"] == recipe),
+                None,
+            )
+            if existing is None:
+                raise KeyError(f"no recipe named {recipe!r}")
+            doc = dict(existing["doc"])
+        else:
+            doc = _coerce_document(recipe).to_dict()
+        name = str(doc.get("name") or "").strip()
+        if not name:
+            raise ValueError("recipe requires a name")
+        if persist:
+            recipes = [
+                dict(item)
+                for item in (getattr(self.project, "recipes", []) or [])
+                if str(item.get("name", "")) != name
+            ]
+            recipes.append(doc)
+            self._push(
+                SetAttributesCommand(self.project, "Save recipe", recipes=recipes)
+            )
+        return doc
+
+    def validate_recipe(self, recipe: Any) -> dict[str, Any]:
+        from ..recipes import validate_recipe as _validate
+
+        if isinstance(recipe, str):
+            entry = next(
+                (item for item in self.list_recipes() if item.get("name") == recipe),
+                None,
+            )
+            if entry is None:
+                raise KeyError(f"no recipe named {recipe!r}")
+            recipe = entry["doc"]
+        return _validate(self.project, recipe)
+
+    def run_recipe(
+        self,
+        recipe: Any,
+        *,
+        apply: bool = False,
+        progress: Any = None,
+        cancel: Any = None,
+    ) -> dict[str, Any]:
+        """Validate and run a recipe; optionally add output curves as columns."""
+        from ..recipes import RecipeDocument, run_recipe_document
+
+        doc: RecipeDocument
+        if isinstance(recipe, str):
+            entry = next(
+                (item for item in self.list_recipes() if item["name"] == recipe),
+                None,
+            )
+            if entry is None:
+                raise KeyError(f"no recipe named {recipe!r}")
+            doc = RecipeDocument.from_dict(entry["doc"])
+        elif isinstance(recipe, RecipeDocument):
+            doc = recipe
+        elif isinstance(recipe, dict):
+            doc = RecipeDocument.from_dict(recipe)
+        else:
+            doc = RecipeDocument.from_dict(recipe.to_dict())
+        # Fill missing source/x/y defaults for convenient CLI/API runs.
+        if not doc.source:
+            for book in self.project.workbooks:
+                if book.sheets:
+                    doc.source = self.project.source_for(book.sheets[0])
+                    break
+        sheet = self.project.sheet(doc.source) if doc.source else None
+        if sheet is not None:
+            if not doc.x:
+                xcol = next(
+                    (
+                        c
+                        for c in sheet.columns
+                        if c.col_type == ColumnType.X
+                        and getattr(c.dtype, "kind", "") in "fiubM"
+                    ),
+                    next(
+                        (c for c in sheet.columns if c.is_numeric),
+                        None,
+                    ),
+                )
+                doc.x = xcol.name if xcol is not None else ""
+            if not doc.y:
+                ycol = next(
+                    (
+                        c
+                        for c in sheet.columns
+                        if c.col_type == ColumnType.Y
+                        and c.name != doc.x
+                        and getattr(c.dtype, "kind", "") in "fiub"
+                    ),
+                    next(
+                        (c for c in sheet.columns if c.is_numeric and c.name != doc.x),
+                        None,
+                    ),
+                )
+                doc.y = ycol.name if ycol is not None else ""
+            if not doc.z:
+                zcol = next(
+                    (c for c in sheet.columns if c.col_type == ColumnType.Z),
+                    None,
+                )
+                if zcol is not None:
+                    doc.z = zcol.name
+        run = run_recipe_document(self.project, doc, progress=progress, cancel=cancel)
+        if not run.get("ok"):
+            return run
+        if apply:
+            results = run.get("results") or {}
+            commands: list[Any] = []
+            added: list[str] = []
+            if sheet is not None:
+                source = self.project.source_for(sheet)
+                for result in results.values():
+                    for name, (xs, ys) in (result.curves or {}).items():
+                        cx = sheet.unique_column_name(f"{name}_X")
+                        cy = sheet.unique_column_name(f"{name}_Y")
+                        commands.append(
+                            AddColumnCommand(
+                                sheet,
+                                Column(cx, ColumnType.X, np.asarray(xs, dtype=float)),
+                                source=source,
+                            )
+                        )
+                        commands.append(
+                            AddColumnCommand(
+                                sheet,
+                                Column(cy, ColumnType.Y, np.asarray(ys, dtype=float)),
+                                source=source,
+                            )
+                        )
+                        added.extend([cx, cy])
+            if commands:
+                self._push(
+                    MacroCommand(
+                        commands,
+                        label=f"Add recipe output columns ({doc.name})",
+                    )
+                )
+            run["columns"] = added
+        return run
 
     # -- persistence ---------------------------------------------------------
     def save(self, path: str) -> Path:

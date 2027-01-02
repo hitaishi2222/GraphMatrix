@@ -30,7 +30,8 @@ _REQUIRED_MODULES = [
 ]
 
 _OPTIONAL_MODULES = [
-    ("h5py", "h5py (HDF5)"),
+    ("h5py", "h5py (HDF5 / NetCDF4)"),
+    ("xarray", "xarray (NetCDF matrix import extra)"),
     ("fastmcp", "fastmcp (MCP server)"),
     ("mcp", "mcp (MCP SDK)"),
 ]
@@ -110,6 +111,105 @@ def run_cmd(paths: tuple[str, ...], open_graph: str | None) -> None:
     from graphmatrix.launcher import launch_gpui
 
     raise SystemExit(launch_gpui(list(paths)))
+
+
+@cli.group("pipeline")
+def pipeline_group() -> None:
+    """Run reproducible analysis recipes/pipelines headlessly."""
+
+
+@pipeline_group.command("run")
+@click.argument("recipe", type=click.Path(exists=True, dir_okay=False))
+@click.option(
+    "--project",
+    "project_path",
+    required=True,
+    type=click.Path(exists=True, dir_okay=False),
+    help="Project file the recipe runs against.",
+)
+@click.option("--sheet", default="", help="Override recipe source sheet.")
+@click.option("--x", "x_column", default="", help="Override X column.")
+@click.option("--y", "y_column", default="", help="Override Y column.")
+@click.option("--z", "z_column", default="", help="Override Z column.")
+@click.option(
+    "--apply",
+    is_flag=True,
+    help="Add result curves as columns and save the project in place.",
+)
+@click.option("--out", default="", help="Save the project to this path instead.")
+@click.option("--json", "json_output", is_flag=True, help="Print a JSON summary.")
+def pipeline_run_cmd(
+    recipe: str,
+    project_path: str,
+    sheet: str,
+    x_column: str,
+    y_column: str,
+    z_column: str,
+    apply: bool,
+    out: str,
+    json_output: bool,
+) -> None:
+    """Run a saved recipe JSON against a project (reproducible analysis)."""
+    from graphmatrix.core.model import Project
+    from graphmatrix.core.recipes import (
+        apply_recipe_result,
+        load_recipe_document,
+        run_recipe_document,
+        validate_recipe,
+    )
+
+    project = Project.open(project_path)
+    doc = load_recipe_document(recipe)
+    if not doc.source and project.workbooks and project.workbooks[0].sheets:
+        book = project.workbooks[0]
+        doc.source = f"{book.name}/{book.sheets[0].name}"
+    if sheet:
+        doc.source = sheet
+    if x_column:
+        doc.x = x_column
+    if y_column:
+        doc.y = y_column
+    if z_column:
+        doc.z = z_column
+    validation = validate_recipe(project, doc)
+    if not validation.get("valid", True):
+        raise click.ClickException(
+            "recipe validation failed: " + "; ".join(validation.get("errors", []))
+        )
+    run = run_recipe_document(project, doc)
+    if not run.get("ok", False):
+        raise click.ClickException(
+            f"recipe failed: {run.get('error', 'unknown error')}"
+        )
+    added: list[str] = []
+    if apply:
+        added = apply_recipe_result(project, doc, run.get("results") or {})
+        target = out or project_path
+        project.save(target)
+    elif out:
+        project.save(out)
+    if json_output:
+        click.echo(
+            json.dumps(
+                {
+                    "ok": True,
+                    "recipe": doc.name,
+                    "status": run.get("status", "done"),
+                    "steps": len(run.get("steps") or []),
+                    "outputs": run.get("outputs") or [],
+                    "added_columns": added,
+                },
+                default=str,
+            )
+        )
+        return
+    click.echo(f"recipe: {doc.name}")
+    for step in run.get("steps") or []:
+        click.echo(f"  [{step.get('state', 'done')}] {step.get('label', '')}")
+    for entry in run.get("provenance") or []:
+        click.echo(f"provenance: {entry.get('text', '')}")
+    if added:
+        click.echo(f"added columns: {', '.join(added)}")
 
 
 @cli.command("export")

@@ -259,6 +259,12 @@
       "async": false,
       "required": []
     },
+    "diagnostics.memory": {
+      "group": "diagnostics",
+      "mutation": false,
+      "async": false,
+      "required": []
+    },
     "digitize.run": {
       "group": "digitize",
       "mutation": false,
@@ -347,6 +353,12 @@
       "async": false,
       "required": []
     },
+    "graph.add_inset": {
+      "group": "graph",
+      "mutation": true,
+      "async": false,
+      "required": []
+    },
     "graph.add_layer": {
       "group": "graph",
       "mutation": true,
@@ -366,6 +378,12 @@
       "required": []
     },
     "graph.apply": {
+      "group": "graph",
+      "mutation": true,
+      "async": false,
+      "required": []
+    },
+    "graph.compose": {
       "group": "graph",
       "mutation": true,
       "async": false,
@@ -396,6 +414,12 @@
       "required": []
     },
     "graph.remove_annotation": {
+      "group": "graph",
+      "mutation": true,
+      "async": false,
+      "required": []
+    },
+    "graph.remove_inset": {
       "group": "graph",
       "mutation": true,
       "async": false,
@@ -432,6 +456,12 @@
       "required": []
     },
     "graph.trim_grid": {
+      "group": "graph",
+      "mutation": true,
+      "async": false,
+      "required": []
+    },
+    "graph.update_inset": {
       "group": "graph",
       "mutation": true,
       "async": false,
@@ -585,9 +615,73 @@
       "async": false,
       "required": []
     },
+    "recipe.cancel": {
+      "group": "recipe",
+      "mutation": true,
+      "async": false,
+      "required": []
+    },
+    "recipe.delete": {
+      "group": "recipe",
+      "mutation": true,
+      "async": false,
+      "required": [
+        "name"
+      ]
+    },
+    "recipe.list": {
+      "group": "recipe",
+      "mutation": false,
+      "async": false,
+      "required": []
+    },
+    "recipe.run": {
+      "group": "recipe",
+      "mutation": true,
+      "async": true,
+      "required": []
+    },
+    "recipe.save": {
+      "group": "recipe",
+      "mutation": true,
+      "async": false,
+      "required": [
+        "recipe"
+      ]
+    },
+    "recipe.validate": {
+      "group": "recipe",
+      "mutation": false,
+      "async": false,
+      "required": []
+    },
     "schemas.get": {
       "group": "schemas",
       "mutation": false,
+      "async": false,
+      "required": []
+    },
+    "selection.action": {
+      "group": "selection",
+      "mutation": true,
+      "async": false,
+      "required": []
+    },
+    "selection.clear": {
+      "group": "selection",
+      "mutation": true,
+      "async": false,
+      "required": []
+    },
+    "selection.set_range": {
+      "group": "selection",
+      "mutation": true,
+      "async": false,
+      "required": []
+    },
+    "selection.set_rows": {
+      "group": "selection",
+      "mutation": true,
       "async": false,
       "required": []
     },
@@ -729,6 +823,12 @@
       "async": false,
       "required": []
     },
+    "worksheet.formula_options": {
+      "group": "worksheet",
+      "mutation": true,
+      "async": false,
+      "required": []
+    },
     "worksheet.move_column": {
       "group": "worksheet",
       "mutation": true,
@@ -741,6 +841,12 @@
       "async": false,
       "required": []
     },
+    "worksheet.recalculate": {
+      "group": "worksheet",
+      "mutation": true,
+      "async": false,
+      "required": []
+    },
     "worksheet.remove": {
       "group": "worksheet",
       "mutation": true,
@@ -748,6 +854,12 @@
       "required": []
     },
     "worksheet.rename": {
+      "group": "worksheet",
+      "mutation": true,
+      "async": false,
+      "required": []
+    },
+    "worksheet.revert_formula": {
       "group": "worksheet",
       "mutation": true,
       "async": false,

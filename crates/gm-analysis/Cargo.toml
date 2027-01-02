@@ -9,3 +9,4 @@ gpui.workspace = true
 gm-bridge = { path = "../gm-bridge" }
 gm-ui = { path = "../gm-ui" }
 gm-figure = { path = "../gm-figure" }
+serde_json.workspace = true

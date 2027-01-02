@@ -128,29 +128,72 @@ exporter.
 
 ## Recipes
 
-A recipe stores an operation and its parameters without data. Supported
-operations:
-
-- `descriptive`
-- `regression` (`mode`, `degree`, `x_min`, `x_max`)
-- `fit` (`model`, `x_min`, `x_max`)
-- `peaks` (`prominence`, `distance`, `integrate`)
-- `deconvolution` (`kind`, `centers`)
-- `signal` (`operation`, `window`, `order`, `cutoff`, `points`, `lam`, `baseline_method`)
-- `slope` (`x0`, `x1`)
-- `digitize` (`image_path`/`image`, anchors, threshold, color, tolerance, scales)
+Recipes are reproducible ordered analysis workflows. The legacy single-operation
+`Recipe` API (`descriptive`, `regression`, `fit`, `peaks`, `deconvolution`,
+`signal`, `slope`, `digitize`) remains supported, and v0.2.0 adds
+`RecipeDocument` v2:
 
 ```python
-from graphmatrix.core.recipes import Recipe, run_recipe, save_recipe
+from graphmatrix.core.recipes import RecipeDocument, run_recipe_document
 
-recipe = Recipe("signal", {"operation": "Baseline (ALS)", "lam": 1e6})
-result = run_recipe(recipe, x, y)
-save_recipe(recipe, "baseline.json")
+doc = {
+    "name": "Damped response fit",
+    "source": "Book1/Sheet1",
+    "x": "X",
+    "y": "Signal",
+    "range": {"row_start": 42, "row_end": 118},
+    "steps": [
+        {"id": "fit", "tool": "fit", "label": "Peak fit",
+         "params": {"model": "Pseudo-Voigt"}},
+        {"id": "peaks", "tool": "peaks", "label": "Peak analysis",
+         "params": {"prominence": 0.08, "distance": 6, "width": 0.1}},
+        {"id": "stats", "tool": "descriptive", "label": "Statistics", "params": {}},
+    ],
+}
+
+api.save_recipe(doc, persist=True)           # upsert in project.recipes
+api.validate_recipe(doc)                     # schema + data validation
+run = api.run_recipe(doc, apply=True)        # progress/cancel + provenance
 ```
+
+`run_recipe_document(project, doc, progress=..., cancel=...)` returns step
+states, `AnalysisResult`s, outputs, provenance entries and timing. Steps support
+`linear`/`regression`, `fit`, `peaks`, `descriptive`, `slope`, `surface_fit`,
+`signal` and `deconvolution`. `builtin_recipes()` provides the library and
+templates; `run_recipe_batch` runs a recipe over multiple sheets. Saved recipes
+and provenance persist in v4 projects and appear in exported bundles. Run from
+the CLI with `graphmatrix pipeline run RECIPE.json --project PROJECT`.
 
 `graphmatrix.core.batch.process_files` runs a callback over imported files.
 `run_recipe_over_files` imports each file, runs a recipe, and writes a text
 report and figure. Headless batch helpers do not require the GUI.
+
+## 0.2.0 API additions
+
+- **Formulas:** `set_column_formula(source, column, expression, anchor_row=...,
+  auto_recalculate=True, missing_policy="propagate")`, `recalculate_formulas`,
+  `set_formula_options`, `revert_formula`.
+- **Dates:** `set_date_column(source, column, timezone=..., date_format=...,
+  date_locale=...)`, `set_date_axis(graph_name, panel=0, timezone=...,
+  tick_locator=..., missing_date_policy=...)`.
+- **Selection:** `select_range(graph_name=..., panel=0, x_min=..., x_max=...` or
+  `row_start`/`row_end`), `clear_selection()`, `selection_result(kind="fit"|
+  "slope"|"stats"|"copy", apply=..., mode="both")`, `selection_fit/slope/stats`.
+- **Grouped plots:** `add_plot(..., style="box"/"violin", group=...,
+  show_points=..., show_n=..., show_outliers=..., significance=...,
+  stats_test="welch_holm")` and `update_plot` with the same fields.
+- **Composition:** `add_inset`, `update_inset`, `remove_inset`,
+  `compose_figures(name, sources, template="l-inset", width_mm=...,
+  height_mm=..., dpi=...)`, `set_composition`.
+- **Matrix/NetCDF:** `import_netcdf(path, variable=..., x=..., y=...,
+  time_index=..., missing_policy="mask_nan", as_matrix=True,
+  preserve_metadata=True)`; matrix sheets plot with `add_plot(...,
+  style="heatmap"/"contour"/"3d surface", x=coord_x, y=coord_y, z=value_var)`.
+- **3-D fit:** `fit_surface(source, x, y, z, model="Gaussian + plane")`; plots
+  enable the overlay with `fit_surface=True`, `show_ci=True`,
+  `residual_colors=True`.
+- **Recipes:** `save_recipe`, `list_recipes`, `recipe_library`,
+  `validate_recipe`, `run_recipe`.
 
 ## Provenance and reports
 

@@ -63,6 +63,7 @@ from graphmatrix.core.scripting.api import GraphMatrixAPI, make_namespace
 from .demo import build_demo_snapshot
 from .dto import PROTOCOL_VERSION, column_letter, parse_a1
 from .schema import ASYNC_METHODS, ERROR_CODES, is_mutation
+from .services import v020 as _v020
 
 SERIES_COLORS = [
     "0C8C93",
@@ -295,6 +296,7 @@ class BridgeRuntime:
             "reduced_motion": False,
             "color_vision_safe": False,
             "show_live_feed": True,
+            "date_format": "DD-MM-YYYY",
         }
         self.last_analysis: dict[str, Any] | None = None
         self.analysis_history: list[dict[str, Any]] = []
@@ -348,9 +350,42 @@ class BridgeRuntime:
         # UI selection and per-column fill/props preserved across snapshot re-syncs.
         self.ws_ui: dict[str, Any] = self._default_ws_ui()
         self.export_options: dict[str, Any] = {}
+        # v0.2.0: shared range-selection and reproducible-recipe view state.
+        self.selection_state: dict[str, Any] = self._default_selection()
+        self.recipe_state: dict[str, Any] = {}
+        self.recipe_selected_name: str = ""
+        self._recipe_cancel = threading.Event()
+        self.last_recipe_run: dict[str, Any] | None = None
         self._install_command_recorder()
         if project_path:
             self.project_open({"path": project_path})
+
+    @staticmethod
+    def _default_selection() -> dict[str, Any]:
+        return {
+            "active": False,
+            "source": "",
+            "graph": "",
+            "panel": 0,
+            "x_column": "",
+            "y_column": "",
+            "row_ids": [],
+            "rows": [],
+            "row_start": 0,
+            "row_end": 0,
+            "x_min": 0.0,
+            "x_max": 0.0,
+            "y_min": 0.0,
+            "y_max": 0.0,
+            "count": 0,
+            "total": 0,
+            "x_label": "",
+            "y_label": "",
+            "x_text": "",
+            "y_text": "",
+            "linked_views": [],
+            "actions": ["fit", "slope", "stats", "copy", "clear"],
+        }
 
     def _default_ws_ui(self) -> dict[str, Any]:
         return {
@@ -1121,6 +1156,20 @@ class BridgeRuntime:
         self.provenance.append(
             {"kind": kind, "text": text, "time": time.strftime("%H:%M")}
         )
+        if len(self.provenance) > 1000:
+            del self.provenance[:-1000]
+
+    def _graph(self, name: str | None = None) -> Any:
+        """Resolve a graph name (or the active graph) or raise BridgeError."""
+        if not name:
+            graph = self.state.active_graph
+            if graph is None:
+                raise BridgeError("project has no active graph")
+            return graph
+        graph = self.state.project.graph(str(name))
+        if graph is None:
+            raise BridgeError(f"unknown graph: {name}")
+        return graph
 
     def _sheet(self, source: str | None = None) -> Any:
         project = self.state.project
@@ -1248,10 +1297,18 @@ class BridgeRuntime:
             if self.analysis_history
             else "No results yet"
         )
+        try:
+            from .services import v020 as _v020
+
+            recipe_cards, active_recipe = _v020.recipes_snapshot(self)
+        except Exception:  # noqa: BLE001 - recipes are additive
+            recipe_cards, active_recipe = [], None
+        analysis["recipes"] = recipe_cards
+        analysis["active_recipe"] = active_recipe
         analysis["recipe_badge"] = (
-            f"{analysis.get('selected_tool', {}).get('title', 'Analysis')} recipe"
-            if self.analysis_history
-            else "No recipe"
+            "Saved in project"
+            if getattr(project, "recipes", None)
+            else ("Built-in recipes" if recipe_cards else "No recipe")
         )
         if self.analysis_selected_tool_snapshot:
             analysis["selected_tool"] = dict(self.analysis_selected_tool_snapshot)
@@ -1419,6 +1476,24 @@ class BridgeRuntime:
 
     def _brushed_rows(self) -> list[int]:
         """1-based rows currently selected for linked brushing (may be empty)."""
+        sel_state = getattr(self, "selection_state", None) or {}
+        if sel_state.get("active"):
+            # Prefer stable row IDs when the source sheet is available.
+            try:
+                src_sheet = self.state.project.sheet(sel_state.get("source", ""))
+            except Exception:  # noqa: BLE001
+                src_sheet = None
+            if src_sheet is not None and sel_state.get("row_ids"):
+                mapped = [
+                    idx
+                    for rid in sel_state.get("row_ids") or []
+                    if (idx := src_sheet.row_index(int(rid))) is not None
+                ]
+                if mapped:
+                    return [idx + 1 for idx in mapped]
+            rows = [int(r) + 1 for r in (sel_state.get("rows") or []) if int(r) >= 0]
+            if rows:
+                return rows
         if not bool(self.ws_ui.get("linked", False)):
             return []
         try:
@@ -1829,6 +1904,8 @@ class BridgeRuntime:
         from graphmatrix.core.plot_themes import series_color
         from graphmatrix.core.plotting import grid_xyz, resolve_plot
 
+        from .services import v020 as _v020
+
         graph = (
             graph_override if graph_override is not None else self.state.active_graph
         )
@@ -1909,6 +1986,23 @@ class BridgeRuntime:
                     },
                     "annotations": [],
                     "drawings": [],
+                    "selection": _v020.selection_payload(self),
+                    "date_axis": _v020.date_axis_default(),
+                    "insets": [],
+                    "composition": _v020.composition_payload(self, None)
+                    if False
+                    else {
+                        "template": "none",
+                        "width_mm": 180.0,
+                        "height_mm": 120.0,
+                        "dpi": 300,
+                        "snap_mm": 1.0,
+                        "show_guides": True,
+                        "clip_inset": True,
+                        "panel_count": 0,
+                        "inset_count": 0,
+                    },
+                    "show_panel_labels": False,
                     "hover": {**base.get("hover", {}), "active": False},
                 }
             )
@@ -1946,7 +2040,10 @@ class BridgeRuntime:
         ]
         brushed_rows = self._brushed_rows()
         active_source = ""
-        if brushed_rows:
+        sel_state = getattr(self, "selection_state", None) or {}
+        if brushed_rows and sel_state.get("active"):
+            active_source = str(sel_state.get("source", "") or "")
+        elif brushed_rows:
             with contextlib.suppress(Exception):
                 active_sheet = self._sheet()
                 active_source = self.state.project.source_for(active_sheet)
@@ -2030,6 +2127,8 @@ class BridgeRuntime:
             "contour": "Contour",
             "3d scatter": "3D scatter",
             "3d surface": "3D surface",
+            "box": "Box",
+            "violin": "Violin",
         }
         marker_styles = {
             "scatter",
@@ -2052,6 +2151,162 @@ class BridgeRuntime:
             vals = np.asarray(arr, dtype=float)[mask][::step]
             return [float(v) if np.isfinite(v) else 0.0 for v in vals]
 
+        def _spec_plot_fields(spec: Any) -> dict[str, Any]:
+            return {
+                "group": str(getattr(spec, "group", "") or ""),
+                "show_points": bool(getattr(spec, "show_points", True)),
+                "show_n": bool(getattr(spec, "show_n", True)),
+                "show_outliers": bool(getattr(spec, "show_outliers", False)),
+                "whisker": float(getattr(spec, "whisker", 1.5) or 1.5),
+                "missing_groups": str(
+                    getattr(spec, "missing_groups", "omit_report") or "omit_report"
+                ),
+                "stats_test": str(
+                    getattr(spec, "stats_test", "welch_holm") or "welch_holm"
+                ),
+                "significance": bool(getattr(spec, "significance", True)),
+                "show_stats_table": bool(getattr(spec, "show_stats_table", False)),
+                "box_opacity": float(getattr(spec, "box_opacity", 0.22) or 0.22),
+                "palette": str(
+                    getattr(spec, "palette", "colorblind-8") or "colorblind-8"
+                ),
+                "interpolation": str(getattr(spec, "interpolation", "none") or "none"),
+                "origin": str(getattr(spec, "origin", "lower") or "lower"),
+                "equal_aspect": bool(getattr(spec, "equal_aspect", True)),
+                "show_colorbar": bool(getattr(spec, "show_colorbar", True)),
+                "mask_hatch": bool(getattr(spec, "mask_hatch", True)),
+                "fit_surface": bool(getattr(spec, "fit_surface", False)),
+                "fit_model": str(getattr(spec, "fit_model", "") or ""),
+                "show_ci": bool(getattr(spec, "show_ci", False)),
+                "residual_colors": bool(getattr(spec, "residual_colors", False)),
+                "surface_opacity": float(
+                    getattr(spec, "surface_opacity", 0.85) or 0.85
+                ),
+            }
+
+        def _fit_meta_payload(spec: Any, data: Any) -> dict[str, Any] | None:
+            fit = getattr(data, "fit_surface", None)
+            if not isinstance(fit, dict):
+                return None
+            fx = [float(v) for v in np.asarray(fit.get("x", []), dtype=float).ravel()]
+            fy = [float(v) for v in np.asarray(fit.get("y", []), dtype=float).ravel()]
+
+            def _flat(values: Any) -> list[float | None]:
+                arr = np.asarray(values, dtype=float).ravel()
+                return [_v020._json_number(v) for v in arr]
+
+            residuals = [
+                float(v)
+                for v in np.asarray(fit.get("residuals", []), dtype=float).ravel()
+            ]
+            summary = fit.get("summary") or {}
+            return {
+                "model": str(
+                    fit.get("model")
+                    or getattr(spec, "fit_model", "")
+                    or "Gaussian + plane"
+                ),
+                "r2": float(
+                    fit.get(
+                        "r2",
+                        fit.get("r_squared", summary.get("R²", 0.0)),
+                    )
+                    or 0.0
+                ),
+                "rmse": float(fit.get("rmse", summary.get("RMSE", 0.0)) or 0.0),
+                "ci": float(fit.get("ci", summary.get("CI95", 0.0)) or 0.0),
+                "n": int(fit.get("n", len(residuals)) or len(residuals)),
+                "fit_grid": {"x": fx, "y": fy, "z": _flat(fit.get("z_fit", []))},
+                "ci_grid": {"x": fx, "y": fy, "z": _flat(fit.get("z_ci", []))},
+                "residual_colors": residuals,
+                "residual_signs": [
+                    float(v)
+                    for v in np.asarray(
+                        fit.get("residual_signs", []), dtype=float
+                    ).ravel()
+                ],
+            }
+
+        def _plot_payload(
+            *,
+            spec: Any,
+            plot_layer: Any,
+            data: Any,
+            style: str,
+            color: str,
+            symbol: str,
+            y_axis: str,
+            panel_index: int,
+            points: list[list[float]],
+            brushed_points: list[list[float]],
+            grid_payload: dict[str, Any] | None,
+            z_out: list[float],
+            yerr_out: list[float],
+            xerr_out: list[float],
+            count_label: str,
+        ) -> dict[str, Any]:
+            grid_core = None
+            grid_siblings: dict[str, Any] = {
+                "masked_count": 0,
+                "x_label": "",
+                "y_label": "",
+                "z_label": str(
+                    getattr(plot_layer, "z_label", "")
+                    or getattr(data, "z_label", "")
+                    or "Value"
+                ),
+                "metadata_rows": [],
+            }
+            if isinstance(grid_payload, dict):
+                grid_core = {
+                    "x": grid_payload.get("x", []),
+                    "y": grid_payload.get("y", []),
+                    "z": grid_payload.get("z", []),
+                }
+                grid_siblings = {
+                    "masked_count": int(grid_payload.get("masked_count", 0) or 0),
+                    "x_label": str(grid_payload.get("x_label", "") or ""),
+                    "y_label": str(grid_payload.get("y_label", "") or ""),
+                    "z_label": str(
+                        grid_payload.get("z_label", "") or grid_siblings["z_label"]
+                    ),
+                    "metadata_rows": list(grid_payload.get("metadata_rows", []) or []),
+                }
+            payload = {
+                "name": spec.legend or spec.y,
+                "style": (style_labels.get(style, style) + f" · {count_label}"),
+                "style_kind": style,
+                "legend": spec.legend or spec.y,
+                "color": color,
+                "symbol": symbol,
+                "y_axis": y_axis,
+                "cmap": str(getattr(spec, "cmap", "viridis") or "viridis"),
+                "z_label": grid_siblings["z_label"],
+                "z": z_out,
+                "yerr": yerr_out,
+                "xerr": xerr_out,
+                "grid": grid_core,
+                "line_width": float(getattr(spec, "line_width", 2.0) or 2.0),
+                "symbol_size": float(getattr(spec, "symbol_size", 7.0) or 7.0),
+                "line_style": str(getattr(spec, "line_style", "solid") or "solid"),
+                "hidden": bool(getattr(spec, "hidden", False)),
+                "fill": bool(getattr(spec, "fill", False)),
+                "fill_opacity": float(getattr(spec, "fill_opacity", 0.15)),
+                "bar_width": getattr(spec, "bar_width", None),
+                "bar_offset": float(getattr(spec, "bar_offset", 0.0) or 0.0),
+                "edge_color": str(getattr(spec, "edge_color", "") or ""),
+                "edge_width": float(getattr(spec, "edge_width", 0.0) or 0.0),
+                "hatch": str(getattr(spec, "hatch", "") or ""),
+                "panel": panel_index,
+                "points": points,
+                "brushed_points": brushed_points,
+                "grouped": _v020.json_safe(getattr(data, "grouped", None)),
+                "fit_meta": _fit_meta_payload(spec, data),
+                **grid_siblings,
+                **_spec_plot_fields(spec),
+            }
+            return payload
+
         for panel_index, (plot_layer, resolved) in enumerate(
             zip(layers, resolved_layers, strict=False)
         ):
@@ -2065,6 +2320,48 @@ class BridgeRuntime:
             offset = panel_index * y_delta if offset_panels else 0.0
             base_y = band_bases.get(panel_index, 0.0)
             for plot_index, (spec, data) in enumerate(resolved):
+                grid_obj = getattr(data, "grid", None)
+                if grid_obj is not None:
+                    style = str(getattr(spec.style, "value", spec.style))
+                    explicit_color = str(spec.color or "").lstrip("#").upper()
+                    default_index = (panel_index if stack_line else 0) + plot_index
+                    fallback_color = series_color(default_index).lstrip("#").upper()
+                    color = explicit_color or fallback_color
+                    gx = np.asarray(grid_obj.x, dtype=float).ravel()
+                    gy = np.asarray(grid_obj.y, dtype=float).ravel()
+                    if not x_fallback:
+                        x_fallback = str(getattr(data, "x_label", "") or "")
+                    if not y_fallback:
+                        y_fallback = str(getattr(data, "y_label", "") or "")
+                    if gx.size:
+                        layer_x.extend(gx.tolist())
+                    if gy.size:
+                        layer_left_y.extend(gy.tolist())
+                    grid_payload = _v020._grid_dict(grid_obj)
+                    plot_payload = _plot_payload(
+                        spec=spec,
+                        plot_layer=plot_layer,
+                        data=data,
+                        style=style,
+                        color=color,
+                        symbol="",
+                        y_axis=(
+                            "right"
+                            if str(getattr(spec, "y_axis", "left") or "left") == "right"
+                            and not stack_line
+                            else "left"
+                        ),
+                        panel_index=panel_index,
+                        points=[],
+                        brushed_points=[],
+                        grid_payload=grid_payload,
+                        z_out=[],
+                        yerr_out=[],
+                        xerr_out=[],
+                        count_label=f"{gy.size} × {gx.size}",
+                    )
+                    plots.append(plot_payload)
+                    continue
                 raw_x = np.asarray(data.x, dtype=float).ravel()
                 raw_y = np.asarray(data.y, dtype=float).ravel()
                 n = min(raw_x.size, raw_y.size)
@@ -2165,47 +2462,27 @@ class BridgeRuntime:
                 yerr_out = _decimated(yerr_arr, mask, step)
                 xerr_out = _decimated(xerr_arr, mask, step)
                 z_out = _decimated(z_arr, mask, step) if style in z_styles else []
-
-                plots.append(
-                    {
-                        "name": spec.legend or spec.y,
-                        "style": style_labels.get(style, style) + f" · {xs.size} pts",
-                        "style_kind": style,
-                        "legend": spec.legend or spec.y,
-                        "color": color,
-                        "symbol": effective_symbol,
-                        "y_axis": y_axis,
-                        "cmap": str(getattr(spec, "cmap", "viridis") or "viridis"),
-                        "z_label": str(
-                            getattr(plot_layer, "z_label", "")
-                            or getattr(data, "z_label", "")
-                            or "Value"
-                        ),
-                        "z": z_out,
-                        "yerr": yerr_out,
-                        "xerr": xerr_out,
-                        "grid": grid_payload,
-                        "line_width": float(getattr(spec, "line_width", 2.0) or 2.0),
-                        "symbol_size": float(getattr(spec, "symbol_size", 7.0) or 7.0),
-                        "line_style": str(
-                            getattr(spec, "line_style", "solid") or "solid"
-                        ),
-                        "hidden": bool(getattr(spec, "hidden", False)),
-                        "fill": bool(getattr(spec, "fill", False)),
-                        "fill_opacity": float(getattr(spec, "fill_opacity", 0.15)),
-                        "bar_width": getattr(spec, "bar_width", None),
-                        "bar_offset": float(getattr(spec, "bar_offset", 0.0) or 0.0),
-                        "edge_color": str(getattr(spec, "edge_color", "") or ""),
-                        "edge_width": float(getattr(spec, "edge_width", 0.0) or 0.0),
-                        "hatch": str(getattr(spec, "hatch", "") or ""),
-                        "panel": panel_index,
-                        "points": [
-                            [float(x), float(y)]
-                            for x, y in zip(xs[::step], ys[::step], strict=False)
-                        ],
-                        "brushed_points": plot_brushed_points,
-                    }
+                plot_payload = _plot_payload(
+                    spec=spec,
+                    plot_layer=plot_layer,
+                    data=data,
+                    style=style,
+                    color=color,
+                    symbol=effective_symbol,
+                    y_axis=y_axis,
+                    panel_index=panel_index,
+                    points=[
+                        [float(x), float(y)]
+                        for x, y in zip(xs[::step], ys[::step], strict=False)
+                    ],
+                    brushed_points=plot_brushed_points,
+                    grid_payload=grid_payload,
+                    z_out=z_out,
+                    yerr_out=yerr_out,
+                    xerr_out=xerr_out,
+                    count_label=f"{xs.size} pts",
                 )
+                plots.append(plot_payload)
             layer_data.append(
                 {
                     "layer": plot_layer,
@@ -2365,6 +2642,21 @@ class BridgeRuntime:
                     "name": plot_layer.name,
                     "title": str(getattr(plot_layer, "title", "") or ""),
                     "subtitle": str(getattr(plot_layer, "subtitle", "") or ""),
+                    "panel_label": chr(65 + panel_index)
+                    if panel_index < 26
+                    else str(panel_index + 1),
+                    "x_datetime": False,
+                    "x_timezone": str(getattr(plot_layer, "x_timezone", "") or ""),
+                    "x_date_format": str(
+                        getattr(plot_layer, "x_date_format", "") or ""
+                    ),
+                    "x_tick_locator": str(
+                        getattr(plot_layer, "x_tick_locator", "auto") or "auto"
+                    ),
+                    "missing_date_policy": str(
+                        getattr(plot_layer, "missing_date_policy", "skip_report")
+                        or "skip_report"
+                    ),
                     "grid_row": int(placement.row),
                     "grid_col": int(placement.col),
                     "row_span": int(placement.row_span),
@@ -2431,6 +2723,39 @@ class BridgeRuntime:
                     ],
                 }
             )
+        # Date/time axis payload (first date-aware layer) + panel tick injection.
+        date_axis = _v020.date_axis_payload(self, graph)
+        if panels_payload:
+            for pidx, panel_dto in enumerate(panels_payload):
+                layer_i = layers[min(pidx, len(layers) - 1)]
+                has_date = False
+                for spec_i in layer_i.plots:
+                    try:
+                        sh = self.state.project.sheet(spec_i.source)
+                        c = sh.column(spec_i.x) if sh is not None else None
+                    except Exception:  # noqa: BLE001
+                        c = None
+                    if c is not None and (
+                        str(getattr(c.col_type, "value", c.col_type)) == "Date"
+                        or getattr(c.data.dtype, "kind", "") == "M"
+                    ):
+                        has_date = True
+                        break
+                panel_dto["x_datetime"] = bool(has_date)
+                if has_date and date_axis.get("active"):
+                    if not panel_dto.get("x_timezone"):
+                        panel_dto["x_timezone"] = str(
+                            date_axis.get("timezone", "") or ""
+                        )
+                    if not panel_dto.get("x_tick_labels") and date_axis.get(
+                        "tick_positions"
+                    ):
+                        panel_dto["x_tick_positions"] = [
+                            float(v) for v in date_axis.get("tick_positions", [])
+                        ]
+                        panel_dto["x_tick_labels"] = [
+                            str(v) for v in date_axis.get("tick_labels", [])
+                        ]
         top_x_range = panels_payload[0]["x_range"] if multi_panel else [x_min, x_max]
         top_y_range = panels_payload[0]["y_range"] if multi_panel else [y_min, y_max]
         if multi_panel and panels_payload:
@@ -2455,6 +2780,71 @@ class BridgeRuntime:
                 float(graph_layout["y_min"]),
                 float(graph_layout["y_max"]),
             ]
+        if date_axis.get("active"):
+            with contextlib.suppress(Exception):
+                from datetime import datetime, timedelta
+                from datetime import time as dt_time
+
+                from graphmatrix.core import dates as _dates
+
+                # Keep auto date ranges on calendar-day boundaries so the
+                # inspector shows real dates rather than a 2% padded prior day.
+                explicit_x = (
+                    layer.x_min is not None
+                    or layer.x_max is not None
+                    or "x_min" in graph_layout
+                    or "x_max" in graph_layout
+                )
+                if not explicit_x and date_axis.get("epoch_range"):
+                    _tz_obj = _dates.resolve_timezone(date_axis.get("timezone") or None)
+                    _lo, _hi = [float(v) for v in date_axis["epoch_range"][:2]]
+                    _start_dt = _dates.epoch_to_wall_clock(_lo, _tz_obj)
+                    _end_dt = _dates.epoch_to_wall_clock(_hi, _tz_obj)
+                    _start = datetime.combine(
+                        _start_dt.date(), dt_time.min, tzinfo=_tz_obj
+                    ).timestamp()
+                    _end = datetime.combine(
+                        _end_dt.date(), dt_time.min, tzinfo=_tz_obj
+                    ).timestamp()
+                    if _end_dt.time() != dt_time.min:
+                        _end = (
+                            datetime.combine(
+                                _end_dt.date(), dt_time.min, tzinfo=_tz_obj
+                            )
+                            + timedelta(days=1)
+                        ).timestamp()
+                    if _end <= _start:
+                        _end = (
+                            datetime.fromtimestamp(_start, _tz_obj) + timedelta(days=1)
+                        ).timestamp()
+                    top_x_range = [float(_start), float(_end)]
+                    if panels_payload:
+                        panels_payload[0]["x_range"] = list(top_x_range)
+                _fmt = str(
+                    date_axis.get("format", "")
+                    or self.prefs.get("date_format", "DD-MM-YYYY")
+                    or ""
+                )
+                _tz = str(date_axis.get("timezone", "") or "") or None
+                _loc = str(date_axis.get("locale", "") or "")
+                _locator = str(date_axis.get("locator", "auto") or "auto")
+                date_axis["format"] = _fmt
+                date_axis["range_min"] = float(top_x_range[0])
+                date_axis["range_max"] = float(top_x_range[1])
+                date_axis["range_min_text"] = _dates.format_epoch(
+                    top_x_range[0],
+                    timezone=_tz,
+                    date_format=_fmt,
+                    locale=_loc,
+                    locator=_locator,
+                )
+                date_axis["range_max_text"] = _dates.format_epoch(
+                    top_x_range[1],
+                    timezone=_tz,
+                    date_format=_fmt,
+                    locale=_loc,
+                    locator=_locator,
+                )
         journal_name = str(getattr(graph, "journal_preset", "") or "")
         journal_label = journal_name or "Default"
         if "(" in journal_name and "column" in journal_name:
@@ -2467,9 +2857,20 @@ class BridgeRuntime:
             size_w, size_h = figure_size(journal_name)
         except Exception:  # noqa: BLE001
             size_w, size_h = 100.0, 75.0
-        width_mm = float(graph_layout.get("width_mm", size_w))
-        height_mm = float(graph_layout.get("height_mm", size_h))
-        dpi = int(graph_layout.get("dpi", 600 if journal_name else 300))
+        composition_meta = getattr(graph, "composition", None)
+        if not isinstance(composition_meta, dict):
+            composition_meta = {}
+        width_mm = float(
+            graph_layout.get("width_mm", composition_meta.get("width_mm", size_w))
+        )
+        height_mm = float(
+            graph_layout.get("height_mm", composition_meta.get("height_mm", size_h))
+        )
+        dpi = int(
+            graph_layout.get(
+                "dpi", composition_meta.get("dpi", 600 if journal_name else 300)
+            )
+        )
         title = str(
             graph_layout.get(
                 "title_override", graph.title if graph.title is not None else ""
@@ -2609,6 +3010,11 @@ class BridgeRuntime:
                 "layer_count": len(layers),
                 "plots": plots,
                 "legend": self._ordered_legend(plots, graph_layout),
+                "selection": _v020.selection_payload(self, graph),
+                "date_axis": date_axis,
+                "insets": _v020.insets_payload(self, graph, panels_payload),
+                "composition": _v020.composition_payload(self, graph),
+                "show_panel_labels": bool(getattr(graph, "show_panel_labels", False)),
                 "reflines": [
                     {
                         "axis": "h" if rl.orientation == "h" else "v",
@@ -2733,6 +3139,8 @@ class BridgeRuntime:
         return out
 
     def _worksheet_from_state(self, base: dict[str, Any]) -> dict[str, Any]:
+        from .services import v020 as _v020
+
         sheet = self._sheet()
         active_book = next(
             (
@@ -2742,17 +3150,19 @@ class BridgeRuntime:
             ),
             "Book1",
         )
+        sheet_source = self.state.project.source_for(sheet)
         out = dict(base)
         columns = []
         for idx, col in enumerate(sheet.columns):
             raw_role = str(getattr(col.col_type, "value", col.col_type) or "Y")
             role = "-" if raw_role == "Disregard" else raw_role
             dtype = col.data.dtype
-            kind = (
-                "Text"
-                if dtype.kind in "OUS"
-                else ("Int64" if dtype.kind in "iu" else "Float64")
-            )
+            if raw_role == "Date" or dtype.kind == "M":
+                kind = "Date"
+            elif dtype.kind in "OUS":
+                kind = "Text"
+            else:
+                kind = "Int64" if dtype.kind in "iu" else "Float64"
             fill_props = self._fill_props(sheet, idx, col)
             decimals = getattr(col, "decimal", None)
             columns.append(
@@ -2770,6 +3180,20 @@ class BridgeRuntime:
                     "fill_stop": fill_props["fill_stop"],
                     "fill_step": fill_props["fill_step"],
                     "formula": str(col.formula or ""),
+                    "formula_state": "",
+                    "formula_error": "",
+                    "formula_cycle": [],
+                    "dependencies": [],
+                    "dependents": [],
+                    "used_in": 0,
+                    "missing_values": 0,
+                    "auto_recalculate": bool(getattr(col, "formula_auto", True)),
+                    "missing_policy": str(
+                        getattr(col, "missing_policy", "propagate") or "propagate"
+                    ),
+                    "timezone": str(getattr(col, "timezone", "") or ""),
+                    "date_format": str(getattr(col, "date_format", "") or ""),
+                    "date_locale": str(getattr(col, "date_locale", "") or ""),
                 }
             )
         rows = []
@@ -2815,7 +3239,13 @@ class BridgeRuntime:
                     formula_value = cells[active_col]
             formula_text = str(ui.get("formula_text", "") or "")
             if not formula_text:
-                formula_text = sheet.cell_formulas.get(active_cell, "") or formula_value
+                cell_formula = sheet.cell_formulas.get(active_cell, "")
+                active_column_formula = (
+                    sheet.columns[active_col].formula
+                    if active_col < len(sheet.columns)
+                    else ""
+                )
+                formula_text = cell_formula or active_column_formula or formula_value
         else:
             active_col = 0
             selection = {
@@ -2831,9 +3261,26 @@ class BridgeRuntime:
             active_cell = "A1"
             formula_text = ""
             formula_value = ""
-        linked = bool(self.ws_ui.get("linked", False))
+        sel_state = getattr(self, "selection_state", None) or {}
+        selection_here = bool(
+            sel_state.get("active") and sel_state.get("source") == sheet_source
+        )
+        linked = bool(self.ws_ui.get("linked", False)) or selection_here
         brushed_rows_raw: list[int] = []
-        if linked:
+        if selection_here:
+            mapped_rows = [
+                idx
+                for rid in (sel_state.get("row_ids") or [])
+                if (idx := sheet.row_index(int(rid))) is not None
+            ]
+            if not mapped_rows:
+                mapped_rows = [
+                    int(r)
+                    for r in (sel_state.get("rows") or [])
+                    if 0 <= int(r) < sheet.num_rows
+                ]
+            brushed_rows_raw = sorted({idx + 1 for idx in mapped_rows})
+        elif linked:
             lo = max(1, int(selection.get("row_start", 1) or 1))
             hi = min(
                 int(sheet.num_rows),
@@ -2841,6 +3288,21 @@ class BridgeRuntime:
             )
             if hi >= lo:
                 brushed_rows_raw = list(range(lo, hi + 1))
+        # v0.2.0 formula status per column + active cell summary.
+        active_column_name = (
+            columns[active_col]["name"] if columns and active_col < len(columns) else ""
+        )
+        try:
+            formula_by_col, formula_top = _v020.formula_columns_payload(
+                self, sheet, sheet_source, active_column_name
+            )
+        except Exception:  # noqa: BLE001 - additive status
+            formula_by_col, formula_top = {}, {}
+        for column_payload in columns:
+            extra = formula_by_col.get(column_payload["name"])
+            if extra:
+                column_payload.update(extra)
+        matrix_info = _v020.matrix_payload(sheet)
         out.update(
             {
                 "book": active_book,
@@ -2851,7 +3313,9 @@ class BridgeRuntime:
                 "columns": columns,
                 "rows": rows,
                 "total_rows": sheet.num_rows,
-                "numeric_count": sum(1 for c in columns if c["kind"] != "Text"),
+                "numeric_count": sum(
+                    1 for c in columns if c["kind"] not in ("Text", "Date")
+                ),
                 "formula_count": sum(1 for c in columns if c["has_formula"]),
                 "linked": linked,
                 "brushed_rows": brushed_rows_raw,
@@ -2860,6 +3324,8 @@ class BridgeRuntime:
                 "formula_value": formula_value,
                 "range_hint": "",
                 "selection": selection,
+                "matrix": matrix_info,
+                **formula_top,
             }
         )
         if columns:
@@ -2993,6 +3459,15 @@ class BridgeRuntime:
                 "delta_snapshots": True,
                 "cancellation": True,
                 "typed_schemas": True,
+                "selection": True,
+                "formulas": True,
+                "recipes": True,
+                "grouped_plots": True,
+                "composition": True,
+                "matrix": True,
+                "netcdf": True,
+                "date_axis": True,
+                "surface_fit": True,
             },
         }
 
@@ -3009,6 +3484,17 @@ class BridgeRuntime:
             "cancellation": True,
             "error_codes": dict(ERROR_CODES),
             "schema_version": 1,
+            "features": [
+                "selection",
+                "formulas",
+                "recipes",
+                "grouped_plots",
+                "composition",
+                "matrix",
+                "netcdf",
+                "date_axis",
+                "surface_fit",
+            ],
         }
 
     def schemas_get(self, _params: dict[str, Any]) -> dict[str, Any]:
@@ -3047,6 +3533,11 @@ class BridgeRuntime:
         self.analysis_toggles_snapshot = None
         self.versions = []
         self.provenance = []
+        self.selection_state = self._default_selection()
+        self.recipe_state = {}
+        self.recipe_selected_name = ""
+        self.last_recipe_run = None
+        self._recipe_cancel.clear()
         self.macro_buffer = []
         self.macro_entries = []
         self.macro_recording = False
@@ -3132,6 +3623,12 @@ class BridgeRuntime:
         self.analysis_form_snapshot = None
         self.analysis_toggles_snapshot = None
         self.live_state = {"running": False, "source": "", "rows": 0}
+        self.selection_state = self._default_selection()
+        self.recipe_state = {}
+        self.recipe_selected_name = ""
+        self.last_recipe_run = None
+        self._recipe_cancel.clear()
+        self.provenance = list(getattr(self.state.project, "provenance", []) or [])
         self._install_command_recorder()
         try:
             self._bump()
@@ -3172,6 +3669,8 @@ class BridgeRuntime:
             raise BridgeError("project.save requires 'path' for an unsaved project")
         self.task_progress("saving", 0.2, "Writing project archive")
         self.task_check_cancelled()
+        # Persist the v0.2.0 provenance log alongside saved recipes.
+        self.state.project.provenance = [dict(entry) for entry in self.provenance]
         try:
             saved = self.state.save(str(Path(path).expanduser()))
         except Exception as exc:
@@ -3393,6 +3892,10 @@ class BridgeRuntime:
         from graphmatrix.core.model import PlotStyle
 
         raw = str(value or "line+symbol").strip().lower()
+        if raw in ("box + points", "box+points", "box-points", "box plot", "boxplot"):
+            return PlotStyle.BOX.value
+        if raw in ("violin plot", "violinplot"):
+            return PlotStyle.VIOLIN.value
         if raw.startswith(("line + symbol", "line+symbol")):
             return PlotStyle.LINE_SYMBOL.value
         if raw.startswith("line") and "symbol" in raw:
@@ -3405,7 +3908,80 @@ class BridgeRuntime:
             return PlotStyle.SCATTER.value
         if raw == "area fill":
             return PlotStyle.AREA.value
+        if raw in ("3d surface plot", "surface", "surface plot"):
+            return PlotStyle.SURFACE3D.value
+        if raw in ("3d scatter plot",):
+            return PlotStyle.SCATTER3D.value
+        if raw in ("color-mapped", "color map"):
+            return PlotStyle.COLOR_SCATTER.value
         return PlotStyle.LINE.value
+
+    @staticmethod
+    def _plot_extra_fields(params: dict[str, Any]) -> dict[str, Any]:
+        """Parse the v0.2.0 PlotSpec options from request params."""
+        out: dict[str, Any] = {}
+        if "group" in params:
+            out["group"] = str(params.get("group") or "")
+        for key in (
+            "show_points",
+            "show_n",
+            "show_outliers",
+            "significance",
+            "show_stats_table",
+            "equal_aspect",
+            "show_colorbar",
+            "mask_hatch",
+            "fit_surface",
+            "show_ci",
+            "residual_colors",
+            "fill",
+            "hidden",
+        ):
+            if key in params:
+                out[key] = bool(params[key])
+        for key in (
+            "whisker",
+            "box_opacity",
+            "surface_opacity",
+            "fill_opacity",
+            "bar_offset",
+            "edge_width",
+        ):
+            if key in params:
+                with contextlib.suppress(TypeError, ValueError):
+                    out[key] = float(params[key])
+        if "bar_width" in params:
+            with contextlib.suppress(TypeError, ValueError):
+                out["bar_width"] = (
+                    None
+                    if params.get("bar_width") in (None, "")
+                    else float(params["bar_width"])
+                )
+        if "line_width" in params:
+            with contextlib.suppress(TypeError, ValueError):
+                out["line_width"] = max(0.1, min(50.0, float(params["line_width"])))
+        if "symbol_size" in params:
+            with contextlib.suppress(TypeError, ValueError):
+                out["symbol_size"] = max(1.0, min(80.0, float(params["symbol_size"])))
+        for key in (
+            "missing_groups",
+            "stats_test",
+            "palette",
+            "interpolation",
+            "origin",
+            "fit_model",
+            "cmap",
+            "line_style",
+            "y_axis",
+            "hatch",
+            "edge_color",
+        ):
+            if key in params and params.get(key) is not None:
+                out[key] = str(params[key])
+        if "edge_color" in out:
+            raw = out["edge_color"].strip().lstrip("#").upper()
+            out["edge_color"] = f"#{raw}" if raw else ""
+        return out
 
     def _figure_bounds(self, graph: Any) -> tuple[float, float, float, float]:
         from graphmatrix.core.plotting import resolve_plot
@@ -3879,12 +4455,23 @@ class BridgeRuntime:
                 layout.update(ui_layout_updates)
                 from graphmatrix.gpui.document import MultiAttributeCommand
 
+                cmd_fields: dict[str, Any] = {"layout": _copy.deepcopy(layout)}
+                cmd_old: dict[str, Any] = {"layout": old_layout}
+                comp_old = _copy.deepcopy(getattr(graph, "composition", {}) or {})
+                comp_new = _copy.deepcopy(comp_old)
+                if comp_new:
+                    for ckey in ("width_mm", "height_mm", "dpi"):
+                        if ckey in ui_layout_updates:
+                            comp_new[ckey] = ui_layout_updates[ckey]
+                    if comp_new != comp_old:
+                        cmd_fields["composition"] = comp_new
+                        cmd_old["composition"] = comp_old
                 _pending_commands.append(
                     MultiAttributeCommand(
                         graph,
-                        {"layout": _copy.deepcopy(layout)},
+                        cmd_fields,
                         label="Edit Layout",
-                        old_fields={"layout": old_layout},
+                        old_fields=cmd_old,
                         already_applied=True,
                     )
                 )
@@ -3903,8 +4490,56 @@ class BridgeRuntime:
                 ) or (layer_target is not None and key in ("title", "subtitle")):
                     layer_fields[key] = value
                 elif key in ("x_min", "x_max", "y_min", "y_max"):
+                    numeric: float | None = None
                     with contextlib.suppress(TypeError, ValueError):
-                        layer_fields[key] = float(value)
+                        numeric = float(value)
+                    if numeric is None and key in ("x_min", "x_max"):
+                        from graphmatrix.core import dates as _dates
+
+                        target_layers = list(getattr(graph, "layers", []) or [])
+                        target_index = (
+                            0
+                            if layer_target is None
+                            else max(0, min(int(layer_target), len(target_layers) - 1))
+                        )
+                        target_layer = (
+                            target_layers[target_index] if target_layers else None
+                        )
+                        tz = str(
+                            fields_raw.get("x_timezone")
+                            or getattr(target_layer, "x_timezone", "")
+                            or ""
+                        )
+                        fmt = str(
+                            fields_raw.get("x_date_format")
+                            or getattr(target_layer, "x_date_format", "")
+                            or ""
+                        )
+                        if target_layer is not None and not fmt:
+                            for spec in target_layer.plots:
+                                try:
+                                    sh = self.state.project.sheet(spec.source)
+                                    col = sh.column(spec.x) if sh is not None else None
+                                except Exception:  # noqa: BLE001
+                                    col = None
+                                if col is not None and (
+                                    str(getattr(col.col_type, "value", col.col_type))
+                                    == "Date"
+                                    or getattr(col.data.dtype, "kind", "") == "M"
+                                ):
+                                    fmt = str(getattr(col, "date_format", "") or "")
+                                    tz = tz or str(getattr(col, "timezone", "") or "")
+                                    break
+                        if not fmt:
+                            fmt = str(self.prefs.get("date_format", "") or "")
+                        try:
+                            numeric = _dates.parse_date_text(
+                                str(value), timezone=tz or None, date_format=fmt
+                            )
+                        except ValueError as exc:
+                            raise BridgeError(str(exc)) from exc
+                    if numeric is not None:
+                        layer_fields[key] = numeric
                 elif key in (
                     "show_legend",
                     "show_x_axis",
@@ -3928,9 +4563,19 @@ class BridgeRuntime:
                     "y_tick_labels",
                     "x_tick_positions",
                     "y_tick_positions",
+                    "x_timezone",
+                    "x_date_format",
+                    "x_date_locale",
+                    "x_tick_locator",
+                    "missing_date_policy",
                 ):
                     layer_fields[key] = value
-                elif key in ("show_grid", "plot_theme"):
+                elif key in (
+                    "show_grid",
+                    "plot_theme",
+                    "composition",
+                    "show_panel_labels",
+                ):
                     graph_fields[key] = value
                 elif key == "title":
                     graph_fields["title"] = str(value)
@@ -4330,7 +4975,16 @@ class BridgeRuntime:
                 fields["edge_width"] = max(0.0, float(params["edge_width"]))
         if "hatch" in params:
             fields["hatch"] = str(params.get("hatch") or "")
-        graph = self.state.active_graph
+        fields.update(self._plot_extra_fields(params))
+        if "style" in params and "show_points" not in params:
+            raw_style = str(params.get("style") or "").lower()
+            if "point" in raw_style:
+                fields["show_points"] = True
+        graph = (
+            self._graph(str(params.get("graph") or ""))
+            if params.get("graph")
+            else self.state.active_graph
+        )
         if graph is not None and not self.demo_mode:
             try:
                 layer = graph.layers[min(layer_index, len(graph.layers) - 1)]
@@ -4390,7 +5044,11 @@ class BridgeRuntime:
         from graphmatrix.core.commands import AddPlotCommand
         from graphmatrix.core.model import PlotSpec, PlotStyle
 
-        graph = self.state.active_graph
+        graph = (
+            self._graph(str(params.get("graph") or ""))
+            if params.get("graph")
+            else self.state.active_graph
+        )
         if graph is None:
             raise BridgeError("project has no active graph")
         style_value = self._normalize_plot_style(
@@ -4400,6 +5058,12 @@ class BridgeRuntime:
         symbol = self._normalize_symbol(params.get("symbol") or "")
         if not symbol_provided:
             symbol = "o" if style_value == PlotStyle.LINE_SYMBOL.value else ""
+        extra_fields = self._plot_extra_fields(params)
+        if (
+            "point" in str(params.get("style", "")).lower()
+            and "show_points" not in params
+        ):
+            extra_fields["show_points"] = True
         existing_count = sum(len(layer.plots) for layer in graph.layers)
         raw_color = str(params.get("color") or "").strip().lstrip("#").upper()
         if not raw_color:
@@ -4455,6 +5119,7 @@ class BridgeRuntime:
             cmap=str(params.get("cmap", "viridis") or "viridis"),
             fill=bool(params.get("fill", False)),
             hidden=bool(params.get("hidden", False)),
+            **extra_fields,
         )
         layer_index = int(params.get("layer", 0))
         layer = graph.layers[min(layer_index, len(graph.layers) - 1)]
@@ -5045,7 +5710,37 @@ class BridgeRuntime:
         self._record_provenance("command", f"SetCellsCommand · {len(values)} rows")
         return {"revision": self._bump(), "row": row, "col": col, "rows": len(values)}
 
+    def _formula_response(
+        self, sheet: Any, column: Any, result: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
+        from .services import v020 as _v020
+
+        source = self.state.project.source_for(sheet)
+        by_col, top = _v020.formula_columns_payload(self, sheet, source, column.name)
+        extra = by_col.get(column.name, {})
+        result = result or {}
+        values_arr = column.float_data()[:200]
+        return {
+            "revision": self._bump(),
+            "column": column.name,
+            "formula": str(column.formula or ""),
+            "values": [_v020._json_number(v) for v in values_arr],
+            "state": result.get("state", extra.get("formula_state", "")),
+            "error": result.get("error", extra.get("formula_error", "")),
+            "cycle": list(result.get("cycle", extra.get("formula_cycle", [])) or []),
+            "ms": float(result.get("ms", top.get("formula_ms", 0.0)) or 0.0),
+            "dependencies": list(extra.get("dependencies", [])),
+            "dependents": list(extra.get("dependents", [])),
+            "used_in": int(extra.get("used_in", 0) or 0),
+            "missing_values": int(extra.get("missing_values", 0) or 0),
+            "auto_recalculate": bool(extra.get("auto_recalculate", True)),
+            "missing_policy": str(extra.get("missing_policy", "propagate")),
+            "formula_status_line": str(top.get("formula_status_line", "")),
+        }
+
     def worksheet_formula(self, params: dict[str, Any]) -> dict[str, Any]:
+        from graphmatrix.core.commands import SetColumnFormulaCommand
+
         expression = str(params.get("formula", "")).strip()
         if not expression:
             raise BridgeError("worksheet.formula requires 'formula'")
@@ -5055,33 +5750,32 @@ class BridgeRuntime:
             ws["formula_text"] = expression
             target = ws["column_props"]["name"]
             ws["column_props"]["formula_display"] = f"= {expression.lstrip('=')}"
-            # Cell-mode formula from the formula bar: evaluate against the
-            # current row so the displayed value updates too.
-            if params.get("row") is not None or params.get("a1"):
-                row = int(params.get("row", 0) or 0)
-                if params.get("a1"):
-                    with contextlib.suppress(Exception):
-                        row = (
-                            int(
-                                str(params["a1"]).lstrip(
-                                    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
-                                )
-                            )
-                            - 1
-                        )
+            ws.update(
+                {
+                    "formula_state": "valid",
+                    "formula_error": "",
+                    "formula_cycle": [],
+                    "formula_ms": 0.4,
+                    "formula_status_line": "Valid · 0.4 ms",
+                    "dependencies": [],
+                    "dependents": [],
+                    "used_in": 3,
+                    "missing_values": 1,
+                    "auto_recalculate": True,
+                    "missing_policy": "propagate",
+                }
+            )
             self.ws_ui["formula_text"] = expression
             return {
                 "revision": self._bump(),
                 "column": target,
                 "formula": expression,
                 "values": [],
+                "state": "valid",
+                "error": "",
+                "cycle": [],
+                "ms": 0.4,
             }
-        from graphmatrix.core.commands import SetAttributesCommand, SetCellsCommand
-        from graphmatrix.core.model.formula import (
-            FormulaError,
-            evaluate_cell_formula,
-        )
-
         sheet = self._sheet(params.get("sheet"))
         column_ref = params.get("column", params.get("col", 0))
         column = self._resolve_column(sheet, column_ref)
@@ -5091,63 +5785,139 @@ class BridgeRuntime:
             or params.get("a1") is not None
             or params.get("cell") is not None
         )
+        row_idx: int | None = None
+        a1 = ""
         if cell_mode:
-            row = params.get("row")
-            if row is None:
+            raw_row = params.get("row")
+            if raw_row is not None:
+                row_idx = int(raw_row or 0)
+            else:
                 ref = params.get("a1") or params.get("cell")
                 with contextlib.suppress(Exception):
-                    row, col_from_ref = parse_a1(str(ref))
-                    col_idx = col_from_ref
-                    if 0 <= col_idx < len(sheet.columns):
+                    row_idx, col_from_ref = parse_a1(str(ref))
+                    if 0 <= col_from_ref < len(sheet.columns):
+                        col_idx = col_from_ref
                         column = sheet.columns[col_idx]
-            row = int(row or 0)
-            try:
-                value = evaluate_cell_formula(sheet, expression, row)
-            except FormulaError as exc:
-                raise BridgeError(f"formula error: {exc}") from exc
-            a1 = f"{column_letter(col_idx)}{row + 1}"
-            sheet.cell_formulas[a1] = expression
-            self.state.commands.push(SetCellsCommand(sheet, row, col_idx, [[value]]))
-            column.formula = expression
-            self.state.commands.push(
-                SetAttributesCommand(column, "Set Formula", formula=expression)
-            )
-            self.state.dirty = True
+            row_idx = max(0, int(row_idx or 0))
+            a1 = f"{column_letter(col_idx)}{row_idx + 1}"
+        anchor_row = params.get("anchor_row")
+        if anchor_row is None:
+            if row_idx is not None:
+                anchor_row = row_idx + 1
+            else:
+                active_row = int(
+                    (self.ws_ui.get("selection") or {}).get("active_row", 1) or 1
+                )
+                anchor_row = max(1, active_row)
+        auto = params.get("auto_recalculate", params.get("auto"))
+        if auto is None:
+            auto = bool(getattr(column, "formula_auto", True))
+        missing = params.get("missing_policy")
+        command = SetColumnFormulaCommand(
+            sheet,
+            column,
+            expression,
+            anchor_row=int(anchor_row or 1),
+            auto_recalculate=bool(auto),
+            missing_policy=missing,
+        )
+        self.state.commands.push(command)
+        self.state.dirty = True
+        result = command.result or {}
+        self.ws_ui["formula_text"] = expression
+        if cell_mode:
             self.ws_ui["selection"] = {
                 **self.ws_ui.get("selection", {}),
-                "active_row": row + 1,
+                "active_row": int(row_idx or 0) + 1,
                 "active_col": col_idx,
-                "row_start": row + 1,
-                "row_end": row + 1,
+                "row_start": int(row_idx or 0) + 1,
+                "row_end": int(row_idx or 0) + 1,
                 "col_start": col_idx,
                 "col_end": col_idx,
             }
-            self.ws_ui["formula_text"] = expression
-            self.ws_ui["formula_value"] = self._format_cell(value)
-            self._record_provenance("command", f"Set cell formula {a1} {expression}")
+        payload = self._formula_response(sheet, column, result)
+        if cell_mode:
+            payload["cell"] = a1
+        self._record_provenance(
+            "command",
+            f"Set formula {a1 or column.name} {expression}",
+        )
+        return payload
+
+    def worksheet_formula_options(self, params: dict[str, Any]) -> dict[str, Any]:
+        from graphmatrix.core.commands import SetFormulaOptionsCommand
+
+        if self.demo_mode:
+            ws = self.demo["worksheet"]
+            if params.get("auto_recalculate") is not None:
+                ws["auto_recalculate"] = bool(params["auto_recalculate"])
+            if params.get("missing_policy") is not None:
+                ws["missing_policy"] = str(params["missing_policy"])
             return {
                 "revision": self._bump(),
-                "column": column.name,
-                "cell": a1,
-                "formula": expression,
-                "values": [float(value) if np.isfinite(value) else None],
+                "auto_recalculate": ws.get("auto_recalculate", True),
+                "missing_policy": ws.get("missing_policy", "propagate"),
             }
-        try:
-            values_arr = sheet.apply_formula(column, expression.lstrip("="))
-        except FormulaError as exc:
-            raise BridgeError(f"formula error: {exc}") from exc
-        column.formula = expression
-        self.state.commands.push(
-            SetAttributesCommand(column, "Set Formula", formula=column.formula)
+        sheet = self._sheet(params.get("sheet"))
+        column_ref = params.get("column", params.get("col", 0))
+        column = self._resolve_column(sheet, column_ref)
+        command = SetFormulaOptionsCommand(
+            sheet,
+            column,
+            auto_recalculate=params.get("auto_recalculate", params.get("auto")),
+            missing_policy=params.get("missing_policy"),
         )
+        self.state.commands.push(command)
         self.state.dirty = True
-        values = list(values_arr[:200])
-        self.ws_ui["formula_text"] = expression
+        return self._formula_response(sheet, column)
+
+    def worksheet_revert_formula(self, params: dict[str, Any]) -> dict[str, Any]:
+        from graphmatrix.core.commands import SetColumnFormulaCommand
+
+        if self.demo_mode:
+            return {
+                "revision": self._bump(),
+                "reverted": False,
+                "state": "idle",
+            }
+        sheet = self._sheet(params.get("sheet"))
+        column_ref = params.get("column", params.get("col", 0))
+        column = self._resolve_column(sheet, column_ref)
+        last = str(getattr(column, "formula_last_valid", "") or "").strip()
+        if not last:
+            raise BridgeError("no last valid formula available to revert to")
+        command = SetColumnFormulaCommand(
+            sheet,
+            column,
+            last,
+            anchor_row=int(getattr(column, "formula_anchor_row", 1) or 1),
+            auto_recalculate=bool(getattr(column, "formula_auto", True)),
+            missing_policy=str(getattr(column, "missing_policy", "propagate")),
+        )
+        self.state.commands.push(command)
+        self.state.dirty = True
+        self._record_provenance("command", f"Reverted formula on {column.name}")
+        payload = self._formula_response(sheet, column, command.result or {})
+        payload["reverted"] = True
+        return payload
+
+    def worksheet_recalculate(self, params: dict[str, Any]) -> dict[str, Any]:
+        if self.demo_mode:
+            return {"revision": self._bump(), "changed": []}
+        sheet = self._sheet(params.get("sheet"))
+        changed = sheet.recalculate_formulas()
+        if changed:
+            self.state.dirty = True
+        self._bump()
         return {
-            "revision": self._bump(),
-            "column": column.name,
-            "formula": column.formula,
-            "values": [float(v) if np.isfinite(v) else None for v in values],
+            "revision": self.revision,
+            "changed": changed,
+            "formula_ms": float(getattr(sheet, "formula_ms", 0.0) or 0.0),
+            "errors": dict(getattr(sheet, "formula_errors", {}) or {}),
+            "cycles": {
+                k: list(v)
+                for k, v in (getattr(sheet, "formula_cycles", {}) or {}).items()
+            },
         }
 
     def worksheet_row_col_op(self, params: dict[str, Any]) -> dict[str, Any]:
@@ -5251,7 +6021,18 @@ class BridgeRuntime:
             "role": "col_type",
         }
         field = aliases.get(field, field)
-        if field not in {"name", "units", "comment", "decimal", "col_type"}:
+        if field not in {
+            "name",
+            "units",
+            "comment",
+            "decimal",
+            "col_type",
+            "timezone",
+            "date_format",
+            "date_locale",
+            "formula_auto",
+            "missing_policy",
+        }:
             raise BridgeError(f"unsupported column field: {field}")
         if field == "col_type":
             from graphmatrix.core.model import ColumnType
@@ -5312,7 +6093,19 @@ class BridgeRuntime:
                 )
                 self.state.dirty = True
             value = new_name
+        elif field in ("formula_auto", "missing_policy"):
+            from graphmatrix.core.commands import SetFormulaOptionsCommand
+
+            kwargs = (
+                {"auto_recalculate": bool(value)}
+                if field == "formula_auto"
+                else {"missing_policy": str(value or "propagate")}
+            )
+            self.state.commands.push(SetFormulaOptionsCommand(sheet, column, **kwargs))
+            self.state.dirty = True
         else:
+            if field in ("timezone", "date_format", "date_locale"):
+                value = str(value or "")
             self.state.commands.push(
                 SetColumnInfoCommand(sheet, column, **{field: value})
             )
@@ -6118,6 +6911,36 @@ class BridgeRuntime:
             else:
                 bins = "sturges"
             result = stats_module.histogram(y, bins=bins)
+        elif tool in ("surface_fit", "3d_fit", "3d_surface_fit", "surface"):
+            from graphmatrix.core.analysis.surface import fit_surface
+
+            z_name = params.get("z") or params.get("z_column")
+            sheet_obj = self._sheet(params.get("sheet"))
+            if z_name is None and sheet_obj is not None:
+                zcol_guess = next(
+                    (
+                        c
+                        for c in sheet_obj.columns
+                        if c.col_type.value == "Z"
+                        and c.name not in (params.get("x"), params.get("y"))
+                    ),
+                    None,
+                )
+                z_name = zcol_guess.name if zcol_guess is not None else None
+                if z_name is None and sheet_obj.columns:
+                    z_name = sheet_obj.columns[-1].name
+            zcol = self._resolve_column(sheet_obj, z_name)
+            z_values = zcol.float_data()
+            n = min(x_arr.size, y_arr.size, z_values.size)
+            if n < 4:
+                raise BridgeError("surface_fit needs at least 4 X/Y/Z points")
+            result = fit_surface(
+                x_arr[:n],
+                y_arr[:n],
+                z_values[:n],
+                model=str(params.get("model") or "Gaussian + plane"),
+                grid_n=max(3, int(params.get("grid_n", 21) or 21)),
+            )
         elif tool in ("nls", "nonlinear", "fit", "nonlinear_fit"):
             from graphmatrix.core.analysis.fitting import available_models, fit_model
 
@@ -6386,6 +7209,11 @@ class BridgeRuntime:
                     "name": p.name,
                     "value": _json_number(p.value),
                     "error": None if p.error is None else _json_number(p.error),
+                    "ci95": (
+                        None
+                        if getattr(p, "ci95", None) is None
+                        else _json_number(p.ci95)
+                    ),
                     "description": p.description,
                 }
                 for p in result.parameters
@@ -6397,10 +7225,13 @@ class BridgeRuntime:
                 }
                 for name, (xs, ys) in result.curves.items()
             },
+            "surfaces": _v020.json_safe(getattr(result, "surfaces", {}) or {}),
             "notes": result.notes,
         }
         self.last_analysis = payload
         self.analysis_history.append(payload)
+        if len(self.analysis_history) > 50:
+            del self.analysis_history[:-50]
         self._record_provenance(
             "analysis",
             f"{result.title} · {len(result.tables.get('Peaks', [])) - 1 if result.tables.get('Peaks') else 0} peaks",
@@ -6874,6 +7705,10 @@ class BridgeRuntime:
         return {"items": items}
 
     def console_variables(self, _params: dict[str, Any]) -> dict[str, Any]:
+        # Do not create the console namespace (and import scipy) until the
+        # console is actually used; snapshots only need the variable list.
+        if not self.demo_mode and self.console_ns is None:
+            return {"variables": []}
         ns = self._console_namespace()
         reserved = {
             "np",
@@ -7141,6 +7976,15 @@ class BridgeRuntime:
         path = Path(str(params.get("path", ""))).expanduser()
         if not path.is_file():
             raise BridgeError(f"import file not found: {path}")
+        if path.suffix.lower() in {".nc", ".nc4", ".cdf", ".netcdf"}:
+            from .services import v020
+
+            try:
+                preview = v020.import_preview_netcdf(path, params)
+            except Exception as exc:
+                raise BridgeError(f"cannot preview NetCDF file: {exc}") from exc
+            preview["revision"] = self.revision
+            return preview
         if path.suffix.lower() in ORIGIN_EXTENSIONS:
             result = read_origin(path)
             if not result.workbooks or not result.workbooks[0].sheets:
@@ -7199,6 +8043,13 @@ class BridgeRuntime:
         path = Path(str(params.get("path", ""))).expanduser()
         self.task_progress("importing", 0.1, f"Importing {path.name}")
         self.task_check_cancelled()
+        if path.suffix.lower() in {".nc", ".nc4", ".cdf", ".netcdf"}:
+            from .services import v020
+
+            try:
+                return v020.import_run_netcdf(self, path, params)
+            except Exception as exc:
+                raise BridgeError(f"NetCDF import failed: {exc}") from exc
         if path.suffix.lower() in ORIGIN_EXTENSIONS:
             project = self.state.project
             if not project.graphs and len(project.workbooks) == 1:
@@ -7411,6 +8262,30 @@ class BridgeRuntime:
         sheet = self._sheet(params.get("sheet"))
         path = Path(str(params.get("path", "worksheet.csv"))).expanduser()
         path.parent.mkdir(parents=True, exist_ok=True)
+        matrix = getattr(sheet, "matrix", None)
+        if matrix is not None:
+            values = matrix.values_with_nan()
+            with path.open("w", newline="", encoding="utf-8") as handle:
+                writer = csv.writer(handle)
+                writer.writerow([matrix.x_name, matrix.y_name, matrix.value_name])
+                for row_idx in range(matrix.rows):
+                    for col_idx in range(matrix.cols):
+                        value = float(values[row_idx, col_idx])
+                        writer.writerow(
+                            [
+                                f"{float(matrix.x[col_idx]):.10g}",
+                                f"{float(matrix.y[row_idx]):.10g}",
+                                "" if not np.isfinite(value) else f"{value:.10g}",
+                            ]
+                        )
+            return {
+                "revision": self.revision,
+                "path": str(path),
+                "rows": matrix.rows * matrix.cols,
+                "format": "matrix_long_csv",
+                "masked_count": matrix.masked_count,
+                "bytes": path.stat().st_size,
+            }
         with path.open("w", newline="", encoding="utf-8") as handle:
             writer = csv.writer(handle)
             writer.writerow(sheet.column_names)
@@ -7470,11 +8345,35 @@ class BridgeRuntime:
                 json.dumps(self.state.project.to_dict(), indent=2, default=str),
             )
             zf.writestr(
+                "provenance.json",
+                json.dumps({"entries": list(self.provenance)}, indent=2, default=str),
+            )
+            methods_lines = ["# Methods", ""]
+            for entry in self.provenance:
+                methods_lines.append(
+                    f"- [{entry.get('kind', 'note')}] {entry.get('text', '')}"
+                    + (f" — {entry.get('detail')}" if entry.get("detail") else "")
+                )
+            zf.writestr("methods.md", "\n".join(methods_lines) + "\n")
+            for recipe in getattr(self.state.project, "recipes", []) or []:
+                safe = "".join(
+                    ch if ch.isalnum() or ch in "-_" else "_"
+                    for ch in str(recipe.get("name", "recipe")).lower()
+                )
+                zf.writestr(
+                    f"recipes/{safe or 'recipe'}.json",
+                    json.dumps(recipe, indent=2, default=str),
+                )
+            zf.writestr(
                 "manifest.json",
                 json.dumps(
                     {
                         "name": self.state.project.name,
                         "graphs": [g.name for g in self.state.project.graphs],
+                        "recipes": [
+                            r.get("name", "")
+                            for r in (getattr(self.state.project, "recipes", []) or [])
+                        ],
                         "sheets": [
                             f"{b.name}/{s.name}"
                             for b in self.state.project.workbooks
@@ -7749,6 +8648,126 @@ class BridgeRuntime:
             },
         }
 
+    def _api(self) -> GraphMatrixAPI:
+        api = getattr(self, "_bridge_api", None)
+        if (
+            api is None
+            or api.project is not self.state.project
+            or api.commands is not self.state.commands
+        ):
+            api = GraphMatrixAPI(self.state.project, self.state.commands)
+            self._bridge_api = api
+        return api
+
+    # -- v0.2.0: selection / recipes / composition / matrix / diagnostics -----
+    def selection_set_range(self, params: dict[str, Any]) -> dict[str, Any]:
+        from .services import v020
+
+        try:
+            return v020.selection_set_range(self, params)
+        except ValueError as exc:
+            raise BridgeError(str(exc)) from exc
+
+    def selection_set_rows(self, params: dict[str, Any]) -> dict[str, Any]:
+        from .services import v020
+
+        try:
+            return v020.selection_set_rows(self, params)
+        except ValueError as exc:
+            raise BridgeError(str(exc)) from exc
+
+    def selection_clear(self, params: dict[str, Any]) -> dict[str, Any]:
+        from .services import v020
+
+        return v020.selection_clear(self, params)
+
+    def selection_action(self, params: dict[str, Any]) -> dict[str, Any]:
+        from .services import v020
+
+        try:
+            return v020.selection_action(self, params)
+        except ValueError as exc:
+            raise BridgeError(str(exc)) from exc
+
+    def recipe_list(self, params: dict[str, Any]) -> dict[str, Any]:
+        from .services import v020
+
+        return v020.recipe_list(self, params)
+
+    def recipe_save(self, params: dict[str, Any]) -> dict[str, Any]:
+        from .services import v020
+
+        try:
+            return v020.recipe_save(self, params)
+        except ValueError as exc:
+            raise BridgeError(str(exc)) from exc
+
+    def recipe_delete(self, params: dict[str, Any]) -> dict[str, Any]:
+        from .services import v020
+
+        try:
+            return v020.recipe_delete(self, params)
+        except ValueError as exc:
+            raise BridgeError(str(exc)) from exc
+
+    def recipe_validate(self, params: dict[str, Any]) -> dict[str, Any]:
+        from .services import v020
+
+        try:
+            return v020.recipe_validate(self, params)
+        except ValueError as exc:
+            raise BridgeError(str(exc)) from exc
+
+    def recipe_run(self, params: dict[str, Any]) -> dict[str, Any]:
+        from .services import v020
+
+        try:
+            return v020.recipe_run(self, params)
+        except ValueError as exc:
+            raise BridgeError(str(exc)) from exc
+
+    def recipe_cancel(self, params: dict[str, Any]) -> dict[str, Any]:
+        from .services import v020
+
+        return v020.recipe_cancel(self, params)
+
+    def graph_add_inset(self, params: dict[str, Any]) -> dict[str, Any]:
+        from .services import v020
+
+        try:
+            return v020.graph_add_inset(self, params)
+        except ValueError as exc:
+            raise BridgeError(str(exc)) from exc
+
+    def graph_update_inset(self, params: dict[str, Any]) -> dict[str, Any]:
+        from .services import v020
+
+        try:
+            return v020.graph_update_inset(self, params)
+        except ValueError as exc:
+            raise BridgeError(str(exc)) from exc
+
+    def graph_remove_inset(self, params: dict[str, Any]) -> dict[str, Any]:
+        from .services import v020
+
+        try:
+            return v020.graph_remove_inset(self, params)
+        except ValueError as exc:
+            raise BridgeError(str(exc)) from exc
+
+    def graph_compose(self, params: dict[str, Any]) -> dict[str, Any]:
+        from .services import v020
+
+        try:
+            return v020.graph_compose(self, params)
+        except ValueError as exc:
+            raise BridgeError(str(exc)) from exc
+
+    def diagnostics_memory(self, _params: dict[str, Any]) -> dict[str, Any]:
+        from .services import v020
+
+        return v020.diagnostics_memory(self)
+
     def history_log(self, _params: dict[str, Any]) -> dict[str, Any]:
         return {"revision": self.revision, "entries": list(self.provenance)}
 
@@ -7798,12 +8817,30 @@ class BridgeRuntime:
             "graph.update_refline": self.graph_update_refline,
             "graph.reset_layout": self.graph_reset_layout,
             "graph.trim_grid": self.graph_trim_grid,
+            "graph.add_inset": self.graph_add_inset,
+            "graph.update_inset": self.graph_update_inset,
+            "graph.remove_inset": self.graph_remove_inset,
+            "graph.compose": self.graph_compose,
+            "selection.set_range": self.selection_set_range,
+            "selection.set_rows": self.selection_set_rows,
+            "selection.clear": self.selection_clear,
+            "selection.action": self.selection_action,
+            "recipe.list": self.recipe_list,
+            "recipe.save": self.recipe_save,
+            "recipe.delete": self.recipe_delete,
+            "recipe.validate": self.recipe_validate,
+            "recipe.run": self.recipe_run,
+            "recipe.cancel": self.recipe_cancel,
+            "diagnostics.memory": self.diagnostics_memory,
             "drawing.add": self.drawing_add,
             "drawing.update": self.drawing_update,
             "drawing.remove": self.drawing_remove,
             "worksheet.rows": self.worksheet_rows,
             "worksheet.set_cells": self.worksheet_set_cells,
             "worksheet.formula": self.worksheet_formula,
+            "worksheet.formula_options": self.worksheet_formula_options,
+            "worksheet.revert_formula": self.worksheet_revert_formula,
+            "worksheet.recalculate": self.worksheet_recalculate,
             "worksheet.row_col_op": self.worksheet_row_col_op,
             "worksheet.column_field": self.worksheet_column_field,
             "worksheet.fill": self.worksheet_fill,

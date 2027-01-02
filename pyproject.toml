@@ -34,6 +34,7 @@ docs = [
 ]
 hdf5 = ["h5py>=3.8"]
 mcp = ["fastmcp>=2.0"]
+netcdf = ["xarray>=2024.1", "netCDF4>=1.6"]
 plot3d = ["pyvista>=0.44", "pyvistaqt>=0.12"]
 
 [project.scripts]

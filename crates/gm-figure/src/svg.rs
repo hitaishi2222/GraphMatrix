@@ -7,7 +7,7 @@ use crate::layout::{
     uses_panels,
 };
 use crate::marker::{marker_is_solid, marker_polygon, marker_segments, marker_shape};
-use crate::marks::{Mark, build_panel_marks, panel_is_3d};
+use crate::marks::{Mark, TextAnchor, build_panel_marks, panel_is_3d, scene_texts};
 use crate::math::render_math;
 
 #[derive(Clone, Debug, Default)]
@@ -552,7 +552,7 @@ fn write_panel_svg(
         if fig.show_x_axis {
             for (value, label) in &layout.x_ticks {
                 let x = layout.map_x(*value);
-                let text = render_math(&format!("${label}$"));
+                let text = crate::math::render_tick_label(label);
                 out.push_str(&text_el(
                     x,
                     plot.bottom() + 9.0 + style.tick_pt * 0.9,
@@ -568,7 +568,7 @@ fn write_panel_svg(
         if fig.show_y_axis && !fig.graph_type.eq_ignore_ascii_case("stack-line") {
             for (value, label) in &layout.y_ticks {
                 let y = layout.map_y(*value);
-                let text = render_math(&format!("${label}$"));
+                let text = crate::math::render_tick_label(label);
                 out.push_str(&text_el(
                     plot.x - 12.0,
                     y + style.tick_pt * 0.35,
@@ -608,7 +608,7 @@ fn write_panel_svg(
                 out.push_str(&format!(
                 r##"<line x1="{x0:.2}" y1="{y:.2}" x2="{x1:.2}" y2="{y:.2}" stroke="{minor}" stroke-opacity="0.55" stroke-width="1.1"/>"##
             ));
-                let text = render_math(&format!("${label}$"));
+                let text = crate::math::render_tick_label(label);
                 out.push_str(&text_el(
                     plot.right() + 14.0,
                     y + style.tick_pt * 0.35,
@@ -679,6 +679,62 @@ fn write_panel_svg(
             ));
         }
     }
+}
+
+fn inset_figure_svg(fig: &Figure, inset: &gm_bridge::InsetSnapshot) -> Figure {
+    let mut out = fig.clone();
+    out.id = inset.id.clone();
+    out.name = inset.name.clone();
+    out.title = inset.title.clone();
+    out.subtitle = String::new();
+    out.show_title = false;
+    out.show_subtitle = false;
+    out.graph_type = "simple".into();
+    out.layout_rows = 1;
+    out.layout_cols = 1;
+    out.panels.clear();
+    out.annotations.clear();
+    out.annotation.text.clear();
+    out.drawings.clear();
+    out.reflines.clear();
+    out.legend.clear();
+    out.insets.clear();
+    out.composition = gm_bridge::Composition {
+        width_mm: inset.w_mm,
+        height_mm: inset.h_mm,
+        ..Default::default()
+    };
+    out.show_panel_labels = false;
+    out.selection = Default::default();
+    out.show_x_axis = inset.show_axes;
+    out.show_y_axis = inset.show_axes;
+    out.show_legend = inset.show_legend;
+    out.show_grid = false;
+    out.width_mm = inset.w_mm.max(1.0);
+    out.height_mm = inset.h_mm.max(1.0);
+    out.x_range = if inset.x_range[1] != inset.x_range[0] {
+        inset.x_range
+    } else {
+        fig.x_range
+    };
+    out.y_range = if inset.y_range[1] != inset.y_range[0] {
+        inset.y_range
+    } else {
+        fig.y_range
+    };
+    out.x_label = inset.title.clone();
+    out.y_label = String::new();
+    out.y2_label.clear();
+    out.plots = inset
+        .plots
+        .iter()
+        .cloned()
+        .map(|mut p| {
+            p.panel = 0;
+            p
+        })
+        .collect();
+    out
 }
 
 /// Build a complete SVG document for `fig` using the same geometry as the
@@ -911,6 +967,83 @@ pub fn figure_svg(fig: &Figure, options: &SvgOptions) -> String {
                 cy + style.legend_pt * 0.35,
                 &name,
                 style.legend_pt,
+                600,
+                style.ink,
+                "Inter",
+                "start",
+            ));
+        }
+    }
+
+    for text in scene_texts(fig, &layout, &style) {
+        let anchor = match text.anchor {
+            TextAnchor::Start => "start",
+            TextAnchor::Middle => "middle",
+            TextAnchor::End => "end",
+        };
+        let weight = if text.bold { 700 } else { 400 };
+        out.push_str(&text_el(
+            text.x,
+            text.y,
+            &esc(&text.text),
+            text.size,
+            weight,
+            text.color,
+            "Inter",
+            anchor,
+        ));
+    }
+
+    // Nested inset axes rendered from the resolved inset plots.
+    for (inset_index, inset) in fig.insets.iter().enumerate() {
+        let rect = crate::layout::inset_paper_rect(fig, &layout.paper, inset);
+        if rect.w <= 1.0 || rect.h <= 1.0 {
+            continue;
+        }
+        let synthetic = inset_figure_svg(fig, inset);
+        let nested_raw = figure_svg(&synthetic, &SvgOptions { transparent: true });
+        let inner_start = nested_raw.find('>').map(|i| i + 1).unwrap_or(0);
+        let inner_end = nested_raw.rfind("</svg>").unwrap_or(nested_raw.len());
+        let nested = nested_raw[inner_start..inner_end]
+            .replace("plot-clip-", &format!("inset-{inset_index}-clip-"));
+        let (syn_w, syn_h) = crate::layout::paper_size(&synthetic);
+        let clip_id = format!("inset-frame-{inset_index}");
+        out.push_str(&format!(
+            r##"<defs><clipPath id="{clip_id}"><rect x="{:.2}" y="{:.2}" width="{:.2}" height="{:.2}"/></clipPath></defs>"##,
+            rect.x, rect.y, rect.w, rect.h
+        ));
+        out.push_str(&format!(
+            r##"<g clip-path="url(#{clip_id})"><rect x="{:.2}" y="{:.2}" width="{:.2}" height="{:.2}" fill="{}"/><svg x="{:.2}" y="{:.2}" width="{:.2}" height="{:.2}" viewBox="0 0 {syn_w:.2} {syn_h:.2}" preserveAspectRatio="none">{}</svg></g>"##,
+            rect.x,
+            rect.y,
+            rect.w,
+            rect.h,
+            hex6(style.paper_bg),
+            rect.x,
+            rect.y,
+            rect.w,
+            rect.h,
+            nested,
+        ));
+        out.push_str(&format!(
+            r##"<rect x="{:.2}" y="{:.2}" width="{:.2}" height="{:.2}" fill="none" stroke="{}" stroke-width="0.9"/>"##,
+            rect.x,
+            rect.y,
+            rect.w,
+            rect.h,
+            hex6(style.ink_secondary)
+        ));
+        if !inset.title.trim().is_empty() || !inset.name.trim().is_empty() {
+            let label = if inset.title.trim().is_empty() {
+                inset.name.clone()
+            } else {
+                inset.title.clone()
+            };
+            out.push_str(&text_el(
+                rect.x,
+                (rect.y - 3.0).max(style.tick_pt * 0.9),
+                &render_math(&label),
+                (style.tick_pt * 0.9).max(6.5),
                 600,
                 style.ink,
                 "Inter",
