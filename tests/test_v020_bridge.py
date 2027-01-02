@@ -340,15 +340,34 @@ def _write_netcdf(path: Path) -> None:
     except Exception:
         from scipy.io import netcdf_file
 
+        lon = np.linspace(10.0, 20.0, 12, dtype="float32")
+        lat = np.linspace(40.0, 50.0, 8, dtype="float32")
+        data = np.arange(2 * 8 * 12, dtype="float32").reshape(2, 8, 12) / 100.0
+        data[1, 2, 3] = np.nan
+        data[1, 4, 5] = np.nan
         with netcdf_file(str(path), "w") as handle:
             handle.createDimension("time", 2)
             handle.createDimension("lat", 8)
             handle.createDimension("lon", 12)
+            time_var = handle.createVariable("time", "f", ("time",))
+            time_var[:] = np.arange(2, dtype="float32")
+            lat_var = handle.createVariable("lat", "f", ("lat",))
+            lat_var[:] = lat
+            lon_var = handle.createVariable("lon", "f", ("lon",))
+            lon_var[:] = lon
             var = handle.createVariable("temp", "f", ("time", "lat", "lon"))
-            var[:] = np.arange(2 * 8 * 12, dtype="float32").reshape(2, 8, 12) / 100.0
+            var[:] = data
             var.units = "K"
-            var._FillValue = -9999.0
+            var.long_name = "temperature"
+            var.standard_name = "air_temperature"
+            var._FillValue = np.float32(-9999.0)
+            precip = handle.createVariable("precip", "f", ("time", "lat", "lon"))
+            precip[:] = np.ones_like(data)
+            precip.units = "mm"
             handle.title = "Rainfall grid"
+            handle.source = "unit-test"
+            handle.history = "created for v0.2.0 tests"
+            handle.Conventions = "CF-1.8"
 
 
 def test_matrix_netcdf_import_heatmap_and_roundtrip(tmp_path):

@@ -1920,24 +1920,13 @@ def import_run_netcdf(
 
 
 def diagnostics_memory(runtime: Any) -> dict[str, Any]:
-    rss_kb = 0
-    try:
-        with open("/proc/self/status", encoding="utf-8") as handle:
-            for line in handle:
-                if line.startswith("VmRSS:"):
-                    rss_kb = int(line.split()[1])
-                    break
-    except OSError:
-        try:
-            import resource
+    from graphmatrix.core.memory import rss_kb
 
-            rss_kb = int(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
-        except Exception:  # noqa: BLE001
-            rss_kb = 0
+    current_kb = rss_kb()
     return {
         "revision": runtime.revision,
-        "rss_bytes": int(rss_kb * 1024),
-        "rss_mb": round(rss_kb / 1024.0, 2),
+        "rss_bytes": int(current_kb * 1024),
+        "rss_mb": round(current_kb / 1024.0, 2),
         "snapshot_history": len(getattr(runtime, "_snapshot_history", {}) or {}),
         "analysis_history": len(getattr(runtime, "analysis_history", []) or []),
         "graphs": len(runtime.state.project.graphs),

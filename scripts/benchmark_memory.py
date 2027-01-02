@@ -4,12 +4,12 @@
 Each workload runs in a fresh Python process so RSS numbers do not add up
 across workloads. Reports current (steady) and peak RSS in MiB for:
 
-* ``idle``            — import + construct a ``BridgeRuntime``
-* ``sample_project``  — 20k-row project, full snapshot, one PNG export
-* ``rows_1e5``        — 100k-row CSV import + worksheet snapshot + save
-* ``worksheet_1e6``   — 1e6-row wide worksheet (NaNs + text column) + range RPC
-* ``edit_undo_loop``  — 30 × edit → snapshot → undo → save (bounded history)
-* ``large_figure``    — 200k-point series snapshot + SVG export
+* ``idle``            - import + construct a ``BridgeRuntime``
+* ``sample_project``  - 20k-row project, full snapshot, one PNG export
+* ``rows_1e5``        - 100k-row CSV import + worksheet snapshot + save
+* ``worksheet_1e6``   - 1e6-row wide worksheet (NaNs + text column) + range RPC
+* ``edit_undo_loop``  - 30x edit -> snapshot -> undo -> save (bounded history)
+* ``large_figure``    - 200k-point series snapshot + SVG export
 
 Usage:
     python scripts/benchmark_memory.py                 # measure + compare
@@ -43,24 +43,10 @@ WORKLOADS = (
 
 def _rss_mb() -> tuple[float, float]:
     """Return ``(current_rss_mb, peak_rss_mb)`` for this process."""
-    current_kb = 0
-    try:
-        with open("/proc/self/status", encoding="utf-8") as handle:
-            for line in handle:
-                if line.startswith("VmRSS:"):
-                    current_kb = int(line.split()[1])
-                    break
-    except OSError:
-        current_kb = 0
-    peak_kb = 0
-    try:
-        import resource
+    from graphmatrix.core.memory import peak_rss_kb, rss_kb
 
-        peak = int(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
-        # Linux reports KiB, macOS reports bytes.
-        peak_kb = peak if sys.platform != "darwin" else peak // 1024
-    except Exception:  # noqa: BLE001
-        peak_kb = current_kb
+    current_kb = rss_kb()
+    peak_kb = peak_rss_kb()
     return round(current_kb / 1024.0, 2), round(peak_kb / 1024.0, 2)
 
 

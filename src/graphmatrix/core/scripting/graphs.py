@@ -1721,20 +1721,9 @@ def memory_stats(
     project: Project, commands: CommandStack | None = None
 ) -> dict[str, Any]:
     """Lightweight memory/cache diagnostics mirroring the bridge payload."""
-    rss_kb = 0
-    try:
-        with open("/proc/self/status", encoding="utf-8") as handle:
-            for line in handle:
-                if line.startswith("VmRSS:"):
-                    rss_kb = int(line.split()[1])
-                    break
-    except OSError:
-        try:
-            import resource
+    from graphmatrix.core.memory import rss_kb
 
-            rss_kb = int(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
-        except Exception:  # noqa: BLE001
-            rss_kb = 0
+    current_kb = rss_kb()
     timeline_len = 0
     if commands is not None:
         try:
@@ -1742,8 +1731,8 @@ def memory_stats(
         except Exception:  # noqa: BLE001
             timeline_len = 0
     return {
-        "rss_bytes": int(rss_kb * 1024),
-        "rss_mb": round(rss_kb / 1024.0, 2),
+        "rss_bytes": int(current_kb * 1024),
+        "rss_mb": round(current_kb / 1024.0, 2),
         "snapshot_history": timeline_len,
         "analysis_history": 0,
         "graphs": len(getattr(project, "graphs", []) or []),
